@@ -1073,7 +1073,9 @@ impl Writer<'_> {
             "status" => {
                 self.lost.add("status");
                 line.text("[");
-                self.flat(line, element.parameter("title").map_or(&[], |title| &title.children));
+                // Without a title the server shows the name of the colour.
+                let title = element.parameter("title").filter(|title| !title.text().trim().is_empty());
+                self.flat(line, title.or(element.parameter("colour")).map_or(&[], |text| &text.children));
                 line.text("]");
             }
             "anchor" => {
@@ -1570,6 +1572,10 @@ mod tests {
         let status =
             "<ac:parameter ac:name=\"colour\">Green</ac:parameter><ac:parameter ac:name=\"title\">DONE</ac:parameter>";
         check_lost(&format!("<p>It is {}.</p>", macro_of("status", status)), "It is [DONE].", &[("status", 1)]);
+        let colour = "<ac:parameter ac:name=\"colour\">Green</ac:parameter>";
+        check_lost(&macro_of("status", colour), "[Green]", &[("status", 1)]);
+        let blank = format!("{colour}<ac:parameter ac:name=\"title\"> </ac:parameter>");
+        check_lost(&macro_of("status", &blank), "[Green]", &[("status", 1)]);
         check_lost(
             "<ac:layout><ac:layout-section ac:type=\"two_equal\"><ac:layout-cell><p>a</p></ac:layout-cell><ac:layout-cell><p>b</p></ac:layout-cell></ac:layout-section></ac:layout>",
             "a\n\nb",
