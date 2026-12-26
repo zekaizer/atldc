@@ -161,6 +161,8 @@ fn only_markdown_files_are_made() {
     let server = page("<p>a</p>");
     for file in ["run.sh", "docs", ".bashrc", ".md", "docs/", "a.md/", "-"] {
         failed(&save("kinds", &server, file), 2, &["name of a Markdown file"]);
+        let issue = run("kinds", &lab(&server), &["read", "issue", "show", "PROJ-1", "--save", file]);
+        failed(&issue, 2, &["name of a Markdown file"]);
         assert!(!home.join(file).exists(), "{file}");
     }
     assert_eq!(server.lines(), [""; 0]);
