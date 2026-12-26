@@ -888,12 +888,24 @@ impl Parser<'_> {
     }
 
     fn link(&mut self, node: Node<'_>, link: &NodeLink, content: &mut Content) {
-        let line = self.inlines(node);
-        let url = self.clean(&link.url);
+        let mut line = self.inlines(node);
+        let mut url = self.clean(&link.url);
+        // A bare address takes all letters behind it, but a port ends where its digits do.
+        let mut rest = String::new();
+        if let [Inline::Text(shown)] = &mut line[..]
+            && let Some(end) = port_end(&url)
+            && shown.ends_with(&url[end..])
+        {
+            rest = url.split_off(end);
+            shown.truncate(shown.len() - rest.len());
+        }
         match self.target(&url) {
             Ok((to, name)) => {
                 let line = if line.is_empty() { vec![Inline::Text(name)] } else { self.unlinked(line) };
                 content.push(Inline::Link { to, title: self.clean(&link.title), content: line });
+                if !rest.is_empty() {
+                    content.push(Inline::Text(rest));
+                }
             }
             // `<std::string>` is a link by the rules of Markdown.
             Err(_) if in_angle_brackets(node, link) => {
@@ -1165,6 +1177,17 @@ fn stem(path: &str) -> String {
 
 fn scheme(url: &str) -> Option<String> {
     url.split_once(':').map(|(scheme, _)| scheme.to_ascii_lowercase()).filter(|scheme| is_scheme(scheme))
+}
+
+/// Where the port of an address ends that has letters of a language behind it.
+fn port_end(url: &str) -> Option<usize> {
+    let start = url.find("://")? + 3;
+    let host = url[start..].split(['/', '?', '#']).next()?;
+    let (_, port) = host.rsplit_once(':')?;
+    let rest = port.trim_start_matches(|c: char| c.is_ascii_digit());
+    // The colon can also be in a password or an IPv6 address.
+    let is_text = rest.len() < port.len() && !rest.is_ascii() && !rest.contains(['@', ']']);
+    is_text.then_some(start + host.len() - rest.len())
 }
 
 /// A single letter is the drive of a Windows path.

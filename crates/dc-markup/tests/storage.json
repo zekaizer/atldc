@@ -618,6 +618,12 @@
     "lost": ""
   },
   {
+    "name": "address-with-text-behind-the-port",
+    "markdown": "http://localhost:3000에서 (www.x.y:80을) http://x.y:80/a에서 https://x.y에서 [가](http://x.y:3에서) **http://x.y:3**에 <http://[::1]/가> http://a:1가@x.y/",
+    "storage": "<p><a href=\"http://localhost:3000\">http://localhost:3000</a>에서 (<a href=\"http://www.x.y:80\">www.x.y:80</a>을) <a href=\"http://x.y:80/a에서\">http://x.y:80/a에서</a> <a href=\"https://x.y에서\">https://x.y에서</a> <a href=\"http://x.y:3에서\">가</a> **<a href=\"http://x.y:3\">http://x.y:3</a>**에 <a href=\"http://[::1]/가\">http://[::1]/가</a> <a href=\"http://a:1가@x.y/\">http://a:1가@x.y/</a></p>",
+    "lost": ""
+  },
+  {
     "name": "link-heading-with-escapes",
     "markdown": "- [보기](#%EC%84%A4%EC%B9%98-%EB%B0%A9%EB%B2%95)\n- [없음](#%EC%84)\n\n## 설치 방법",
     "storage": "<ul><li><ac:link ac:anchor=\"설치 방법\"><ac:link-body>보기</ac:link-body></ac:link></li><li>없음</li></ul><h2>설치 방법</h2>",
