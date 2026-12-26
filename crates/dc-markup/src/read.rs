@@ -125,9 +125,13 @@ impl Element {
             .then(|| self.attribute("ac:name").unwrap_or_default())
     }
 
+    /// The older form of a macro has an element of its own for the parameter without a name.
+    fn parameters(&self) -> impl Iterator<Item = &Element> {
+        self.elements().filter(|child| matches!(child.name.as_str(), "ac:parameter" | "ac:default-parameter"))
+    }
+
     fn parameter(&self, name: &str) -> Option<&Element> {
-        let mut parameters = self.elements().filter(|child| child.name == "ac:parameter");
-        parameters.find(|parameter| parameter.attribute("ac:name").unwrap_or_default() == name)
+        self.parameters().find(|parameter| parameter.attribute("ac:name").unwrap_or_default() == name)
     }
 
     /// The anchor that this links to, if it is on the same page.
@@ -1076,8 +1080,7 @@ impl Writer<'_> {
             _ => {
                 self.lost.add(&format!("macro {name}"));
                 line.text(&format!("[macro {name}"));
-                let parameters = element.elements().filter(|child| child.name == "ac:parameter");
-                for (i, parameter) in parameters.enumerate() {
+                for (i, parameter) in element.parameters().enumerate() {
                     line.text(if i == 0 { ": " } else { ", " });
                     if let Some(key) = parameter.attribute("ac:name").filter(|key| !key.is_empty()) {
                         line.text(&format!("{key}="));
@@ -1607,6 +1610,20 @@ mod tests {
         check_lost(&of(users), "[macro m: p=@2c92 @kim]", &[("macro m", 1), ("user link", 2)]);
         let unknown = "<ri:shortcut ri:key=\"jira\" ri:parameter=\"A-1\" />";
         check_lost(&of(unknown), "[macro m: p=ri:shortcut jira A-1]", &[("macro m", 1), ("ri:shortcut", 1)]);
+    }
+
+    /// Pages that were last changed in Confluence 4 or 5 have it.
+    #[test]
+    fn a_parameter_without_a_name_has_two_forms() {
+        for name in ["ac:default-parameter", "ac:parameter"] {
+            let of = |macro_name: &str, inner: &str| {
+                format!("<ac:macro ac:name=\"{macro_name}\"><{name}>{inner}</{name}></ac:macro>")
+            };
+            check(&format!("{}{}", of("anchor", "a"), link_to("a")), "{#a}[x](#a)");
+            let page = "<ac:link><ri:page ri:content-title=\"A\" /></ac:link>";
+            let link = "[macro include: [A](https://wiki.example.com/c/display/DEV/A)]";
+            check_lost(&of("include", page), link, &[("macro include", 1)]);
+        }
     }
 
     #[test]
