@@ -152,7 +152,9 @@ fn blocks_that_are_read_and_written_again_stay_the_same() {
             for b in BLOCKS.iter().chain(&[""]) {
                 let storage = [start, *a, *b, end].concat();
                 let (markdown, got) = again(&storage);
-                if comparable(&got) != comparable(&storage) {
+                // Without a language the server colours code as Java, so it gets one.
+                let is_stable = again(&got).0.replace("```text", "```") == markdown.replace("```text", "```");
+                if !is_stable || comparable(&got) != comparable(&storage) {
                     wrong += &format!("\n  want {storage}\n  got  {got}\n  from {markdown:?}\n");
                 }
             }

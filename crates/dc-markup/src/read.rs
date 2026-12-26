@@ -470,7 +470,12 @@ impl Writer<'_> {
         if items.is_empty() {
             return;
         }
-        let is_tight = !paragraphs.iter().all(|is_paragraph| *is_paragraph);
+        // A blank line between two blocks of an item makes paragraphs of all items.
+        let has_blank_line = |(_, parts): &(String, Vec<Part>)| {
+            let without: usize = parts.iter().map(|part| part.text.len() + 1).sum();
+            join(parts, true).len() > without.saturating_sub(1)
+        };
+        let is_tight = !paragraphs.iter().all(|is_paragraph| *is_paragraph) && !items.iter().any(has_blank_line);
         let starts_with_text =
             matches!(items[0].1.first(), Some(Part { shape: Shape::Paragraph | Shape::Heading, .. }));
         let shape = Shape::List {
@@ -1262,7 +1267,7 @@ mod tests {
     fn lists() {
         check(
             "<ul><li>a<ul><li>b</li></ul></li><li><p>c</p><p>d</p></li></ul><ol start=\"3\"><li>x</li><li>y<ul><li>z</li></ul></li></ol>",
-            "- a\n  - b\n- c\n\n  d\n\n3. x\n4. y\n   - z",
+            "- a\n\n  - b\n\n- c\n\n  d\n\n3. x\n4. y\n   - z",
         );
         check("<ul><li>a</li><ul><li>b</li></ul></ul>", "- a\n  - b");
         check(
@@ -1273,6 +1278,16 @@ mod tests {
         check("<ul><li><p>a</p></li><li><p>b</p></li></ul>", "- a\n\n- b");
         check("<ul><li><p>a</p><ul><li>b</li></ul></li></ul>", "- a\n\n  - b");
         check("<ul><li>a</li><li>b<hr/>c</li></ul>", "- a\n- b\n  ***\n  c");
+    }
+
+    /// The parser takes all items for paragraphs if there is a blank line between two blocks of one.
+    #[test]
+    fn lists_with_a_blank_line_in_an_item() {
+        check("<ul><li>a</li><li>b<p>c</p></li><li>d</li></ul>", "- a\n\n- b\n\n  c\n\n- d");
+        check("<ul><li>a<table/></li><li>b <ul> c</ul></li></ul>", "- a\n\n- b\n\n  c");
+        check("<ol><li>a</li><li>b<ul><li>c<p>d</p></li></ul></li></ol>", "1. a\n2. b\n   - c\n\n     d");
+        check("<ul><li>a<pre>b\n\nc</pre></li><li>d</li></ul>", "- a\n  ```\n  b\n\n  c\n  ```\n- d");
+        check("<ul><li></li><li>a</li></ul>", "-\n- a");
     }
 
     /// Without a blank line or a marker of another kind, the parser takes them for one block.
@@ -1671,7 +1686,7 @@ mod tests {
             "<table><caption>Cap</caption>x<tbody>y<tr><td>a</td>z</tr></tbody></table>",
             "Cap\n\nx\n\ny\n\nz\n\n|  |\n| --- |\n| a |",
         );
-        check("<ul>x<li>a</li><li>b<ul> c</ul></li>d<p>e</p></ul>", "x\n\n- a\n- b\n\n  c\n\n  d\n\n  e");
+        check("<ul>x<li>a</li><li>b<ul> c</ul></li>d<p>e</p></ul>", "x\n\n- a\n\n- b\n\n  c\n\n  d\n\n  e");
         check_lost("<p>v <time>t</time></p>", "v t", &[("date", 1)]);
         check("<dl><dt>T</dt><dd>D</dd></dl>x", "T\n\nD\n\nx");
         check(
