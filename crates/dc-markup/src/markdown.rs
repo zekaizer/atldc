@@ -8,6 +8,7 @@ use std::mem::take;
 use quick_xml::escape::{escape as escape_xml, resolve_html5_entity};
 
 use crate::model::{Align, Style, pixels};
+use crate::parse::slugs;
 
 /// A piece of a line. White space is text.
 #[derive(Debug, PartialEq)]
@@ -1192,25 +1193,13 @@ pub(crate) fn note(number: usize, inside: &[Part]) -> Part {
 /// How links name each of the headings: by its text or, if an earlier one has the same, by the anchor that it has on
 /// GitHub.
 pub(crate) fn heading_names(headings: &[String]) -> Vec<String> {
-    let mut taken = HashSet::from([String::new()]);
-    let mut suffixes = HashMap::new();
-    let name = |text: &String| {
-        let is_kept = |c: &char| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_');
-        let name: String =
-            text.to_lowercase().chars().filter(is_kept).map(|c| if c == ' ' { '-' } else { c }).collect();
-        let suffix: &mut usize = suffixes.entry(name.clone()).or_default();
-        let slug = loop {
-            let slug = if *suffix == 0 { name.clone() } else { format!("{name}-{suffix}") };
-            *suffix += 1;
-            if !taken.contains(&slug) {
-                break slug;
-            }
-        };
+    let mut taken = HashSet::new();
+    let name = |(text, slug): (&String, String)| {
         let is_first = !taken.contains(text);
         taken.extend([slug.clone(), text.clone()]);
         if is_first { text.clone() } else { slug }
     };
-    headings.iter().map(name).collect()
+    headings.iter().zip(slugs(headings)).map(name).collect()
 }
 
 pub(crate) fn fence(language: &str, code: &str) -> String {

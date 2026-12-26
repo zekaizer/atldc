@@ -176,6 +176,12 @@ fn keep_text(source: &str) -> String {
     text + &source[done..]
 }
 
+/// The anchors that headings with these texts have on GitHub.
+pub(crate) fn slugs(headings: &[String]) -> Vec<String> {
+    let mut slugs = Anchorizer::new();
+    headings.iter().map(|text| slugs.anchorize(text)).collect()
+}
+
 /// The labels of link definitions that are in use.
 fn references(root: Node<'_>) -> HashSet<String> {
     let label = |node: Node<'_>| match &node.data().value {

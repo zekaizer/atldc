@@ -169,8 +169,14 @@ fn links_go_to_the_same_heading_again() {
     let anchor =
         "<ac:structured-macro ac:name=\"anchor\"><ac:parameter ac:name=\"\">p-1</ac:parameter></ac:structured-macro>";
     let mut wrong = String::new();
-    for (headings, target) in [(format!("<h2>가</h2><h2>가 나</h2><h2>{anchor}가 나</h2>{}", link("p-1")), "가 나.1")]
-    {
+    for (headings, target) in [
+        (format!("<h2>가</h2><h2>가 나</h2><h2>{anchor}가 나</h2>{}", link("p-1")), "가 나.1"),
+        ("<h2>⚠️ 주의</h2>".repeat(2), "⚠️ 주의.1"),
+        ("<h2>Cafe\u{301} ½ a_b‿c·d</h2>".repeat(3), "Cafe\u{301} ½ a_b‿c·d.2"),
+        ("<h2>a-1</h2><h2>a</h2><h2>a</h2>".to_owned(), "a.1"),
+        ("<h2>a</h2><h2>a</h2><h2>a-1</h2><h2>a-1-1</h2>".to_owned(), "a-1"),
+        ("<h2>!</h2>".repeat(2), "!.1"),
+    ] {
         let storage = headings + &link(target);
         let (markdown, got) = again(&storage);
         if got != storage {
