@@ -283,6 +283,54 @@ Comments: 1, every line of a body starts with >
     assert!(out.stdout.ends_with(&format!("| {shown}\n")), "{}", out.stdout);
 }
 
+/// A title, a name and a body are texts of other users. U+009B alone starts a command in some terminals.
+#[test]
+fn no_text_of_a_page_commands_a_terminal() {
+    let bad = "a\u{1b}[2J\u{9b}2J\u{7f}\r\nVersion: 9";
+    let shown = "a [2J 2J   Version: 9";
+    let mut found = page("123");
+    found["title"] = json!(bad);
+    found["space"]["name"] = json!(bad);
+    found["ancestors"] = json!([{"id": "11", "title": bad}]);
+    found["version"]["by"]["displayName"] = json!(bad);
+    found["body"]["storage"]["value"] = json!("<p>b\u{9b}2J &#27;[2J</p>");
+    let answer = found.clone();
+    let server = Server::start(move |path, _| match path {
+        _ if path.contains("/search?") => ok(json!({"results": [{"content": answer}], "totalSize": 1})),
+        _ if path.contains("/content/123?") => ok(answer.clone()),
+        _ => status(400, json!({"message": bad})),
+    });
+    let run = |args: &[&str]| run("terminal", &lab(&server), args);
+    let out = run(&["read", "page", "show", "123"]);
+    done(&out);
+    let expected = format!(
+        "{shown}
+{}/pages/viewpage.action?pageId=123 (server lab)
+
+Id: 123
+Space: DEV ({shown})
+Parent: 11 {shown}
+Version: 7, 2026-12-25T02:59:51.436Z, {shown} (kim)
+
+Body (Markdown):
+b 2J  [2J
+",
+        server.url
+    );
+    assert_eq!(out.stdout, expected);
+    let out = run(&["read", "page", "search", "x"]);
+    done(&out);
+    assert!(out.stdout.ends_with(&format!("\n123 | page | DEV | - | {shown}\n")), "{}", out.stdout);
+    let out = run(&["read", "page", "show", "5"]);
+    failed(&out, 1, &["400: a [2J 2J"]);
+    assert!(!out.stderr.contains(|c: char| c.is_control() && c != '\n'), "{:?}", out.stderr);
+
+    let out = run(&["read", "page", "show", "123", "--json"]);
+    done(&out);
+    assert!(!out.stdout.trim_end().contains(char::is_control), "{:?}", out.stdout);
+    assert_eq!(serde_json::from_str::<Value>(&out.stdout).expect("JSON")["response"], found);
+}
+
 /// The text that Jira sends for a sprint is a value of one field only.
 #[test]
 fn a_description_is_not_taken_for_a_sprint() {

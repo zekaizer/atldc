@@ -8,6 +8,7 @@ mod save;
 mod servers;
 mod token;
 
+use std::fmt::Write as _;
 use std::io::{ErrorKind, Write};
 use std::process::ExitCode;
 
@@ -23,7 +24,7 @@ fn main() -> ExitCode {
     match run(Cli::parse()) {
         Ok(output) => print(&output),
         Err(failure) => {
-            eprintln!("error: {}", failure.message);
+            eprintln!("error: {}", printable(&failure.message));
             ExitCode::from(failure.code)
         }
     }
@@ -79,7 +80,7 @@ fn read(command: &Read, client: &Client<'_>, json: bool) -> Result<Output, Failu
         }
     };
     if json {
-        let text = format!("{}\n", json!({"server": client.server, "response": response}));
+        let text = json_line(&json!({"server": client.server, "response": response}));
         return Ok(Output { text, note: None });
     }
     shown.map_err(|message| Failure::new(Failure::OTHER, message))
@@ -95,11 +96,25 @@ fn count(shown: usize, total: &Value, what: &str, server: &str) -> String {
     format!("{shown} of {total} {what}{plural} on server {server}; raise --limit or narrow the query for the rest\n")
 }
 
+/// `text` without the control characters that command a terminal. Other users wrote much of it.
+fn printable(text: &str) -> String {
+    text.replace(|c: char| c.is_control() && !matches!(c, '\n' | '\t'), " ")
+}
+
+/// JSON leaves U+007F to U+009F as they are, and they can only be in its strings.
+fn json_line(value: &Value) -> String {
+    let mut out = String::new();
+    for c in value.to_string().chars() {
+        let _ = if c.is_control() { write!(out, "\\u{:04x}", u32::from(c)) } else { out.write_char(c) };
+    }
+    out + "\n"
+}
+
 fn print(output: &Output) -> ExitCode {
     if let Some(note) = &output.note {
         eprintln!("{note}");
     }
-    match std::io::stdout().write_all(output.text.as_bytes()) {
+    match std::io::stdout().write_all(printable(&output.text).as_bytes()) {
         // The reader has what it wanted, as with `| head`.
         Err(e) if e.kind() != ErrorKind::BrokenPipe => {
             eprintln!("error: cannot write the result: {e}");

@@ -103,7 +103,7 @@ fn text(value: &Value) -> String {
 }
 
 /// `text` without what would start a line, or command a terminal.
-fn one_line(text: &str) -> String {
+pub fn one_line(text: &str) -> String {
     text.replace(|c: char| c.is_control() || LINE_ENDS.contains(&c), " ")
 }
 

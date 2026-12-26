@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use url::Url;
 
 use crate::http::{Client, Failure, Post, below};
+use crate::jira::one_line;
 use crate::parts::Long;
 use crate::save;
 
@@ -89,7 +90,7 @@ pub fn search_text(client: &Client<'_>, found: &Value) -> String {
     }
     for result in results {
         let content = &result["content"];
-        let first = |values: [&Value; 2]| values.iter().find_map(|v| v.as_str()).unwrap_or("-").to_owned();
+        let first = |values: [&Value; 2]| one_line(values.iter().find_map(|v| v.as_str()).unwrap_or("-"));
         let id = first([&content["id"], &Value::Null]);
         let kind = first([&content["type"], &result["entityType"]]);
         let space = first([&content["space"]["key"], &result["space"]["key"]]);
@@ -280,7 +281,7 @@ pub fn made_text(kind: &str, made: &Value) -> String {
 }
 
 fn text(value: &Value) -> String {
-    value.as_str().unwrap_or("-").to_owned()
+    one_line(value.as_str().unwrap_or("-"))
 }
 
 #[cfg(test)]
