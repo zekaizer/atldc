@@ -5,11 +5,12 @@ mod common;
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::thread;
 
 use serde_json::{Value, json};
 
-use common::{Out, Reply, Server, call, done, failed, home, lab, ok, run, status};
+use common::{Out, Reply, Server, call, configure, done, failed, home, lab, ok, run, status};
 
 const SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\"/>";
 const PAGE: &str = "GET /rest/api/content/123?expand=body.storage%2Cversion%2Cspace%2Cancestors";
@@ -152,6 +153,24 @@ fn pages_with_the_same_images_can_be_saved_at_once() {
         });
     }
     assert_eq!(files(&home).len(), 30 + 1 + 40);
+}
+
+/// An atldc that was killed left them, or one runs in another container, where the ids of the processes are the same.
+#[test]
+fn a_file_of_an_atldc_with_the_same_process_id_is_no_obstacle() {
+    let home = clean("same-id");
+    let server = page(&image("a.svg"));
+    configure("same-id", &lab(&server));
+    let out = Command::new("sh")
+        .args(["-c", "touch .atldc-$$ .atldc-$$-0; exec \"$0\" \"$@\"", env!("CARGO_BIN_EXE_atldc")])
+        .args(["read", "page", "show", "123", "--save", "notes.md"])
+        .env("XDG_CONFIG_HOME", &home)
+        .current_dir(&home)
+        .output()
+        .expect("run");
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let files = files(&home);
+    assert_eq!((files.len(), &files[2..]), (4, &["a.svg".to_owned(), "notes.md".to_owned()][..]), "{files:?}");
 }
 
 /// Users allow `atldc read` for good, so it must not make a file that some program runs.

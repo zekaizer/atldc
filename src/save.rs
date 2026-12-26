@@ -107,8 +107,16 @@ fn svg(name: &str, download: impl Fn(&str) -> Result<Vec<u8>, Failure>) -> Resul
 /// Makes the file, unless it is there with this content. It appears with all its content at once, as another atldc may
 /// save the same image at the same time.
 fn place<'a>(path: &'a Path, content: &[u8], made: &mut Vec<&'a Path>) -> Result<(), Failure> {
-    let part = path.with_file_name(format!(".atldc-{}", std::process::id()));
-    let written = File::create_new(&part).and_then(|mut file| file.write_all(content));
+    let mut number = 0;
+    let (part, file) = loop {
+        let part = path.with_file_name(format!(".atldc-{}-{number}", std::process::id()));
+        match File::create_new(&part) {
+            // Of an atldc that was killed, or of one in another container.
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => number += 1,
+            file => break (part, file),
+        }
+    };
+    let written = file.and_then(|mut file| file.write_all(content));
     let written = written.and_then(|()| fs::hard_link(&part, path));
     let removed = fs::remove_file(&part);
     match written.and(removed) {
