@@ -113,7 +113,7 @@ Odd: (only in --json)
 Sprint: Sprint 1, a (CLOSED), Sprint 2 (ACTIVE)
 Team: Core
 
-Description (Markdown; simplified: colour; --json has the original):
+Description (Markdown; simplified: colour; --json has the original, but no write takes it):
 ## Steps
 
 1. open
@@ -196,7 +196,7 @@ Space: DEV (Development)
 Parent: 11 Releases
 Version: 7, 2026-12-25T02:59:51.436Z, Kim (kim)
 
-Body (Markdown; simplified: emoticon; --json has the original):
+Body (Markdown; simplified: emoticon; --json has the original, but no write takes it):
 Hello :tick:
 ",
         server.url
@@ -218,8 +218,20 @@ fn page_show_says_what_the_markdown_does_not_show() {
     );
     let out = run("simplified", &lab(&server), &["read", "page", "show", "123"]);
     done(&out);
-    let body = "Body (Markdown; simplified: colour (2), macro toc; --json has the original):\nab\n\n[macro toc]\n";
+    let body = "Body (Markdown; simplified: colour (2), macro toc; --json has the original, but no write takes it):\nab\n\n[macro toc]\n";
     assert!(out.stdout.ends_with(body), "{}", out.stdout);
+
+    let server = with("<p>*a* C:\\b</p>");
+    let out = run("simplified", &lab(&server), &["read", "page", "show", "123"]);
+    done(&out);
+    let body =
+        "Body (Markdown, where \\ before a symbol outside code is an escape and not part of the text):\n\\*a* C:\\b\n";
+    assert!(out.stdout.ends_with(body), "{}", out.stdout);
+
+    let server = with("<p>C:\\b</p>");
+    let out = run("simplified", &lab(&server), &["read", "page", "show", "123"]);
+    done(&out);
+    assert!(out.stdout.ends_with("\nBody (Markdown):\nC:\\b\n"), "{}", out.stdout);
 
     let server = with("<p>a & b");
     let out = run("simplified", &lab(&server), &["read", "page", "show", "123"]);

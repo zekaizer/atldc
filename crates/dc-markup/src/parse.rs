@@ -437,7 +437,7 @@ struct Parser<'s> {
     restored: HashSet<usize>,
     files: Files<'s>,
     /// The SVG in files and URLs, by path or URL. An error is what is lost instead.
-    drawings: HashMap<String, Result<Rc<Drawing>, &'static str>>,
+    drawings: HashMap<String, Result<Rc<Drawing>, String>>,
     images: Vec<Svg>,
     /// The names of `images` by the hash of the content.
     image_names: HashMap<u64, String>,
@@ -930,10 +930,10 @@ impl Parser<'_> {
             (_, _, Some("http" | "https")) => Source::Url(url.replace(char::is_whitespace, "%20")),
             (drawing, _, scheme) => {
                 self.lost.add(&match (drawing, scheme) {
-                    (Some(Err(problem)), _) => problem.to_owned(),
+                    (Some(Err(problem)), _) => problem,
                     (_, Some("data")) => "data image".to_owned(),
                     (_, Some(scheme)) => format!("image {scheme}:"),
-                    (_, None) => "relative image".to_owned(),
+                    (_, None) => format!("image {url} left out"),
                 });
                 if !alt.is_empty() {
                     content.push(Inline::Text(alt));
@@ -945,17 +945,20 @@ impl Parser<'_> {
     }
 
     /// The SVG that `url` has or names. `None` is a URL of another kind.
-    fn drawing(&mut self, url: &str) -> Option<Result<Rc<Drawing>, &'static str>> {
+    fn drawing(&mut self, url: &str) -> Option<Result<Rc<Drawing>, String>> {
         let path = svg_path(url);
         let key = path.as_deref().unwrap_or(url);
         if let Some(drawing) = self.drawings.get(key) {
             return Some(drawing.clone());
         }
         let drawing = match &path {
-            Some(path) => (self.files.0)(path).map(|text| Drawing::new(&text, &stem(path))).ok_or("relative image"),
+            Some(path) => match (self.files.0)(path) {
+                Some(text) => Ok(Drawing::new(&text, &stem(path))),
+                None => Err(format!("image {path} not found or not readable")),
+            },
             None => Ok(Drawing::from_data(url)?),
         };
-        let drawing = drawing.and_then(|drawing| drawing.map(Rc::new).ok_or("broken SVG"));
+        let drawing = drawing.and_then(|drawing| drawing.map(Rc::new).ok_or_else(|| "broken SVG".to_owned()));
         self.drawings.insert(key.to_owned(), drawing.clone());
         Some(drawing)
     }

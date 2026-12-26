@@ -765,7 +765,7 @@ fn an_image_that_cannot_be_read_is_named_as_lost() {
     fs::write(home("unread").join("latin-1.svg"), b"<svg>caf\xe9</svg>").expect("image");
     let out = write_drawn("unread", &server, "![a](gone.svg) ![b](latin-1.svg)");
     done(&out);
-    assert!(out.stdout.ends_with(" (server lab)\nsimplified: relative image (2)\n"), "{}", out.stdout);
+    assert!(out.stdout.ends_with(" (server lab)\nsimplified: image gone.svg not found or not readable, image latin-1.svg not found or not readable\n"), "{}", out.stdout);
     assert_eq!(server.lines(), ["GET /rest/api/user/current", "POST /rest/api/content"]);
 }
 

@@ -6,7 +6,7 @@ use std::fs::{self, File};
 use std::io::{ErrorKind, Write};
 use std::path::Path;
 
-use dc_markup::{Converted, Lost};
+use dc_markup::Converted;
 
 use crate::http::Failure;
 
@@ -46,6 +46,7 @@ pub fn save(
         }
     }
     let markdown = convert(&|name| images.contains_key(name).then(|| name.to_owned()))?;
+    let format = format(&markdown);
 
     let folder = file.parent().unwrap_or(Path::new(""));
     let mut all: Vec<_> = images.into_iter().map(|(name, content)| (folder.join(name), content)).collect();
@@ -62,8 +63,8 @@ pub fn save(
         return Err(failure);
     }
 
-    let mut out = format!("\nBody ({}): saved to {}\n", format(&markdown.lost), file.display());
-    for (what, names) in [("Images", saved), ("Images not saved", left)] {
+    let mut out = format!("\nBody ({format}): saved to {}\n", file.display());
+    for (what, names) in [("Images", saved), ("Images not saved, as only SVG files can be", left)] {
         if !names.is_empty() {
             out += &format!("{what}: {}\n", names.join(", "));
         }
@@ -72,9 +73,15 @@ pub fn save(
 }
 
 /// What the text of a body is, and what it does not show.
-pub fn format(lost: &Lost) -> String {
-    let note = if lost.is_empty() { String::new() } else { format!("; simplified: {lost}; --json has the original") };
-    format!("Markdown{note}")
+pub fn format(body: &Converted) -> String {
+    let mut out = "Markdown".to_owned();
+    if body.text.as_bytes().windows(2).any(|pair| pair[0] == b'\\' && pair[1].is_ascii_punctuation()) {
+        out += ", where \\ before a symbol outside code is an escape and not part of the text";
+    }
+    if !body.lost.is_empty() {
+        out += &format!("; simplified: {}; --json has the original, but no write takes it", body.lost);
+    }
+    out
 }
 
 /// The attachment, if it can have a file of its own name and a write takes that file.

@@ -19,7 +19,7 @@ Usage: atldc <read|preview|write> <issue|page> <COMMAND> [OPTIONS]
 Commands:
   atldc read issue show <ISSUE>      Fields, and description and comments as Markdown
   atldc read issue search <JQL>
-  atldc read page show <PAGE>        Version, and body as Markdown
+  atldc read page show <PAGE>        Version, and body as Markdown. To copy or change a page, add --save <FILE.md>
   atldc read page search <CQL>
   atldc <preview|write> issue create --project <KEY> --type <TYPE> --title <TEXT> [--body-file <FILE>]
   atldc <preview|write> issue comment <ISSUE> --body-file <FILE>
@@ -33,11 +33,12 @@ Options:
   --server <NAME>      The server to use. Needed with several servers unless you pass a URL; without it atldc
                        refuses and lists the servers
   --part <N|all>       Which part of a long issue or page to print, 1 if not given; the output says how many there are
-  --save <FILE>        With page show: write the whole body, in Markdown, to a new FILE instead of printing it, with
-                       its SVG images beside it
+  --save <FILE.md>     With page show: write the whole body, in Markdown, to a new file instead of printing it, with
+                       its SVG images beside it. Other images are not saved
   --limit <N>          Most results a search returns, 20 if not given
   --json               Print JSON instead of text, always in full
-  --body-file <FILE>   Read the body, in Markdown, from FILE, or from stdin with -. SVG images in it are attached
+  --body-file <FILE>   Read the body from FILE, or from stdin with -. It is always Markdown: storage format and wiki markup
+                       would show as plain text. SVG images in it are attached, other images are not
   -h, --help           Print help
   -V, --version        Print version
 

@@ -127,7 +127,7 @@ pub fn show_text(client: &Client<'_>, issue: &Value) -> Long {
 
     let markdown = |wiki: &str| {
         let markdown = wiki_to_markdown(wiki);
-        (save::format(&markdown.lost), markdown.text)
+        (save::format(&markdown), markdown.text)
     };
     for (name, id) in bodies {
         if let Some(wiki) = plain(&fields[id]) {

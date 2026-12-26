@@ -120,7 +120,7 @@ fn find(client: &Client<'_>, page: &Page, expand: &str) -> Result<Value, Failure
 
 pub fn show_text(client: &Client<'_>, page: &Value) -> Long {
     let (format, body, markdown) = match markdown(client, page, &|_| None) {
-        Ok(markdown) => (save::format(&markdown.lost), markdown.text, true),
+        Ok(markdown) => (save::format(&markdown), markdown.text, true),
         Err(e) => (format!("Confluence storage format; not converted: {e}"), stored(page).to_owned(), false),
     };
     let head = head(client, page) + &format!("\nBody ({format}):\n");

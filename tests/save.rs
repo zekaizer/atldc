@@ -75,9 +75,9 @@ Id: 123
 Space: DEV (Development)
 Version: 7, 2026-12-25, Kim (kim)
 
-Body (Markdown; simplified: macro toc; --json has the original): saved to docs/new/notes.md
+Body (Markdown; simplified: macro toc; --json has the original, but no write takes it): saved to docs/new/notes.md
 Images: docs/new/구조 도.svg
-Images not saved: a.png
+Images not saved, as only SVG files can be: a.png
 ",
         server.url
     );
@@ -175,7 +175,7 @@ fn the_server_does_not_choose_where_an_image_goes() {
     let server = page(&names.map(image).concat());
     let out = save("names", &server, "docs/notes.md");
     done(&out);
-    assert!(out.stdout.contains("\nImages not saved: ../up.svg, "), "{}", out.stdout);
+    assert!(out.stdout.contains("\nImages not saved, as only SVG files can be: ../up.svg, "), "{}", out.stdout);
     assert_eq!(server.lines(), [PAGE]);
     assert_eq!(out.stdout.lines().count(), 9, "a name makes no line: {}", out.stdout);
     assert_eq!(files(&home.join("docs")), ["notes.md"]);
@@ -199,7 +199,11 @@ fn what_the_server_does_not_have_as_svg_stays_an_attachment() {
     let server = page(&[image("gone.svg"), image("a.svg"), image("login.svg")].concat());
     let out = save("gone", &server, "notes.md");
     done(&out);
-    assert!(out.stdout.ends_with("\nImages: a.svg\nImages not saved: gone.svg, login.svg\n"), "{}", out.stdout);
+    assert!(
+        out.stdout.ends_with("\nImages: a.svg\nImages not saved, as only SVG files can be: gone.svg, login.svg\n"),
+        "{}",
+        out.stdout
+    );
     let markdown = fs::read_to_string(home.join("notes.md")).expect("Markdown");
     assert_eq!(markdown, "![그림](attachment:gone.svg)\n\n![그림](a.svg)\n\n![그림](attachment:login.svg)\n");
 }
