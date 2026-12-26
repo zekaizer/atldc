@@ -456,6 +456,12 @@
     "lost": ""
   },
   {
+    "name": "images-of-other-schemes",
+    "wiki": "!file:///etc/x.png! !ftp://a.b/c.png|width=3!\n|!file:a.png!|\n!HTTPS://a.b/c.png!",
+    "markdown": "!file:///etc/x.png! !ftp\\://a.b/c.png|width=3!\n\n|  |\n| --- |\n| !file:a.png! |\n\n![](HTTPS://a.b/c.png)",
+    "lost": "image address (3)"
+  },
+  {
     "name": "attachments",
     "wiki": "[^a b.pdf] [c|^d.txt] [^../e.svg]",
     "markdown": "[a b.pdf](<attachment:a b.pdf>) [c](attachment:d.txt) [../e.svg](attachment:../e.svg)",

@@ -562,6 +562,15 @@ impl Reader<'_> {
         if name.is_empty() || name.contains(char::is_control) {
             return None;
         }
+        let from = match url(&name) {
+            Some(url) if is_web(&url) => Source::Url(url),
+            Some(_) => {
+                self.lost.add("image address");
+                let source = pieces[start..=end].iter().filter_map(char_of).collect();
+                return Some((end + 1 - start, Inline::Text(source)));
+            }
+            None => Source::Attachment(name),
+        };
         let (mut alt, mut title, mut width, mut height) = (String::new(), String::new(), None, false);
         for option in options.split(',').map(str::trim).filter(|option| !option.is_empty()) {
             let (key, value) = option.split_once('=').unwrap_or((option, ""));
@@ -579,10 +588,6 @@ impl Reader<'_> {
         if height && width.is_none() {
             self.lost.add("image option");
         }
-        let from = match url(&name) {
-            Some(url) => Source::Url(url),
-            None => Source::Attachment(name),
-        };
         Some((end + 1 - start, Inline::Image { from, alt, title, width }))
     }
 
@@ -911,6 +916,12 @@ fn url(address: &str) -> Option<String> {
         _ => false,
     };
     is_url.then(|| address.replace(char::is_whitespace, "%20"))
+}
+
+/// A viewer opens an image without a click, so no other scheme may be in one.
+fn is_web(url: &str) -> bool {
+    let scheme = url.split(':').next().unwrap_or_default();
+    ["http", "https"].iter().any(|web| scheme.eq_ignore_ascii_case(web))
 }
 
 /// Whether a text between two `!` is an image and not only loud.
