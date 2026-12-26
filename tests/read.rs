@@ -608,6 +608,19 @@ fn an_answer_that_is_not_json_is_named() {
     failed(&run("html", &lab(&server), &["read", "issue", "show", "PROJ-1"]), 1, &["not JSON", "server lab"]);
 }
 
+/// Below a wrong path the server has a page for people, though it knows the user. It would pass for a missing issue.
+#[test]
+fn a_404_that_is_not_json_names_the_url() {
+    let show = |body: &'static str| {
+        let server = Server::start(move |_, _| Reply { body: body.into(), ..status(404, json!(0)) });
+        let out = run("html-404", &lab(&server), &["read", "issue", "show", "PROJ-1"]);
+        failed(&out, 4, &["404"]);
+        out.stderr.contains(&format!("is {}/ the right URL?", server.url))
+    };
+    assert!(show("<html>Dead link</html>"));
+    assert!(!show("{\"errorMessages\": [\"Issue Does Not Exist\"]}"));
+}
+
 #[test]
 fn a_redirect_is_not_followed() {
     let other = Server::start(|_, _| ok(issue()));

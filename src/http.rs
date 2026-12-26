@@ -261,7 +261,12 @@ impl<'a> Client<'a> {
             return Ok(body);
         }
         let code = if matches!(status, 403 | 404) { Failure::NOT_FOUND } else { Failure::OTHER };
-        let reasons = serde_json::from_slice(&body).map_or(String::new(), |body| reasons(&body));
+        let reasons = match serde_json::from_slice(&body) {
+            Ok(body) => reasons(&body),
+            // The API says in JSON what it does not have.
+            Err(_) if status == 404 => format!("; is {} the right URL?", self.base),
+            Err(_) => String::new(),
+        };
         Err(Failure::new(code, format!("server {server} answered {status}{reasons}")))
     }
 }
