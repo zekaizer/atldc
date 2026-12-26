@@ -1,5 +1,8 @@
 //! A server of the test's own, and the built binary run against it.
 
+// Each test file compiles this one for itself, and none needs all of it.
+#![allow(dead_code)]
+
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
@@ -40,8 +43,6 @@ pub struct Request {
     /// The method and the path with its query.
     pub line: String,
     pub head: String,
-    // Each test file compiles this one for itself, and not all look at the body.
-    #[allow(dead_code)]
     pub body: String,
 }
 
@@ -126,6 +127,11 @@ pub fn home(name: &str) -> PathBuf {
 }
 
 pub fn run_with(name: &str, config: &str, args: &[&str], stdin: &str) -> Out {
+    configure(name, config);
+    call(name, args, stdin)
+}
+
+pub fn configure(name: &str, config: &str) {
     let home = home(name);
     fs::create_dir_all(home.join("atldc")).expect("config dir");
     fs::write(home.join("atldc/config.toml"), config).expect("config");
@@ -133,6 +139,11 @@ pub fn run_with(name: &str, config: &str, args: &[&str], stdin: &str) -> Out {
     let tokens = "ATLDC_LAB_JIRA_TOKEN=T\nATLDC_LAB_CONFLUENCE_TOKEN=T\nATLDC_CORP_JIRA_TOKEN=OtherToken\n";
     fs::write(&env, tokens.replace("=T\n", &format!("={TOKEN}\n"))).expect(".env");
     fs::set_permissions(&env, fs::Permissions::from_mode(0o600)).expect("mode");
+}
+
+/// Runs atldc with the config that is there, so that several can run at once.
+pub fn call(name: &str, args: &[&str], stdin: &str) -> Out {
+    let home = home(name);
     let mut child = Command::new(env!("CARGO_BIN_EXE_atldc"))
         .args(args)
         .env_clear()

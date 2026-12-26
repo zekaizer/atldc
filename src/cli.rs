@@ -33,13 +33,15 @@ Options:
   --server <NAME>      The server to use. Needed with several servers unless you pass a URL; without it atldc
                        refuses and lists the servers
   --part <N|all>       Which part of a long issue or page to print, 1 if not given; the output says how many there are
+  --save <FILE>        With page show: write the whole body, in Markdown, to a new FILE instead of printing it, with
+                       its SVG images beside it
   --limit <N>          Most results a search returns, 20 if not given
   --json               Print JSON instead of text, always in full
   --body-file <FILE>   Read the body, in Markdown, from FILE, or from stdin with -. SVG images in it are attached
   -h, --help           Print help
   -V, --version        Print version
 
-Exit codes: 0 done, 1 failed, 2 refused and nothing sent, 3 token not accepted, 4 not found or not visible to you,
+Exit codes: 0 done, 1 failed, 2 refused and nothing changed, 3 token not accepted, 4 not found or not visible to you,
 5 rate limit
 Servers are in ~/.config/atldc/config.toml, their tokens in .env beside it.
 ";
@@ -111,6 +113,9 @@ pub enum ReadPage {
         page: String,
         #[command(flatten)]
         cut: Cut,
+        /// Write the whole body, in Markdown, to a new FILE instead of printing it, with its SVG images beside it
+        #[arg(long, value_name = "FILE", conflicts_with_all = ["json", "part"])]
+        save: Option<PathBuf>,
         #[command(flatten)]
         common: Common,
     },
@@ -284,7 +289,7 @@ mod tests {
                 let name = arg
                     .get_long()
                     .map_or_else(|| format!("<{}>", arg.get_id().as_str().to_uppercase()), |l| format!("--{l} "));
-                let common = ["--server ", "--json ", "--limit ", "--part "].contains(&name.as_str());
+                let common = ["--server ", "--json ", "--limit ", "--part ", "--save "].contains(&name.as_str());
                 let query = name == "<QUERY>" && (line.contains("<JQL>") || line.contains("<CQL>"));
                 assert!(
                     query || if common { HELP.contains(&format!("  {name}")) } else { line.contains(&name) },

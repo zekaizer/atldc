@@ -1,10 +1,13 @@
-use dc_markup::{Svg, storage_to_markdown};
+use std::path::Path;
+
+use dc_markup::{Converted, Svg, storage_to_markdown};
 use percent_encoding::percent_decode_str;
 use serde_json::{Value, json};
 use url::Url;
 
 use crate::http::{Client, Failure, Post, below};
 use crate::parts::Long;
+use crate::save;
 
 #[derive(Debug, PartialEq)]
 pub enum Page {
@@ -116,6 +119,31 @@ fn find(client: &Client<'_>, page: &Page, expand: &str) -> Result<Value, Failure
 }
 
 pub fn show_text(client: &Client<'_>, page: &Value) -> Long {
+    let (format, body, markdown) = match markdown(client, page, &|_| None) {
+        Ok(markdown) => (save::format(&markdown.lost), markdown.text, true),
+        Err(e) => (format!("Confluence storage format; not converted: {e}"), stored(page).to_owned(), false),
+    };
+    let head = head(client, page) + &format!("\nBody ({format}):\n");
+    Long { what: "page", head, body: body + "\n", markdown }
+}
+
+/// Writes the body to `file` and says what `show_text` says of the rest.
+pub fn save(client: &Client<'_>, page: &Value, file: &Path) -> Result<String, Failure> {
+    let id = text(&page["id"]);
+    let download = |name: &str| client.download(&client.url(&["download", "attachments", &id, name]));
+    let saved = save::save(file, download, |image| markdown(client, page, image))?;
+    Ok(head(client, page) + &saved)
+}
+
+fn stored(page: &Value) -> &str {
+    page["body"]["storage"]["value"].as_str().unwrap_or("")
+}
+
+fn markdown(client: &Client<'_>, page: &Value, image: &dyn Fn(&str) -> Option<String>) -> Result<Converted, String> {
+    storage_to_markdown(stored(page), client.base, page["space"]["key"].as_str().unwrap_or(""), image)
+}
+
+fn head(client: &Client<'_>, page: &Value) -> String {
     let id = text(&page["id"]);
     let mut url = client.url(&["pages", "viewpage.action"]);
     url.query_pairs_mut().append_pair("pageId", &id);
@@ -134,21 +162,7 @@ pub fn show_text(client: &Client<'_>, page: &Value) -> Long {
         text(&by["displayName"]),
         text(&by["username"])
     );
-    let stored = page["body"]["storage"]["value"].as_str().unwrap_or("");
-    let (format, body, markdown) =
-        match storage_to_markdown(stored, client.base, space["key"].as_str().unwrap_or(""), &|_| None) {
-            Ok(markdown) => {
-                let lost = &markdown.lost;
-                let note = if lost.is_empty() {
-                    String::new()
-                } else {
-                    format!("; simplified: {lost}; --json has the original")
-                };
-                (format!("Markdown{note}"), markdown.text, true)
-            }
-            Err(e) => (format!("Confluence storage format; not converted: {e}"), stored.to_owned(), false),
-        };
-    Long { what: "page", head: out + &format!("\nBody ({format}):\n"), body: body + "\n", markdown }
+    out
 }
 
 /// The id for a request about `page`. Without a client, a text that says how `write` finds it.

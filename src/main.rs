@@ -4,6 +4,7 @@ mod confluence;
 mod http;
 mod jira;
 mod parts;
+mod save;
 mod servers;
 mod token;
 
@@ -54,6 +55,13 @@ fn read(command: &Read, client: &Client<'_>, json: bool) -> Result<Output, Failu
         Read::Issue(ReadIssue::Search { query, paging, .. }) => {
             let found = jira::search(client, query, paging.limit)?;
             let shown = whole(jira::search_text(client, &found));
+            (found, shown)
+        }
+        Read::Page(ReadPage::Show { page, save: Some(file), .. }) => {
+            let page = confluence::page(page, client.base).map_err(Failure::refused)?;
+            save::check(file)?;
+            let found = confluence::show(client, &page)?;
+            let shown = whole(confluence::save(client, &found, file)?);
             (found, shown)
         }
         Read::Page(ReadPage::Show { page, cut, .. }) => {

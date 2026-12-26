@@ -24,7 +24,7 @@ request carries a token that must reach no other host.
    header `X-AUSERNAME` then says `anonymous` or is absent. In that case atldc asks the server who
    the user is before it reports the answer. Before a write it always asks: a server that takes the
    token for none can let anyone write, and the page would then have no author.
-5. **Exit codes:** 0 done, 1 failed, 2 refused with nothing sent, 3 token not accepted, 4 not found
+5. **Exit codes:** 0 done, 1 failed, 2 refused with nothing changed, 3 token not accepted, 4 not found
    or not visible, 5 rate limit.
 6. **`--json` prints `{"server": ..., "response": ...}`**, where the response is what the server
    sent. For a write, `simplified` says what the body lost in the conversion, and a preview has

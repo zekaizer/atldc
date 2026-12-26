@@ -28,7 +28,7 @@ pub struct Failure {
 
 impl Failure {
     pub const OTHER: u8 = 1;
-    /// As clap uses for a call it rejects: nothing was sent.
+    /// As clap uses for a call it rejects: nothing was changed.
     const REFUSED: u8 = 2;
     pub const LOGIN: u8 = 3;
     pub const NOT_FOUND: u8 = 4;
@@ -104,6 +104,11 @@ impl<'a> Client<'a> {
         let mut url = self.url(path);
         url.query_pairs_mut().extend_pairs(query);
         self.ask(&url)
+    }
+
+    /// The content of an attachment. The server must have accepted the token in an answer before.
+    pub fn download(&self, url: &Url) -> Result<Vec<u8>, Failure> {
+        self.content(self.patiently(|| self.send(url))?)
     }
 
     fn ask(&self, url: &Url) -> Result<Value, Failure> {
@@ -222,7 +227,12 @@ impl<'a> Client<'a> {
         Failure::new(Failure::LOGIN, message)
     }
 
-    fn answer(&self, mut response: Response<Body>) -> Result<Value, Failure> {
+    fn answer(&self, response: Response<Body>) -> Result<Value, Failure> {
+        let message = format!("the answer of server {} is not JSON; is {} the right URL?", self.server, self.base);
+        serde_json::from_slice(&self.content(response)?).map_err(|_| Failure::new(Failure::OTHER, message))
+    }
+
+    fn content(&self, mut response: Response<Body>) -> Result<Vec<u8>, Failure> {
         let server = self.server;
         let status = response.status().as_u16();
         if status == 401 {
@@ -235,13 +245,12 @@ impl<'a> Client<'a> {
         }
         let body = response.body_mut().with_config().limit(LARGEST_ANSWER).read_to_vec();
         let broken = |e| Failure::new(Failure::OTHER, format!("the answer of server {server} broke off: {e}"));
-        let body = serde_json::from_slice::<Value>(&body.map_err(broken)?);
+        let body = body.map_err(broken)?;
         if (200..300).contains(&status) {
-            let message = format!("the answer of server {server} is not JSON; is {} the right URL?", self.base);
-            return body.map_err(|_| Failure::new(Failure::OTHER, message));
+            return Ok(body);
         }
         let code = if matches!(status, 403 | 404) { Failure::NOT_FOUND } else { Failure::OTHER };
-        let reasons = body.map_or(String::new(), |body| reasons(&body));
+        let reasons = serde_json::from_slice(&body).map_or(String::new(), |body| reasons(&body));
         Err(Failure::new(code, format!("server {server} answered {status}{reasons}")))
     }
 }

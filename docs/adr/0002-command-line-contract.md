@@ -30,6 +30,15 @@ When the request did not say which server, the model picked one in 6 of 20 calls
 in 18 of 20 with `lab:123456`. Leaving it out can be refused; a wrong guess cannot be told from a
 right one.
 
+A page that is to be changed and written again has to become a file, with its images. Three ways to
+get it were compared in the same manner:
+
+| Shape | First command correct | Text changed and written as a new page |
+|---|---|---|
+| `--save <FILE>` writes the text and the images beside it | 24 of 24 | 10 of 10 |
+| `--images <DIR>` writes the images only | 24 of 24 | 1 of 10 |
+| A command of its own for the images | 23 of 24 | not tried |
+
 ## Decision
 
 1. **`atldc <read|preview|write> <issue|page> <COMMAND>`.** The first word is the permission grade.
@@ -44,6 +53,9 @@ right one.
    lists the servers. There is no default server.
 6. **A server can be marked `read_only`.** atldc then refuses every `write` to it.
 7. **The help lists every command in full.** A test compares it with the parser.
+8. **`read` can write a new file, and only that.** `--save <FILE>` puts the body and its SVG images
+   into files that `--body-file` takes. `read` is allowed for good, so it overwrites nothing, makes
+   only `.md` and `.svg` files, and takes no path from the server.
 
 ## Consequences
 
@@ -51,6 +63,8 @@ right one.
 - Each command carries one word more than `atldc issue show`.
 - The model still sent a write to a guessed server now and then. The approval of `write` and
   `read_only` are what stops it.
+- `--save` can still make a Markdown file that an agent later reads as its instructions, such as
+  `CLAUDE.md`, with text that others wrote. The agent chooses the name, not the server.
 - `read_only` is a guard against mistakes. An agent that can edit the config can remove it.
 - The comparison covers one model and at most twelve tasks with the whole help in view. Nearly every
   shape was at the top of the scale, so it shows no order between them for harder conditions.
