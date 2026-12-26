@@ -21,7 +21,7 @@ const LEVELS: usize = 200;
 const SVG_TAG: &str = "<svg";
 
 /// Both servers keep links with these schemes. They drop others, or show an error in their place.
-const SCHEMES: &[&str] = &["http", "https", "ftp", "mailto", "file"];
+pub const SCHEMES: &[&str] = &["http", "https", "ftp", "mailto", "file"];
 
 /// The elements of HTML that start and end a line.
 const LINES: &str = "address article aside blockquote body caption center colgroup dd details dialog dir div dl dt \
@@ -274,13 +274,17 @@ fn take_apart(html: &str, pieces: &mut Vec<Piece<'_>>) {
     pieces.push(Piece::Text(decode(&html[start..])));
 }
 
+/// The element of HTML with this name, in lower case.
+pub fn element(name: &str) -> Option<&'static str> {
+    [LINES, IN_LINES, EMPTY].iter().flat_map(|names| names.split(' ')).find(|known| known.eq_ignore_ascii_case(name))
+}
+
 /// The tag that `html` starts with, and its length.
 fn tag<'a>(html: &str) -> Option<(usize, Piece<'a>)> {
     let inner = html.strip_prefix('<')?;
     let (is_end, inner) = inner.strip_prefix('/').map_or((false, inner), |inner| (true, inner));
     let (name, rest) = inner.split_at(inner.find(|c: char| !c.is_ascii_alphanumeric())?);
-    let name =
-        [LINES, IN_LINES, EMPTY].iter().flat_map(|names| names.split(' ')).find(|n| n.eq_ignore_ascii_case(name))?;
+    let name = element(name)?;
     if !rest.starts_with(['>', '/', ' ', '\t', '\n']) {
         return None;
     }
@@ -1114,7 +1118,7 @@ impl Parser<'_> {
 }
 
 /// Splits off the size that Obsidian has in the text of an image: `text|300`, `text|300x200` or only `300`.
-fn size(alt: &str) -> (&str, Option<u32>) {
+pub fn size(alt: &str) -> (&str, Option<u32>) {
     let (text, size) = alt.rsplit_once('|').unwrap_or(("", alt));
     let (width, height) = size.split_once('x').unwrap_or((size, "0"));
     let is_number = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());

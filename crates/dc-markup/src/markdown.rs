@@ -8,7 +8,7 @@ use std::mem::take;
 use quick_xml::escape::{escape as escape_xml, resolve_html5_entity};
 
 use crate::model::{Align, Style, pixels};
-use crate::parse::slugs;
+use crate::parse::{SCHEMES, element, size, slugs};
 
 /// A piece of a line. White space is text.
 #[derive(Debug, PartialEq)]
@@ -419,7 +419,7 @@ fn bits(pieces: &[Piece], role: Role) -> Vec<(Bit<'_>, usize)> {
             }
             // The parser would take the end of the text for the width, and `[![a]` at the start of a quote for a callout.
             Piece::Image { alt, title, width, target }
-                if width.is_none() && is_size(alt) || role == Role::Quote && i == 1 && link > 0 =>
+                if width.is_none() && size(alt).1.is_some() || role == Role::Quote && i == 1 && link > 0 =>
             {
                 is_tag = true;
                 let mut tag = "<img".to_owned();
@@ -443,13 +443,6 @@ fn bits(pieces: &[Piece], role: Role) -> Vec<(Bit<'_>, usize)> {
         }
     }
     bits
-}
-
-/// Whether the text of an image has what the parser reads as a width at its end.
-fn is_size(alt: &str) -> bool {
-    let size = alt.rsplit('|').next().unwrap_or_default();
-    let (width, height) = size.split_once('x').unwrap_or((size, "0"));
-    [width, height].iter().all(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// The marks that each `Start` and `End` becomes.
@@ -918,19 +911,10 @@ fn name(rest: &[char]) -> Option<(String, &[char])> {
     name.first().is_some_and(char::is_ascii_alphabetic).then(|| (name.iter().collect(), after))
 }
 
+/// Whether `parse` does not keep the tag as text.
 fn is_known(name: &str) -> bool {
-    TAGS.split(' ').any(|tag| tag.eq_ignore_ascii_case(name))
+    element(name).is_some() || name.eq_ignore_ascii_case("svg")
 }
-
-const SCHEMES: &[&str] = &["http", "https", "ftp", "mailto", "file"];
-
-/// The elements of HTML that `parse` does not keep as text.
-const TAGS: &str = "a abbr acronym address area article aside audio b base bdi bdo big blink blockquote body br button \
-    canvas caption center cite code col colgroup data datalist dd del details dfn dialog dir div dl dt em embed \
-    fieldset figcaption figure font footer form h1 h2 h3 h4 h5 h6 head header hgroup hr html i iframe img input ins \
-    kbd label legend li link main map mark marquee menu meta meter nav nobr noscript object ol optgroup option output \
-    p picture pre progress q rp rt ruby s samp script search section select slot small source span strike strong style \
-    sub summary sup svg table tbody td template textarea tfoot th thead time title tr track tt u ul var video wbr";
 
 /// Whether what follows an `&` makes it an entity. A number that stands for no character is one too.
 fn is_entity(rest: &[char]) -> bool {
