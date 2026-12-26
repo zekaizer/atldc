@@ -1,3 +1,4 @@
+mod change;
 mod cli;
 mod confluence;
 mod http;
@@ -17,9 +18,6 @@ use http::{Client, Failure};
 use parts::Output;
 use servers::Config;
 
-/// As clap uses for a call it rejects: nothing was sent.
-const REFUSED: u8 = 2;
-
 fn main() -> ExitCode {
     match run(Cli::parse()) {
         Ok(output) => print(&output),
@@ -31,43 +29,46 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> Result<Output, Failure> {
-    let refused = |message| Failure::new(REFUSED, message);
     let call = cli.call();
-    let config = Config::load().map_err(refused)?;
-    let server = config.select(&call).map_err(refused)?;
-    let token =
-        if call.sends { Some(token::load(&config.path, &server, call.product).map_err(refused)?) } else { None };
-    let (Grade::Read(read), Some(token)) = (cli.grade, token) else {
-        let message = format!("this command is not implemented yet (server {}, {})", server.name, server.base);
-        return Err(Failure::new(Failure::OTHER, message));
+    let config = Config::load().map_err(Failure::refused)?;
+    let server = config.select(&call).map_err(Failure::refused)?;
+    let connect = || {
+        let token = token::load(&config.path, &server, call.product)?;
+        Client::new(&server, call.product, token)
     };
+    match &cli.grade {
+        Grade::Read(command) => read(command, &connect().map_err(Failure::refused)?, call.json),
+        Grade::Preview(command) => change::run(command, &server, None, call.json),
+        Grade::Write(command) => change::run(command, &server, Some(&connect().map_err(Failure::refused)?), call.json),
+    }
+}
 
-    let client = Client::new(&server, call.product, token).map_err(refused)?;
+fn read(command: &Read, client: &Client<'_>, json: bool) -> Result<Output, Failure> {
     let whole = |text| Ok(Output { text, note: None });
-    let (response, shown) = match &read {
+    let (response, shown) = match command {
         Read::Issue(ReadIssue::Show { issue, cut, .. }) => {
-            let found = jira::show(&client, &jira::key(issue).map_err(refused)?)?;
-            let shown = parts::choose(&jira::show_text(&client, &found), cut.part.as_ref());
+            let found = jira::show(client, &jira::key(issue).map_err(Failure::refused)?)?;
+            let shown = parts::choose(&jira::show_text(client, &found), cut.part.as_ref());
             (found, shown)
         }
         Read::Issue(ReadIssue::Search { query, paging, .. }) => {
-            let found = jira::search(&client, query, paging.limit)?;
-            let shown = whole(jira::search_text(&client, &found));
+            let found = jira::search(client, query, paging.limit)?;
+            let shown = whole(jira::search_text(client, &found));
             (found, shown)
         }
         Read::Page(ReadPage::Show { page, cut, .. }) => {
-            let found = confluence::show(&client, &confluence::page(page, server.base).map_err(refused)?)?;
-            let shown = parts::choose(&confluence::show_text(&client, &found), cut.part.as_ref());
+            let found = confluence::show(client, &confluence::page(page, client.base).map_err(Failure::refused)?)?;
+            let shown = parts::choose(&confluence::show_text(client, &found), cut.part.as_ref());
             (found, shown)
         }
         Read::Page(ReadPage::Search { query, paging, .. }) => {
-            let found = confluence::search(&client, query, paging.limit)?;
-            let shown = whole(confluence::search_text(&client, &found));
+            let found = confluence::search(client, query, paging.limit)?;
+            let shown = whole(confluence::search_text(client, &found));
             (found, shown)
         }
     };
-    if call.json {
-        let text = format!("{}\n", json!({"server": server.name, "response": response}));
+    if json {
+        let text = format!("{}\n", json!({"server": client.server, "response": response}));
         return Ok(Output { text, note: None });
     }
     shown.map_err(|message| Failure::new(Failure::OTHER, message))

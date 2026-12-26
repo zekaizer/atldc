@@ -1,4 +1,4 @@
-//! Runs the built binary. Every case ends before a request: the commands themselves are not implemented yet.
+//! Runs the built binary. Every case ends before a request.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -40,7 +40,8 @@ struct Out {
     stderr: String,
 }
 
-/// `name` must be unique per call: it is the directory that holds the config.
+/// `name` must be unique per call: it is the directory that holds the config. atldc runs in it and finds a body in
+/// `note.md` and in stdin.
 fn atldc(name: &str, config: Option<&str>, args: &[&str]) -> Out {
     let home = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
     let dir = home.join("atldc");
@@ -49,7 +50,15 @@ fn atldc(name: &str, config: Option<&str>, args: &[&str]) -> Out {
         Some(text) => fs::write(dir.join("config.toml"), text).expect("config"),
         None => assert!(!dir.join("config.toml").exists()),
     }
-    let out = Command::new(env!("CARGO_BIN_EXE_atldc")).args(args).env("XDG_CONFIG_HOME", &home).output().expect("run");
+    let note = home.join("note.md");
+    fs::write(&note, "Done in build 7").expect("body file");
+    let out = Command::new(env!("CARGO_BIN_EXE_atldc"))
+        .args(args)
+        .env("XDG_CONFIG_HOME", &home)
+        .current_dir(&home)
+        .stdin(fs::File::open(note).expect("body file"))
+        .output()
+        .expect("run");
     Out {
         code: out.status.code(),
         stdout: String::from_utf8(out.stdout).expect("utf-8"),
@@ -57,13 +66,18 @@ fn atldc(name: &str, config: Option<&str>, args: &[&str]) -> Out {
     }
 }
 
-/// The call was accepted and would go to `server`: it stops there for want of a token, or of an implementation.
+/// The call was accepted and would go to `server`: it stops there for want of a token, or of an implementation, or it
+/// is a preview.
 #[track_caller]
 fn reaches(out: &Out, server: &str) {
-    let stop = if out.code == Some(2) { "no token" } else { "not implemented yet" };
-    assert!(out.stderr.contains(stop), "code {:?}, stderr: {}", out.code, out.stderr);
-    let named = out.stderr.split_once("server ").and_then(|(_, rest)| rest.split([',', ';']).next());
-    assert_eq!(named, Some(server), "stderr: {}", out.stderr);
+    let (text, stop) = match out.code {
+        Some(0) => (&out.stdout, "nothing was sent"),
+        Some(2) => (&out.stderr, "no token"),
+        _ => (&out.stderr, "not implemented yet"),
+    };
+    assert!(text.contains(stop), "code {:?}, stderr: {}", out.code, out.stderr);
+    let named = text.split_once("server ").and_then(|(_, rest)| rest.split([' ', ',', ';']).next());
+    assert_eq!(named, Some(server), "{text}");
 }
 
 /// The call was refused and `words` say why.
@@ -85,10 +99,10 @@ const READS: &[&[&str]] = &[
     &["read", "page", "search", "space = DEV"],
 ];
 const WRITES: &[&[&str]] = &[
-    &["issue", "create", "--project", "OPS", "--type", "Bug", "--title", "Login fails", "--body-file", "desc.md"],
+    &["issue", "create", "--project", "OPS", "--type", "Bug", "--title", "Login fails", "--body-file", "note.md"],
     &["issue", "create", "--project", "OPS", "--type", "Bug", "--title", "Login fails"],
     &["issue", "comment", "PROJ-123", "--body-file", "-"],
-    &["page", "create", "--space", "DEV", "--title", "Notes", "--parent", "123456", "--body-file", "notes.md"],
+    &["page", "create", "--space", "DEV", "--title", "Notes", "--parent", "123456", "--body-file", "note.md"],
     &["page", "comment", "123456", "--body-file", "note.md"],
 ];
 
@@ -206,7 +220,8 @@ fn a_url_and_another_server_are_refused() {
 #[test]
 fn a_parent_url_names_the_server_of_a_new_page() {
     let parent = "https://wiki.lab.example.com/pages/viewpage.action?pageId=123456";
-    let args = ["write", "page", "create", "--space", "DEV", "--title", "T", "--body-file", "b.md", "--parent", parent];
+    let args =
+        ["write", "page", "create", "--space", "DEV", "--title", "T", "--body-file", "note.md", "--parent", parent];
     reaches(&atldc("parent", Some(TWO), &args), "lab");
     refused(&atldc("parent", Some(TWO), &[&args[..], &["--server", "corp"]].concat()), &["lab", "corp"]);
 }
@@ -214,17 +229,20 @@ fn a_parent_url_names_the_server_of_a_new_page() {
 #[test]
 fn a_read_only_server_takes_reads_and_previews_but_no_write() {
     let comment = |grade| {
-        atldc("ro", Some(TWO), &[grade, "issue", "comment", "PROJ-1", "--body-file", "n.md", "--server", "corp"])
+        atldc("ro", Some(TWO), &[grade, "issue", "comment", "PROJ-1", "--body-file", "note.md", "--server", "corp"])
     };
     refused(&comment("write"), &["corp", "read_only"]);
     reaches(&comment("preview"), "corp");
     reaches(&atldc("ro", Some(TWO), &["read", "issue", "show", "PROJ-1", "--server", "corp"]), "corp");
     reaches(
-        &atldc("ro", Some(TWO), &["write", "issue", "comment", "PROJ-1", "--body-file", "n.md", "--server", "lab"]),
+        &atldc("ro", Some(TWO), &["write", "issue", "comment", "PROJ-1", "--body-file", "note.md", "--server", "lab"]),
         "lab",
     );
     let url = "https://wiki.corp.example.com/confluence/pages/viewpage.action?pageId=1";
-    refused(&atldc("ro", Some(TWO), &["write", "page", "comment", url, "--body-file", "n.md"]), &["corp", "read_only"]);
+    refused(
+        &atldc("ro", Some(TWO), &["write", "page", "comment", url, "--body-file", "note.md"]),
+        &["corp", "read_only"],
+    );
 }
 
 #[test]
@@ -306,9 +324,9 @@ fn a_missing_env_file_is_named() {
 
 #[test]
 fn a_preview_needs_no_token() {
-    let args = ["preview", "issue", "comment", "PROJ-1", "--body-file", "n.md", "--server", "lab"];
+    let args = ["preview", "page", "comment", "123456", "--body-file", "note.md", "--server", "lab"];
     let out = atldc("preview", Some(TWO), &args);
-    assert_eq!(out.code, Some(1), "stderr: {}", out.stderr);
+    assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""));
 }
 
 #[test]

@@ -1,9 +1,9 @@
 use dc_markup::storage_to_markdown;
 use percent_encoding::percent_decode_str;
-use serde_json::Value;
+use serde_json::{Value, json};
 use url::Url;
 
-use crate::http::{Client, Failure};
+use crate::http::{Client, Failure, Post, below};
 use crate::parts::Long;
 
 #[derive(Debug, PartialEq)]
@@ -98,7 +98,11 @@ pub fn search_text(client: &Client<'_>, found: &Value) -> String {
 }
 
 pub fn show(client: &Client<'_>, page: &Page) -> Result<Value, Failure> {
-    let expand = ("expand", "body.storage,version,space,ancestors");
+    find(client, page, "body.storage,version,space,ancestors")
+}
+
+fn find(client: &Client<'_>, page: &Page, expand: &str) -> Result<Value, Failure> {
+    let expand = ("expand", expand);
     match page {
         Page::Id(id) => client.get(&["rest", "api", "content", id], &[expand]),
         Page::Titled { space, title } => {
@@ -112,7 +116,6 @@ pub fn show(client: &Client<'_>, page: &Page) -> Result<Value, Failure> {
 }
 
 pub fn show_text(client: &Client<'_>, page: &Value) -> Long {
-    let text = |value: &Value| value.as_str().unwrap_or("-").to_owned();
     let id = text(&page["id"]);
     let mut url = client.url(&["pages", "viewpage.action"]);
     url.query_pairs_mut().append_pair("pageId", &id);
@@ -142,6 +145,59 @@ pub fn show_text(client: &Client<'_>, page: &Value) -> Long {
         Err(e) => (format!("Confluence storage format; not converted: {e}"), stored.to_owned(), false),
     };
     Long { what: "page", head: out + &format!("\nBody ({format}):\n"), body: body + "\n", markdown }
+}
+
+/// The id for a request about `page`. Without a client, a text that says how `write` finds it.
+pub fn page_id(client: Option<&Client<'_>>, page: &Page) -> Result<String, Failure> {
+    match (page, client) {
+        (Page::Id(id), _) => Ok(id.clone()),
+        (Page::Titled { .. }, Some(client)) => Ok(text(&find(client, page, "space")?["id"])),
+        (Page::Titled { space, title }, None) => {
+            Ok(format!("(write looks up the id of page {title:?} in space {space})"))
+        }
+    }
+}
+
+/// As `page_id`, for the parent of a new page in `space`. The server answers a parent in another space with a 500 that
+/// gives no reason.
+pub fn parent_id(client: Option<&Client<'_>>, page: &Page, space: &str) -> Result<String, Failure> {
+    let Some(client) = client else { return page_id(None, page) };
+    let found = find(client, page, "space")?;
+    let (id, own) = (text(&found["id"]), text(&found["space"]["key"]));
+    if own.to_lowercase() != space.to_lowercase() {
+        return Err(Failure::refused(format!(
+            "the parent {id} is in space {own}, so the new page cannot be in {space}"
+        )));
+    }
+    Ok(id)
+}
+
+pub fn create(base: &Url, space: &str, title: &str, parent: Option<&str>, body: &str) -> Post {
+    let mut page = json!({"type": "page", "title": title, "space": {"key": space}, "body": storage(body)});
+    if let Some(id) = parent {
+        page["ancestors"] = json!([{"id": id}]);
+    }
+    Post { url: below(base, &["rest", "api", "content"]), body: page }
+}
+
+pub fn comment(base: &Url, page: &str, body: &str) -> Post {
+    let comment = json!({"type": "comment", "container": {"id": page, "type": "page"}, "body": storage(body)});
+    Post { url: below(base, &["rest", "api", "content"]), body: comment }
+}
+
+fn storage(body: &str) -> Value {
+    json!({"storage": {"value": body, "representation": "storage"}})
+}
+
+/// The new page or comment and its URL.
+pub fn made_text(kind: &str, made: &Value) -> String {
+    let links = &made["_links"];
+    let url = text(&links["base"]) + &text(&links["webui"]);
+    format!("{kind} {} {}\n{url}", text(&made["id"]), text(&made["title"]))
+}
+
+fn text(value: &Value) -> String {
+    value.as_str().unwrap_or("-").to_owned()
 }
 
 #[cfg(test)]

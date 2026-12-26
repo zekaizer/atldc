@@ -5,7 +5,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
@@ -14,6 +14,7 @@ use serde_json::Value;
 pub const TOKEN: &str = "T0kenOfTheLabServer";
 
 pub struct Reply {
+    /// With 0 the server closes the connection without an answer.
     pub status: u16,
     pub headers: Vec<(&'static str, String)>,
     pub body: String,
@@ -36,8 +37,12 @@ impl Reply {
 }
 
 pub struct Request {
+    /// The method and the path with its query.
     pub line: String,
     pub head: String,
+    // Each test file compiles this one for itself, and not all look at the body.
+    #[allow(dead_code)]
+    pub body: String,
 }
 
 pub struct Server {
@@ -87,9 +92,15 @@ fn serve(stream: &mut dyn Stream, answer: &impl Fn(&str, usize) -> Reply, seen: 
     }
     let line = head.lines().next().expect("request line").trim_end_matches(" HTTP/1.1").to_owned();
     let path = line.split_once(' ').expect("path").1.to_owned();
+    let length = head.lines().find_map(|line| line.to_ascii_lowercase().strip_prefix("content-length: ")?.parse().ok());
+    let mut body = vec![0; length.unwrap_or(0)];
+    reader.read_exact(&mut body).expect("request body");
     let mut seen = seen.lock().expect("requests");
     let reply = answer(&path, seen.len());
-    seen.push(Request { line, head });
+    seen.push(Request { line, head, body: String::from_utf8(body).expect("utf-8") });
+    if reply.status == 0 {
+        return;
+    }
     let mut out =
         format!("HTTP/1.1 {} X\r\nConnection: close\r\nContent-Length: {}\r\n", reply.status, reply.body.len());
     for (name, value) in reply.headers {
@@ -106,6 +117,10 @@ pub struct Out {
 }
 
 pub fn run(name: &str, config: &str, args: &[&str]) -> Out {
+    run_with(name, config, args, "")
+}
+
+pub fn run_with(name: &str, config: &str, args: &[&str], stdin: &str) -> Out {
     let home = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{}-{name}", env!("CARGO_CRATE_NAME")));
     fs::create_dir_all(home.join("atldc")).expect("config dir");
     fs::write(home.join("atldc/config.toml"), config).expect("config");
@@ -113,12 +128,18 @@ pub fn run(name: &str, config: &str, args: &[&str]) -> Out {
     let tokens = "ATLDC_LAB_JIRA_TOKEN=T\nATLDC_LAB_CONFLUENCE_TOKEN=T\nATLDC_CORP_JIRA_TOKEN=OtherToken\n";
     fs::write(&env, tokens.replace("=T\n", &format!("={TOKEN}\n"))).expect(".env");
     fs::set_permissions(&env, fs::Permissions::from_mode(0o600)).expect("mode");
-    let out = Command::new(env!("CARGO_BIN_EXE_atldc"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_atldc"))
         .args(args)
         .env_clear()
         .env("XDG_CONFIG_HOME", &home)
-        .output()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .expect("run");
+    // Fails if atldc has ended without reading it.
+    let _ = child.stdin.take().expect("stdin").write_all(stdin.as_bytes());
+    let out = child.wait_with_output().expect("exit");
     let out = Out {
         code: out.status.code(),
         stdout: String::from_utf8(out.stdout).expect("utf-8"),

@@ -27,8 +27,6 @@ pub struct Call {
     pub target: Option<String>,
     pub server: Option<String>,
     pub writes: bool,
-    /// Needs the server: everything but a preview.
-    pub sends: bool,
     pub json: bool,
 }
 

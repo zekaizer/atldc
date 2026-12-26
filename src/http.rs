@@ -1,9 +1,10 @@
+use std::io::ErrorKind;
 use std::thread::sleep;
 use std::time::Duration;
 
 use serde_json::Value;
 use ureq::tls::{PemItem, RootCerts, TlsConfig, parse_pem};
-use ureq::{Agent, Body, http::Response};
+use ureq::{Agent, Body, RequestBuilder, Timeout, http::Response};
 use url::Url;
 
 use crate::servers::{Product, Selected};
@@ -22,6 +23,8 @@ pub struct Failure {
 
 impl Failure {
     pub const OTHER: u8 = 1;
+    /// As clap uses for a call it rejects: nothing was sent.
+    const REFUSED: u8 = 2;
     pub const LOGIN: u8 = 3;
     pub const NOT_FOUND: u8 = 4;
     pub const RATE_LIMIT: u8 = 5;
@@ -29,6 +32,16 @@ impl Failure {
     pub fn new(code: u8, message: String) -> Self {
         Self { code, message }
     }
+
+    pub fn refused(message: String) -> Self {
+        Self::new(Self::REFUSED, message)
+    }
+}
+
+/// A POST with a JSON body, as `write` sends it and `preview` shows it.
+pub struct Post {
+    pub url: Url,
+    pub body: Value,
 }
 
 /// Talks to one product on one server, with the token of that pair.
@@ -74,11 +87,46 @@ impl<'a> Client<'a> {
     pub fn get(&self, path: &[&str], query: &[(&str, &str)]) -> Result<Value, Failure> {
         let mut url = self.url(path);
         url.query_pairs_mut().extend_pairs(query);
+        self.ask(&url)
+    }
+
+    fn ask(&self, url: &Url) -> Result<Value, Failure> {
+        let response = self.patiently(|| self.send(url))?;
+        let status = response.status().as_u16();
+        if matches!(status, 200..300 | 400..500) && status != 401 && !self.logged_in(&response)? {
+            return Err(self.not_accepted());
+        }
+        self.answer(response)
+    }
+
+    /// Asks who the user is first: a server that ignores the token could let anyone write. Nothing is asked after the
+    /// POST, as a failure would then hide that it worked.
+    pub fn post(&self, post: &Post) -> Result<Value, Failure> {
+        self.ask(&self.me())?;
+        let body = post.body.to_string();
+        let response = self.patiently(|| {
+            let request = self.signed(self.agent.post(post.url.as_str())).content_type("application/json");
+            request.send(&body).map_err(|e| {
+                if unconnected(&e) {
+                    return self.unreachable(&e);
+                }
+                let message = format!("no answer from server {} at {}: {e}", self.server, self.base);
+                unsure(Failure::new(Failure::OTHER, message))
+            })
+        })?;
+        let status = response.status().as_u16();
+        // A 5xx can come from a proxy that did not wait for the server, or from a step after the creation.
+        self.answer(response)
+            .map_err(|failure| if matches!(status, 200..300 | 500..) { unsure(failure) } else { failure })
+    }
+
+    /// Repeats a request that is answered with 429, which says that the server did not process it.
+    fn patiently(&self, send: impl Fn() -> Result<Response<Body>, Failure>) -> Result<Response<Body>, Failure> {
         let mut attempt = 1;
         loop {
-            let response = self.send(&url)?;
+            let response = send()?;
             if response.status() != 429 {
-                return self.answer(response);
+                return Ok(response);
             }
             let wait = header(&response, "Retry-After").and_then(|value| value.parse().ok()).unwrap_or(1);
             if attempt == ATTEMPTS || wait > LONGEST_WAIT {
@@ -91,18 +139,24 @@ impl<'a> Client<'a> {
     }
 
     fn send(&self, url: &Url) -> Result<Response<Body>, Failure> {
-        let request = self.agent.get(url.as_str()).header("Accept", "application/json");
-        let request = request.header("Authorization", format!("Bearer {}", self.token.value));
-        request.call().map_err(|e| self.unreachable(&e))
+        self.signed(self.agent.get(url.as_str())).call().map_err(|e| self.unreachable(&e))
     }
 
-    /// A URL below the base URL of the server.
+    fn signed<B>(&self, request: RequestBuilder<B>) -> RequestBuilder<B> {
+        let request = request.header("Accept", "application/json");
+        request.header("Authorization", format!("Bearer {}", self.token.value))
+    }
+
     pub fn url(&self, path: &[&str]) -> Url {
-        let mut url = self.base.clone();
-        if let Ok(mut segments) = url.path_segments_mut() {
-            segments.pop_if_empty().extend(path);
+        below(self.base, path)
+    }
+
+    /// Where the server says who the user is.
+    fn me(&self) -> Url {
+        match self.product {
+            Product::Jira => self.url(&["rest", "api", "2", "myself"]),
+            Product::Confluence => self.url(&["rest", "api", "user", "current"]),
         }
-        url
     }
 
     /// Confluence before 9 answers a wrong token as if there were none: a page looks missing and a search finds less.
@@ -111,10 +165,7 @@ impl<'a> Client<'a> {
         if header(response, "X-AUSERNAME").is_some_and(|user| user != "anonymous") {
             return Ok(true);
         }
-        let mut me = self.send(&match self.product {
-            Product::Jira => self.url(&["rest", "api", "2", "myself"]),
-            Product::Confluence => self.url(&["rest", "api", "user", "current"]),
-        })?;
+        let mut me = self.send(&self.me())?;
         let user: Option<Value> = me.body_mut().read_to_vec().ok().and_then(|body| serde_json::from_slice(&body).ok());
         Ok(me.status() == 200 && user.is_some_and(|user| user.is_object() && user["type"] != "anonymous"))
     }
@@ -123,12 +174,16 @@ impl<'a> Client<'a> {
         Failure::new(Failure::OTHER, format!("cannot reach server {} at {}: {error}", self.server, self.base))
     }
 
+    fn not_accepted(&self) -> Failure {
+        let message = format!("server {} does not accept the token {}", self.server, self.token.variable);
+        Failure::new(Failure::LOGIN, message)
+    }
+
     fn answer(&self, mut response: Response<Body>) -> Result<Value, Failure> {
         let server = self.server;
         let status = response.status().as_u16();
-        if status == 401 || (matches!(status, 200..300 | 400..500) && !self.logged_in(&response)?) {
-            let message = format!("server {server} does not accept the token {}", self.token.variable);
-            return Err(Failure::new(Failure::LOGIN, message));
+        if status == 401 {
+            return Err(self.not_accepted());
         }
         if let Some(target) = header(&response, "Location").filter(|_| (300..400).contains(&status)) {
             let target = target.split('?').next().unwrap_or_default();
@@ -136,7 +191,8 @@ impl<'a> Client<'a> {
             return Err(Failure::new(Failure::OTHER, message));
         }
         let body = response.body_mut().with_config().limit(LARGEST_ANSWER).read_to_vec();
-        let body = serde_json::from_slice::<Value>(&body.map_err(|e| self.unreachable(&e))?);
+        let broken = |e| Failure::new(Failure::OTHER, format!("the answer of server {server} broke off: {e}"));
+        let body = serde_json::from_slice::<Value>(&body.map_err(broken)?);
         if (200..300).contains(&status) {
             let message = format!("the answer of server {server} is not JSON; is {} the right URL?", self.base);
             return body.map_err(|_| Failure::new(Failure::OTHER, message));
@@ -145,6 +201,30 @@ impl<'a> Client<'a> {
         let reasons = body.map_or(String::new(), |body| reasons(&body));
         Err(Failure::new(code, format!("server {server} answered {status}{reasons}")))
     }
+}
+
+/// A URL below the base URL of a server.
+pub fn below(base: &Url, path: &[&str]) -> Url {
+    let mut url = base.clone();
+    if let Ok(mut segments) = url.path_segments_mut() {
+        segments.pop_if_empty().extend(path);
+    }
+    url
+}
+
+/// Whether the error came before there was a connection, so that the server cannot have seen the request.
+fn unconnected(error: &ureq::Error) -> bool {
+    match error {
+        ureq::Error::HostNotFound | ureq::Error::Timeout(Timeout::Resolve | Timeout::Connect) => true,
+        ureq::Error::Io(e) => e.kind() == ErrorKind::ConnectionRefused,
+        _ => false,
+    }
+}
+
+/// `failure` of a POST that the server may have carried out.
+fn unsure(failure: Failure) -> Failure {
+    let message = "it may have been created all the same, so check the server before you send it again";
+    Failure { message: format!("{}; {message}", failure.message), ..failure }
 }
 
 fn header(response: &Response<Body>, name: &str) -> Option<String> {

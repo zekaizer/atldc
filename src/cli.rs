@@ -35,7 +35,7 @@ Options:
   --part <N|all>       Which part of a long issue or page to print, 1 if not given; the output says how many there are
   --limit <N>          Most results a search returns, 20 if not given
   --json               Print JSON instead of text, always in full
-  --body-file <FILE>   Read the body from FILE, or from stdin with -
+  --body-file <FILE>   Read the body, in Markdown, from FILE, or from stdin with -
   -h, --help           Print help
   -V, --version        Print version
 
@@ -217,17 +217,17 @@ pub struct Paging {
 pub struct Body {
     /// Read the body from FILE, or from stdin with -
     #[arg(long, value_name = "FILE")]
-    body_file: PathBuf,
+    pub body_file: PathBuf,
 }
 
 impl Cli {
     pub fn call(&self) -> Call {
-        let (writes, sends, (product, target, common)) = match &self.grade {
-            Grade::Read(read) => (false, true, read.parts()),
-            Grade::Preview(change) => (false, false, change.parts()),
-            Grade::Write(change) => (true, true, change.parts()),
+        let (writes, (product, target, common)) = match &self.grade {
+            Grade::Read(read) => (false, read.parts()),
+            Grade::Preview(change) => (false, change.parts()),
+            Grade::Write(change) => (true, change.parts()),
         };
-        Call { product, target: target.cloned(), server: common.server.clone(), writes, sends, json: common.json }
+        Call { product, target: target.cloned(), server: common.server.clone(), writes, json: common.json }
     }
 }
 

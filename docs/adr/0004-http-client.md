@@ -8,7 +8,7 @@ Accepted
 
 ## Context
 
-A call makes one to three requests, one after the other, and exits. The servers are on an intranet,
+A call makes a few requests, one after the other, and exits. The servers are on an intranet,
 where the certificate often comes from a private CA, and atldc must run as one copied file. The
 request carries a token that must reach no other host.
 
@@ -22,17 +22,23 @@ request carries a token that must reach no other host.
 4. **A token that the server ignores is an error of its own.** With a wrong token, a
    search in Jira 9.12 succeeds with no results, and a page in Confluence 7.19 is missing (404). The
    header `X-AUSERNAME` then says `anonymous` or is absent. In that case atldc asks the server who
-   the user is before it reports the answer.
+   the user is before it reports the answer. Before a write it always asks: a server that takes the
+   token for none can let anyone write, and the page would then have no author.
 5. **Exit codes:** 0 done, 1 failed, 2 refused with nothing sent, 3 token not accepted, 4 not found
    or not visible, 5 rate limit.
 6. **`--json` prints `{"server": ..., "response": ...}`**, where the response is what the server
-   sent. atldc defines no schema of its own.
+   sent. For a write, `simplified` says what the body lost in the conversion, and a preview has
+   `request` in place of `response`. atldc defines no schema of its own.
+7. **A POST is repeated only after a 429**, which says that the server did not process it. When no
+   answer comes, or a 5xx, the page or issue may exist all the same. atldc says so and leaves the
+   check to the caller, as a second POST would make a duplicate.
 
 ## Consequences
 
 - rustls brings aws-lc, so a build needs a C compiler.
 - A base URL that only redirects, such as `http` to `https`, has to be corrected in the config.
 - Behind a proxy that drops `X-AUSERNAME`, every read takes one more request.
+- Every write takes one request more than the POST.
 
 ## Alternatives rejected
 
