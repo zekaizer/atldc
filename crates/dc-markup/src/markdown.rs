@@ -1200,6 +1200,11 @@ pub(crate) fn note(number: usize, inside: &[Part]) -> Part {
     Part { shape: Shape::Paragraph, text: text.trim_end().to_owned() }
 }
 
+/// The name in each `{#name}` of a text. It is an anchor if a link goes to it, and else text.
+pub(crate) fn like_anchors(text: &str) -> impl Iterator<Item = &str> {
+    text.split("{#").skip(1).filter_map(|rest| rest.split_once('}')).map(|(name, _)| name)
+}
+
 /// How links name each of the headings: by its text or, if an earlier one has the same, by the anchor that it has on
 /// GitHub.
 pub(crate) fn heading_names(headings: &[String]) -> Vec<String> {

@@ -1,14 +1,16 @@
 //! Writes the model as Markdown, which `parse` reads as the same model.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
+use crate::Lost;
 use crate::markdown::{
-    Line, Part, Piece, Role, Shape, fence, heading_names, item, join, line, note, other_sign, quote, table,
+    Line, Part, Piece, Role, Shape, fence, heading_names, item, join, like_anchors, line, note, other_sign, quote,
+    table,
 };
 use crate::model::{Block, Cell, Inline, Kind, Source, Target, Task, plain};
 use crate::read::relative_url;
 
-pub fn write(blocks: &[Block], file: &dyn Fn(&str) -> Option<String>) -> String {
+pub fn write(blocks: &[Block], file: &dyn Fn(&str) -> Option<String>, lost: &mut Lost) -> String {
     let mut headings = Vec::new();
     find_headings(blocks, &mut headings);
     let mut earlier: HashMap<&String, usize> = HashMap::new();
@@ -19,7 +21,11 @@ pub fn write(blocks: &[Block], file: &dyn Fn(&str) -> Option<String>) -> String 
         *count += 1;
     }
     let has_notes = matches!(blocks.last(), Some(Block::Footnotes(_)));
-    join(&Writer { file, names, has_notes }.blocks(blocks, Role::Paragraph), false)
+    let mut writer = Writer { file, names, has_notes, targets: HashSet::new(), like_anchors: Vec::new() };
+    let text = join(&writer.blocks(blocks, Role::Paragraph), false);
+    let anchors = writer.like_anchors.iter().filter(|name| writer.targets.contains(*name));
+    anchors.for_each(|_| lost.add("text like an anchor"));
+    text
 }
 
 /// What each heading says, in their order.
@@ -42,11 +48,15 @@ struct Writer<'a> {
     /// What a link to a heading needs, by what the heading says and how many earlier ones say the same.
     names: HashMap<(String, usize), String>,
     has_notes: bool,
+    /// The names in the links into the text.
+    targets: HashSet<String>,
+    /// The names that texts have as anchors have them.
+    like_anchors: Vec<String>,
 }
 
 impl Writer<'_> {
     /// `role` is that of a paragraph that comes first.
-    fn blocks(&self, blocks: &[Block], role: Role) -> Vec<Part> {
+    fn blocks(&mut self, blocks: &[Block], role: Role) -> Vec<Part> {
         let mut parts = Vec::new();
         for block in blocks {
             self.block(&mut parts, block, role);
@@ -54,7 +64,7 @@ impl Writer<'_> {
         parts
     }
 
-    fn block(&self, parts: &mut Vec<Part>, block: &Block, role: Role) {
+    fn block(&mut self, parts: &mut Vec<Part>, block: &Block, role: Role) {
         let (shape, text) = match block {
             Block::Paragraph(line) | Block::Plain(line) => {
                 (Shape::Paragraph, self.line(line, if parts.is_empty() { role } else { Role::Paragraph }))
@@ -92,7 +102,7 @@ impl Writer<'_> {
                 return add_list(parts, false, tasks.iter().map(task).collect());
             }
             Block::Table { columns, header, rows } => {
-                let row = |row: &[Cell]| row.iter().map(|cell| self.line(cell, Role::Cell)).collect();
+                let mut row = |row: &[Cell]| row.iter().map(|cell| self.line(cell, Role::Cell)).collect();
                 let header = row(header.as_deref().unwrap_or_default());
                 let rows = [header].into_iter().chain(rows.iter().map(|cells| row(cells))).collect();
                 (Shape::Table, table(rows, columns))
@@ -108,16 +118,19 @@ impl Writer<'_> {
         }
     }
 
-    fn line(&self, inlines: &[Inline], role: Role) -> String {
+    fn line(&mut self, inlines: &[Inline], role: Role) -> String {
         let mut line = Line::new(!matches!(role, Role::Heading | Role::Title | Role::Cell));
         self.add(&mut line, inlines);
         self::line(&line.finish(), role, self.has_notes)
     }
 
-    fn add(&self, line: &mut Line, inlines: &[Inline]) {
+    fn add(&mut self, line: &mut Line, inlines: &[Inline]) {
         for inline in inlines {
             match inline {
-                Inline::Text(text) => line.with_space(text),
+                Inline::Text(text) => {
+                    self.like_anchors.extend(like_anchors(text).map(str::to_owned));
+                    line.with_space(text);
+                }
                 Inline::Code(text) => line.code(text),
                 Inline::Break => line.line_break(),
                 Inline::Styled(style, inner) => {
@@ -135,6 +148,7 @@ impl Writer<'_> {
                             name.map(|name| format!("#{name}")).unwrap_or_default()
                         }
                     };
+                    self.targets.extend(to.strip_prefix('#').map(str::to_owned));
                     line.start_titled_link(&to, title);
                     self.add(line, content);
                     line.end();
@@ -187,6 +201,10 @@ mod tests {
     use super::*;
     use crate::model::{Align, Style};
     use crate::parse::parse;
+
+    fn write(blocks: &[Block]) -> String {
+        super::write(blocks, &|_| None, &mut Lost::default())
+    }
 
     /// A fixed sequence, so that each run has the same texts.
     struct Random(u32);
@@ -440,7 +458,7 @@ mod tests {
     /// Fails with the shortest Markdown that `parse` reads as something else.
     fn assert_come_back(texts: impl Iterator<Item = Vec<Block>>) {
         let wrong = texts.filter_map(|blocks| {
-            let markdown = write(&blocks, &|_| None);
+            let markdown = write(&blocks);
             let (again, ..) = parse(&markdown, &|_| None).unwrap_or_else(|problem| panic!("{problem}: {markdown}"));
             let (mut want, mut got) = (String::new(), String::new());
             view(&blocks, "", &mut want);
@@ -497,7 +515,7 @@ mod tests {
             "http://",
             "www.a",
         ] {
-            assert_eq!(write(&[paragraph(text)], &|_| None), text);
+            assert_eq!(write(&[paragraph(text)]), text);
         }
         for (text, markdown) in [
             ("# a", "\\# a"),
@@ -532,7 +550,7 @@ mod tests {
             ("\\*", "\\\\*"),
             ("\\\\a", "\\\\\\a"),
         ] {
-            assert_eq!(write(&[paragraph(text)], &|_| None), markdown);
+            assert_eq!(write(&[paragraph(text)]), markdown);
         }
     }
 
@@ -578,7 +596,7 @@ mod tests {
             (vec![image("300", None)], "<img src=\"attachment:a.png\" alt=\"300\">"),
             (vec![image("a] [b\\", Some(300))], "![a\\] \\[b\\\\|300](attachment:a.png)"),
         ] {
-            assert_eq!(write(&[Block::Paragraph(line)], &|_| None), markdown);
+            assert_eq!(write(&[Block::Paragraph(line)]), markdown);
         }
         let list = |ordered| Block::List { ordered, items: vec![vec![paragraph("a")]] };
         let task = || Block::Tasks(vec![Task { done: false, body: vec![list(false)] }]);
@@ -607,7 +625,7 @@ mod tests {
             (vec![heading()], "# a \\#"),
             (vec![callout()], "> [!note] \\[a]: \\*b*\n> [a]"),
         ] {
-            assert_eq!(write(&blocks, &|_| None), markdown);
+            assert_eq!(write(&blocks), markdown);
         }
     }
 

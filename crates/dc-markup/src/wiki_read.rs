@@ -30,7 +30,8 @@ pub fn wiki_to_markdown(wiki: &str, attachments: &[&str], file: &dyn Fn(&str) ->
     let mut blocks = reader.body(0, text.len());
     footnotes(&mut blocks);
     targets(&mut blocks, &mut reader.lost);
-    Converted { text: blocks::write(&blocks, file), lost: reader.lost }
+    let text = blocks::write(&blocks, file, &mut reader.lost);
+    Converted { text, lost: reader.lost }
 }
 
 /// How deep the macros and, in each of them, the lists can be in each other. `parse` accepts what comes out.
@@ -247,6 +248,7 @@ impl Reader<'_> {
                 Some(("title", title)) => {
                     let title = self.title(title);
                     if !title.is_empty() {
+                        self.lost.add("code title");
                         blocks.push(Block::Paragraph(vec![Inline::Styled(Style::Strong, title)]));
                     }
                 }
@@ -453,15 +455,18 @@ impl Reader<'_> {
         let has_header = rows
             .first()
             .is_some_and(|row| row.iter().all(|(is_head, _)| *is_head) && row.iter().any(|(_, cell)| !cell.is_empty()));
-        let cell = |(is_head, cell): (bool, Cell)| match &cell[..] {
-            [Inline::Styled(Style::Strong, _)] | [] => cell,
-            _ if is_head => vec![Inline::Styled(Style::Strong, cell)],
-            _ => cell,
+        let mut cell = |(is_head, cell): (bool, Cell)| {
+            if !is_head || cell.is_empty() {
+                return cell;
+            }
+            self.lost.add("header cell");
+            let is_strong = matches!(cell[..], [Inline::Styled(Style::Strong, _)]);
+            if is_strong { cell } else { vec![Inline::Styled(Style::Strong, cell)] }
         };
         let mut rows = rows.into_iter();
         let header = if has_header { rows.next() } else { None };
         let header = header.map(|row| row.into_iter().map(|(_, cell)| cell).collect::<Vec<_>>());
-        let rows: Vec<Vec<Cell>> = rows.map(|row| row.into_iter().map(cell).collect()).collect();
+        let rows: Vec<Vec<Cell>> = rows.map(|row| row.into_iter().map(&mut cell).collect()).collect();
         let count = rows.iter().chain(&header).map(Vec::len).max().unwrap_or_default();
         (count > 0).then(|| Block::Table { columns: vec![None; count], header, rows })
     }
@@ -618,7 +623,10 @@ impl Reader<'_> {
         let inline = |inline| Piece::Done(Part::Inline(inline));
         let mut pieces = match to {
             // The server shows the name of the user in place of the text.
-            To::User(name) => vec![text(&format!("@{name}"))],
+            To::User(name) => {
+                self.lost.add("user link");
+                vec![text(&format!("@{name}"))]
+            }
             To::Issue(key) if line.is_empty() || plain(&line) == key => vec![text(&key)],
             To::Issue(key) => {
                 self.lost.add("issue link");
@@ -652,10 +660,13 @@ impl Reader<'_> {
                 continue;
             };
             // In code its characters are no marks of formats either.
-            let shown = if is_code(source, before) { source } else { icon };
-            if shown == icon && matches!(*source, "(*r)" | "(*g)" | "(*b)") {
-                self.lost.add("colour");
+            let is_icon = !is_code(source, before);
+            match *source {
+                "(*r)" | "(*g)" | "(*b)" if is_icon => self.lost.add("colour"),
+                "(off)" if is_icon => self.lost.add("emoticon"),
+                _ => {}
             }
+            let shown = if is_icon { icon } else { source };
             found.push((i, source.len(), shown.chars().map(Piece::Text).collect()));
             i += source.len();
         }
@@ -1080,6 +1091,8 @@ const ICONS: &[(&str, &str)] = &[
     ("(+)", "➕"),
     ("(-)", "⛔"),
     ("(on)", "💡"),
+    // No character looks like it.
+    ("(off)", "(off)"),
     ("(*)", "★"),
     ("(*y)", "★"),
     ("(*r)", "★"),

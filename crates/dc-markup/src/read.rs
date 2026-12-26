@@ -9,7 +9,8 @@ use url::Url;
 use url::form_urlencoded::byte_serialize;
 
 use crate::markdown::{
-    Line, Part, Piece, Role, Shape, fence, heading_names, item, join, line, note, other_sign, quote, table,
+    Line, Part, Piece, Role, Shape, fence, heading_names, item, join, like_anchors, line, note, other_sign, quote,
+    table,
 };
 use crate::model::{Align, Style, pixels};
 use crate::{Converted, Lost};
@@ -272,7 +273,7 @@ struct Writer<'a> {
     headings: Vec<String>,
     /// How often there is an anchor macro of each name.
     anchors: HashMap<String, usize>,
-    /// How often `{#name}` is in the Markdown, also for a macro. It is an anchor if a link goes to it, and else text.
+    /// How often `{#name}` is in the Markdown, also for a macro.
     like_anchors: HashMap<String, usize>,
     /// The names in the links to this page.
     targets: HashSet<String>,
@@ -347,7 +348,7 @@ impl Writer<'_> {
     fn written(&mut self, pieces: &[Piece], role: Role) -> String {
         for piece in pieces {
             if let Piece::Text(text) | Piece::Url(text) = piece {
-                for (name, _) in text.split("{#").skip(1).filter_map(|rest| rest.split_once('}')) {
+                for name in like_anchors(text) {
                     *self.like_anchors.entry(name.to_owned()).or_default() += 1;
                 }
             }

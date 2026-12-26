@@ -201,7 +201,7 @@
     "name": "table-with-a-first-column",
     "wiki": "||이름|a|\n||값|b|",
     "markdown": "|  |  |\n| --- | --- |\n| **이름** | a |\n| **값** | b |",
-    "lost": ""
+    "lost": "header cell (2)"
   },
   {
     "name": "table-between-lines",
@@ -237,7 +237,7 @@
     "name": "code-options",
     "wiki": "{code:title=a_b.sh|bash|linenumbers=true}\nx\n{code}\n{code:language=xml|title=b}y{code}\n{code:none}\nz\n{code}",
     "markdown": "**a_b.sh**\n\n```bash\nx\n```\n\n**b**\n\n```xml\ny\n```\n\n```\nz\n```",
-    "lost": "code block option"
+    "lost": "code block option, code title (2)"
   },
   {
     "name": "code-with-ticks",
@@ -348,6 +348,12 @@
     "lost": "anchor"
   },
   {
+    "name": "texts-like-an-anchor",
+    "wiki": "h1. a b\n\n{#x} {#y}{anchor:x} {#a b} {{\\{#x\\}}} *\\{#x}* [c|#x] [d|#a b]",
+    "markdown": "# a b\n\n{#x} {#y}{#x} {#a b} `{#x}` **{#x}** [c](#x) [d](<#a b>)",
+    "lost": "text like an anchor (3)"
+  },
+  {
     "name": "styles",
     "wiki": "*a* _b_ -c- +d+ ^e^ ~f~ ??g?? {{h}}",
     "markdown": "**a** *b* ~~c~~ <u>d</u> <sup>e</sup> <sub>f</sub> *g* `h`",
@@ -417,7 +423,7 @@
     "name": "icons",
     "wiki": "(/) (x) (!) (i) (?) (y) (n) (+) (-) (on) (*) (*r) (off) :) :( ;) :D :P",
     "markdown": "✅ ❌ ⚠ ℹ ❓ 👍 👎 ➕ ⛔ 💡 ★ ★ (off) 🙂 🙁 😉 😃 😛",
-    "lost": "colour"
+    "lost": "colour, emoticon"
   },
   {
     "name": "no-icons",
@@ -465,7 +471,7 @@
     "name": "users",
     "wiki": "[~kim] [글|~kim]님",
     "markdown": "@kim @kim님",
-    "lost": ""
+    "lost": "user link (2)"
   },
   {
     "name": "issues",
