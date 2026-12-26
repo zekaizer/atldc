@@ -43,7 +43,8 @@ about 460 KB more to a binary than the other.
 ## Consequences
 
 - An agent cannot use a macro that Markdown has no form for.
-- A page that is read as Markdown and written back is not the same page.
+- What Markdown has no form for is gone from a body that is read and written back. ADR 5 says how
+  the reader learns of it.
 - An update of comrak needs the test cases of the crate to pass, not just a build.
 
 ## Alternatives rejected

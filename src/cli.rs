@@ -17,7 +17,7 @@ Usage: atldc <read|preview|write> <issue|page> <COMMAND> [OPTIONS]
   write    Send the change to the server.
 
 Commands:
-  atldc read issue show <ISSUE>      Fields, description and comments
+  atldc read issue show <ISSUE>      Fields, and description and comments as Markdown
   atldc read issue search <JQL>
   atldc read page show <PAGE>        Version, and body as Markdown
   atldc read page search <CQL>
@@ -85,7 +85,7 @@ pub enum Read {
 
 #[derive(Subcommand)]
 pub enum ReadIssue {
-    /// Fields, description and comments
+    /// Fields, and description and comments as Markdown
     Show {
         /// Issue key or URL
         issue: String,

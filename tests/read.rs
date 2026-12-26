@@ -20,11 +20,13 @@ fn issue() -> Value {
         "key": "PROJ-1",
         "names": {"summary": "Summary", "status": "Status", "assignee": "Assignee", "customfield_10001": "Epic Link",
                   "customfield_10002": "Team", "customfield_10003": "Odd", "customfield_10004": "개발", "customfield_10005": "순위", "customfield_10006": "Sprint", "resolution": "Resolution", "labels": "Labels",
+                  "environment": "환경", "customfield_10007": "Test plan",
                   "issuelinks": "Linked Issues", "description": "Description", "comment": "Comment"},
         "schema": {
             "customfield_10001": {"type": "any", "custom": "com.pyxis.greenhopper.jira:gh-epic-link"},
             "customfield_10004": {"custom": "com.atlassian.jira.plugins.jira-development-integration-plugin:devsummary"},
-            "customfield_10005": {"custom": "com.pyxis.greenhopper.jira:gh-lexo-rank"}},
+            "customfield_10005": {"custom": "com.pyxis.greenhopper.jira:gh-lexo-rank"},
+            "customfield_10007": {"custom": "com.atlassian.jira.plugin.system.customfieldtypes:textarea"}},
         "fields": {
             "customfield_10006": [
                 "com.atlassian.greenhopper.service.sprint.Sprint@5bbe[id=1,rapidViewId=1,state=CLOSED,name=Sprint 1, a,startDate=<null>,goal=x]",
@@ -38,7 +40,8 @@ fn issue() -> Value {
                  "outwardIssue": {"key": "PROJ-3", "fields": {"summary": "Release"}}},
                 {"type": {"inward": "is blocked by", "outward": "blocks"},
                  "inwardIssue": {"key": "PROJ-4", "fields": {"summary": "Fix"}}}],
-            "description": "h2. Steps\r\n# open",
+            "description": "h2. Steps\r\n# open\r\n#* a_b *{color:red}now{color}*",
+            "environment": "Ubuntu {{24.04}}\n", "customfield_10007": "* [Login|https://a.b/c]\r\n* logout",
             "comment": {"total": 1, "comments": [
                 {"id": "10100", "author": kim, "created": "2026-12-25T10:00:00.000+0900", "body": "Seen {code}x{code}"}]}
         }
@@ -110,14 +113,27 @@ Odd: (only in --json)
 Sprint: Sprint 1, a (CLOSED), Sprint 2 (ACTIVE)
 Team: Core
 
-Description (Jira wiki markup):
-h2. Steps
-# open
+Description (Markdown; simplified: colour; --json has the original):
+## Steps
+
+1. open
+   - a_b **now**
+
+Test plan (Markdown):
+- [Login](https://a.b/c)
+- logout
+
+환경 (Markdown):
+Ubuntu `24.04`
 
 Comments: 1
 
-[10100] Kim (kim), 2026-12-25T10:00:00.000+0900
-Seen {{code}}x{{code}}
+[10100] Kim (kim), 2026-12-25T10:00:00.000+0900 (Markdown)
+Seen
+
+```
+x
+```
 ",
         server.url
     );
@@ -270,13 +286,13 @@ fn a_long_issue_is_printed_in_parts() {
         (Some(0), CUT.replace("of 3 of the page", "of 2 of the issue").as_str())
     );
     assert!(first.stdout.contains("(server lab)\n\n[part 1 of 2]\nStatus: Open\n"), "{}", &first.stdout[..300]);
-    assert!(first.stdout.ends_with("\n\n[part 1 of 2; the next is --part 2]\n"));
+    assert!(first.stdout.ends_with("\n\n[part 1 of 2; the next is --part 2. Sections by part: 1 Steps]\n"));
     let last = show(&["--part", "2"]);
     done(&last);
     assert!(
         last.stdout.starts_with("PROJ-1 Login fails\n") && last.stdout.contains("(server lab)\n\n[part 2 of 2]\n[1")
     );
-    assert!(last.stdout.ends_with("x\n\n[part 2 of 2, the last]\n"));
+    assert!(last.stdout.ends_with("x\n\n[part 2 of 2, the last. Sections by part: 1 Steps]\n"));
 }
 
 #[test]

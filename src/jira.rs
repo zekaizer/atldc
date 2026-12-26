@@ -1,9 +1,10 @@
-use dc_markup::Svg;
+use dc_markup::{Svg, wiki_to_markdown};
 use serde_json::{Value, json};
 use url::Url;
 
 use crate::http::{Client, Failure, Post, below};
 use crate::parts::Long;
+use crate::save;
 
 /// The key in `target`, which is a key or the URL of an issue.
 pub fn key(target: &str) -> Result<String, String> {
@@ -79,6 +80,8 @@ const INTERNAL: [&str; 2] = [
     "com.atlassian.jira.plugins.jira-development-integration-plugin:devsummary",
     "com.pyxis.greenhopper.jira:gh-lexo-rank",
 ];
+/// The kind of a custom field with several lines of text.
+const TEXT: &str = "com.atlassian.jira.plugin.system.customfieldtypes:textarea";
 const FIRST: [&str; 11] = [
     "issuetype",
     "status",
@@ -113,23 +116,34 @@ pub fn show_text(client: &Client<'_>, issue: &Value) -> Long {
         })
         .collect();
     names.sort_unstable();
+    let mut bodies = vec![("Description", "description")];
     for (_, name, id) in names {
-        if let Some(value) = plain(&fields[id]) {
+        if id == "environment" || issue["schema"][id]["custom"] == TEXT {
+            bodies.push((name, id));
+        } else if let Some(value) = plain(&fields[id]) {
             out += &format!("{name}: {value}\n");
         }
     }
 
-    if let Some(description) = plain(&fields["description"]) {
-        out += &format!("\nDescription (Jira wiki markup):\n{description}\n");
+    let markdown = |wiki: &str| {
+        let markdown = wiki_to_markdown(wiki);
+        (save::format(&markdown.lost), markdown.text)
+    };
+    for (name, id) in bodies {
+        if let Some(wiki) = plain(&fields[id]) {
+            let (format, body) = markdown(&wiki);
+            out += &format!("\n{name} ({format}):\n{body}\n");
+        }
     }
     let comments = fields["comment"]["comments"].as_array().map_or(&[][..], Vec::as_slice);
     out += &format!("\nComments: {}\n", fields["comment"]["total"].as_u64().unwrap_or(comments.len() as u64));
     for comment in comments {
         let author = plain(&comment["author"]).unwrap_or_else(|| "-".to_owned());
-        let [id, created, body] = [&comment["id"], &comment["created"], &comment["body"]].map(text);
-        out += &format!("\n[{id}] {author}, {created}\n{body}\n");
+        let [id, created] = [&comment["id"], &comment["created"]].map(text);
+        let (format, body) = markdown(comment["body"].as_str().unwrap_or_default());
+        out += &format!("\n[{id}] {author}, {created} ({format})\n{body}\n");
     }
-    Long { what: "issue", head, body: out, markdown: false }
+    Long { what: "issue", head, body: out, markdown: true }
 }
 
 pub fn create(base: &Url, project: &str, kind: &str, title: &str, description: Option<&str>) -> Post {

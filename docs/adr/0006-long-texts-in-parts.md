@@ -35,8 +35,8 @@ the empty `grep`, 6 of 8 asked for the whole page and 2 for part 1, which lists 
    paragraph where one ends in the second half of the part. The head of a page, and the title and
    URL of an issue, are printed with every part.
 2. **`--part N` prints another part and `--part all` prints everything.**
-3. **A part says so in its first and last line.** The last line also lists the sections of a page
-   with the part each begins in.
+3. **A part says so in its first and last line.** The last line also lists the sections of the
+   text with the part each begins in.
 4. **Without `--part`, stderr says that the text is cut.**
 5. **`--json` is never cut**, as half a JSON document is of no use. It refuses `--part`.
 
