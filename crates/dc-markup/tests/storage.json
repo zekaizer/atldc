@@ -337,9 +337,9 @@
   },
   {
     "name": "link-definition-that-nothing-uses",
-    "markdown": "[INFO]: 완료\n\na",
+    "markdown": "[r]: https://example.invalid/\n[//]: # (메모)\n\na",
     "storage": "<p>a</p>",
-    "lost": "unused link definition"
+    "lost": "unused link definition (2)"
   },
   {
     "name": "link-reference-by-another-spelling",
@@ -928,5 +928,11 @@
     "markdown": "a<br>\nb<br><br>\nc\n\nd<br>",
     "storage": "<p>a<br />b<br /><br />c</p><p>d<br /></p>",
     "lost": ""
+  },
+  {
+    "name": "text-that-looks-like-a-link-definition",
+    "markdown": "[INFO]: **완료**\n[WARN]: 디스크\n\n- [시험 항목]: [결과]\n- [b 가]: c\n\n> [가 나]: 다\n\n[글][b 가]",
+    "storage": "<p>[INFO]: <strong>완료</strong><br />[WARN]: 디스크</p><ul><li>[시험 항목]: [결과]</li><li></li></ul><blockquote><p>[가 나]: 다</p></blockquote><p>글</p>",
+    "lost": "relative link"
   }
 ]

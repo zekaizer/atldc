@@ -34,7 +34,7 @@ const EMPTY: &str = "area base br col embed hr img input link meta source track 
 /// An error is a text that is nested too deep.
 pub fn parse(markdown: &str) -> Result<(Vec<Block>, Lost), String> {
     let too_deep = || Err(format!("the Markdown is nested deeper than {LEVELS} levels"));
-    let source = markdown.replace("\r\n", "\n").replace('\r', "\n");
+    let source = keep_text(&markdown.replace("\r\n", "\n").replace('\r', "\n"));
     let arena = Arena::new();
     let root = parse_document(&arena, &source, &options());
     if depth(root) > LEVELS {
@@ -43,11 +43,11 @@ pub fn parse(markdown: &str) -> Result<(Vec<Block>, Lost), String> {
     let mut first = Parser { lines: source.split('\n').collect(), ..Parser::default() };
     for node in root.descendants() {
         if let NodeValue::Link(link) | NodeValue::Image(link) = &node.data().value {
-            first.references.extend(link.reference.clone());
             first.linked.extend(link.url.strip_prefix('#').map(str::to_owned));
         }
     }
     // A link can go to a heading below it, so the first reading finds the targets for the second.
+    first.references = references(root);
     first.document(root);
     if first.too_deep {
         return too_deep();
@@ -74,6 +74,38 @@ fn options() -> Options<'static> {
     options.parse.leave_link_reference_definitions = true;
     options.parse.leave_footnote_definitions = true;
     options
+}
+
+/// Escapes what is the definition of a link by the rules of Markdown but reads as text, like `[INFO]: done`. It has no
+/// URL, and no link uses it.
+fn keep_text(source: &str) -> String {
+    let arena = Arena::new();
+    let root = parse_document(&arena, source, &options());
+    let used = references(root);
+    let lines: Vec<usize> = std::iter::once(0).chain(source.match_indices('\n').map(|(end, _)| end + 1)).collect();
+    let (mut text, mut done) = (String::new(), 0);
+    for node in root.descendants() {
+        let node = node.data();
+        if let NodeValue::LinkReferenceDefinition(definition) = &node.value
+            && !used.contains(&definition.normalized_label)
+            && !matches!(definition.url.as_str(), "" | "#")
+            && scheme(&definition.url).is_none()
+        {
+            let place = lines[node.sourcepos.start.line - 1] + node.sourcepos.start.column - 1;
+            text.extend([&source[done..place], "\\"]);
+            done = place;
+        }
+    }
+    text + &source[done..]
+}
+
+/// The labels of link definitions that are in use.
+fn references(root: Node<'_>) -> HashSet<String> {
+    let label = |node: Node<'_>| match &node.data().value {
+        NodeValue::Link(link) | NodeValue::Image(link) => link.reference.clone(),
+        _ => None,
+    };
+    root.descendants().filter_map(label).collect()
 }
 
 /// Does not recurse, so no text is too deep for it.
