@@ -1202,7 +1202,8 @@ fn first_number(list: &Element) -> u64 {
 
 /// The id has the code points of the emoji, as `1f468-200d-1f4bb`. One that is only of Atlassian has a name for an id.
 fn emoji(id: &str) -> Option<String> {
-    id.split('-').map(|code| u32::from_str_radix(code, 16).ok().and_then(char::from_u32)).collect()
+    let character = |code| u32::from_str_radix(code, 16).ok().and_then(char::from_u32).filter(|c| !c.is_control());
+    id.split('-').map(character).collect()
 }
 
 fn checkbox(task: &Element) -> &'static str {
@@ -1993,6 +1994,9 @@ mod tests {
             ("ac:name=\"tick\" ac:emoji-id=\"atlassian-check_mark\"", ":tick:"),
             ("ac:name=\"smile\" ac:emoji-id=\"\"", ":smile:"),
             ("ac:name=\"smile\" ac:emoji-id=\"d800\"", ":smile:"),
+            // No control character comes out of a page, and no line.
+            ("ac:name=\"smile\" ac:emoji-id=\"1b-5b-32-4a\"", ":smile:"),
+            ("ac:name=\"smile\" ac:emoji-id=\"61-a-23-20-62\"", ":smile:"),
         ] {
             check_lost(&format!("<ac:emoticon {attributes} />"), expected, &[("emoticon", 1)]);
         }
