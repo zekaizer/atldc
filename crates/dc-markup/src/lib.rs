@@ -6,12 +6,14 @@ mod model;
 mod parse;
 mod read;
 mod storage;
+mod wiki;
 
 use std::collections::BTreeMap;
 use std::fmt;
 
 pub use read::storage_to_markdown;
 pub use storage::markdown_to_storage;
+pub use wiki::markdown_to_wiki;
 
 pub struct Converted {
     pub text: String,

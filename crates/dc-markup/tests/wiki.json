@@ -1,0 +1,902 @@
+[
+  {
+    "name": "esc-star-pair",
+    "markdown": "값은 \\*필수\\* 입니다",
+    "wiki": "값은 \\*필수* 입니다",
+    "lost": ""
+  },
+  {
+    "name": "esc-star-arith",
+    "markdown": "2 \\* 3 \\* 4 = 24, a\\*b\\*c, \\*.cfg",
+    "wiki": "2 * 3 * 4 = 24, a*b*c, *.cfg",
+    "lost": ""
+  },
+  {
+    "name": "esc-no-closer",
+    "markdown": "정말?? 진짜?? 좋다! 됐다! -1 - 2 \\[ 끝",
+    "wiki": "정말?? 진짜?? 좋다! 됐다! -1 - 2 [ 끝",
+    "lost": ""
+  },
+  {
+    "name": "esc-nothing",
+    "markdown": "@kim (a) (1) (c) #1 100% a@b.com \\<b>x\\</b> a \\< b",
+    "wiki": "@kim (a) (1) (c) #1 100% [a@b.com|mailto:a@b.com] <b>x</b> a < b",
+    "lost": ""
+  },
+  {
+    "name": "esc-star-glob",
+    "markdown": "\\*\\*/\\*.rs 와 src/\\*\\*/\\*.rs",
+    "wiki": "\\*\\*/\\*.rs 와 src/\\*\\*/*.rs",
+    "lost": ""
+  },
+  {
+    "name": "esc-word-inside",
+    "markdown": "snake\\_case\\_name, a-b, x-y-z",
+    "wiki": "snake_case_name, a-b, x-y-z",
+    "lost": ""
+  },
+  {
+    "name": "esc-underscore-dunder",
+    "markdown": "\\_\\_init\\_\\_ 메서드",
+    "wiki": "\\_\\_init__ 메서드",
+    "lost": ""
+  },
+  {
+    "name": "esc-hyphen-flag-one",
+    "markdown": "--flag 를 준다",
+    "wiki": "--flag 를 준다",
+    "lost": ""
+  },
+  {
+    "name": "esc-hyphen-flags",
+    "markdown": "--flag 와 a- b",
+    "wiki": "\\-\\-flag 와 a- b",
+    "lost": ""
+  },
+  {
+    "name": "esc-tilde-range",
+    "markdown": "10\\~20개, 30\\~40개, 2026-12-26 \\~ 2026-12-27",
+    "wiki": "10~20개, 30~40개, 2026-12-26 ~ 2026-12-27",
+    "lost": ""
+  },
+  {
+    "name": "esc-tilde-pair",
+    "markdown": "약 \\~10\\~ 개, ^A 와 B^ 키",
+    "wiki": "약 \\~10~ 개, \\^A 와 B^ 키",
+    "lost": ""
+  },
+  {
+    "name": "esc-caret",
+    "markdown": "a^2 + b^2",
+    "wiki": "a^2 + b^2",
+    "lost": ""
+  },
+  {
+    "name": "esc-cpp-once",
+    "markdown": "C++의 std::vector\\<int>",
+    "wiki": "C++의 std::vector<int>",
+    "lost": ""
+  },
+  {
+    "name": "esc-cpp-twice",
+    "markdown": "C++의 std::vector\\<int>는 C++ 표준",
+    "wiki": "C+\\+의 std::vector<int>는 C++ 표준",
+    "lost": ""
+  },
+  {
+    "name": "esc-question-pair",
+    "markdown": "??뭐?? 정말??",
+    "wiki": "\\??뭐?? 정말??",
+    "lost": ""
+  },
+  {
+    "name": "esc-exclaim-pair",
+    "markdown": "!a.png! 와 !important 는 됨!",
+    "wiki": "\\!a.png! 와 \\!important 는 됨!",
+    "lost": ""
+  },
+  {
+    "name": "esc-brace-word",
+    "markdown": "값 {foo} 와 {a: 1}",
+    "wiki": "값 \\{foo} 와 \\{a: 1}",
+    "lost": ""
+  },
+  {
+    "name": "esc-brace-macro",
+    "markdown": "{code} 와 {quote} 매크로",
+    "wiki": "\\{code} 와 \\{quote} 매크로",
+    "lost": ""
+  },
+  {
+    "name": "esc-brace-shell",
+    "markdown": "${x} ${x:-y} {}",
+    "wiki": "$\\{x} $\\{x:-y} {}",
+    "lost": ""
+  },
+  {
+    "name": "esc-brace-double",
+    "markdown": "{{name}} 자리",
+    "wiki": "&#123;\\{name}} 자리",
+    "lost": ""
+  },
+  {
+    "name": "esc-brace-phrase",
+    "markdown": "{\\*} 와 {\\*} 와 {\\_}",
+    "wiki": "\\{\\*} 와 \\{*} 와 \\{_}",
+    "lost": ""
+  },
+  {
+    "name": "esc-bracket-index",
+    "markdown": "arr\\[0\\] = x\\[i\\]",
+    "wiki": "arr\\[0] = x\\[i]",
+    "lost": ""
+  },
+  {
+    "name": "esc-bracket-task",
+    "markdown": "\\[x\\] 완료, \\[ \\] 할 일",
+    "wiki": "\\[x] 완료, \\[ ] 할 일",
+    "lost": ""
+  },
+  {
+    "name": "esc-bracket-user",
+    "markdown": "\\[\\~user\\] 와 \\[^file\\]",
+    "wiki": "\\[~user] 와 \\[^file]",
+    "lost": ""
+  },
+  {
+    "name": "esc-emoticon-paren",
+    "markdown": "f(x), (y), (i), (!), (\\*), (/), (on), get(n)",
+    "wiki": "f\\(x), \\(y), \\(i), \\(!), \\(*), \\(/), \\(on), get\\(n)",
+    "lost": ""
+  },
+  {
+    "name": "esc-emoticon-word",
+    "markdown": "(x)축, (y)값, (X), std::Path, a:part",
+    "wiki": "(x)축, (y)값, (X), std::Path, a:part",
+    "lost": ""
+  },
+  {
+    "name": "esc-emoticon-face",
+    "markdown": "좋음 :) 나쁨 :( 윙크 ;) :-)",
+    "wiki": "좋음 :\\) 나쁨 :\\( 윙크 ;\\) :-\\)",
+    "lost": ""
+  },
+  {
+    "name": "esc-emoticon-letter",
+    "markdown": "웃음 :D 혀 :P 드라이브 C:D",
+    "wiki": "웃음 &#58;D 혀 &#58;P 드라이브 C&#58;D",
+    "lost": ""
+  },
+  {
+    "name": "esc-backslash-path",
+    "markdown": "C:\\\\dir\\\\new",
+    "wiki": "C:\\dir\\new",
+    "lost": ""
+  },
+  {
+    "name": "esc-backslash-mark",
+    "markdown": "C:\\\\dir\\\\\\_new 와 \\\\\\*",
+    "wiki": "C:\\dir&#92;_new 와 &#92;*",
+    "lost": ""
+  },
+  {
+    "name": "esc-backslash-unc",
+    "markdown": "\\\\\\\\server\\\\share",
+    "wiki": "&#92;\\server\\share",
+    "lost": ""
+  },
+  {
+    "name": "esc-backslash-double",
+    "markdown": "a\\\\\\\\b",
+    "wiki": "a&#92;\\b",
+    "lost": ""
+  },
+  {
+    "name": "esc-entity",
+    "markdown": "\\&lt;br\\&gt; 와 \\&#42; 와 \\&nbsp;",
+    "wiki": "&amp;lt;br&amp;gt; 와 &amp;#42; 와 &amp;nbsp;",
+    "lost": ""
+  },
+  {
+    "name": "esc-ampersand",
+    "markdown": "AT\\&T, a \\& b, x\\&y;",
+    "wiki": "AT&T, a & b, x&amp;y;",
+    "lost": ""
+  },
+  {
+    "name": "esc-dash-en",
+    "markdown": "a -- b 그리고 c --- d",
+    "wiki": "a \\-- b 그리고 c \\--- d",
+    "lost": ""
+  },
+  {
+    "name": "esc-pipe",
+    "markdown": "a | b || c",
+    "wiki": "a | b || c",
+    "lost": ""
+  },
+  {
+    "name": "esc-at-line-heading",
+    "markdown": "h1. 은 제목 표기",
+    "wiki": "h1&#46; 은 제목 표기",
+    "lost": ""
+  },
+  {
+    "name": "esc-at-line-quote",
+    "markdown": "bq. 는 인용 표기",
+    "wiki": "bq&#46; 는 인용 표기",
+    "lost": ""
+  },
+  {
+    "name": "esc-at-line-dash",
+    "markdown": "\\- 는 빼기",
+    "wiki": "\\- 는 빼기",
+    "lost": ""
+  },
+  {
+    "name": "esc-at-line-hash",
+    "markdown": "\\# 은 주석",
+    "wiki": "\\# 은 주석",
+    "lost": ""
+  },
+  {
+    "name": "esc-at-line-pipe",
+    "markdown": "|a|b|",
+    "wiki": "\\|a|b|",
+    "lost": ""
+  },
+  {
+    "name": "esc-at-line-rule",
+    "markdown": "\\----",
+    "wiki": "\\----",
+    "lost": ""
+  },
+  {
+    "name": "esc-at-line-number",
+    "markdown": "1\\. 첫째",
+    "wiki": "1. 첫째",
+    "lost": ""
+  },
+  {
+    "name": "esc-after-break-list",
+    "markdown": "앞  \n\\* 뒤",
+    "wiki": "앞 \\\\ * 뒤",
+    "lost": ""
+  },
+  {
+    "name": "esc-scheme-mailto",
+    "markdown": "mailto:a@b.com 과 file:x",
+    "wiki": "[mailto&#58;a@b.com|mailto:a@b.com] 과 file&#58;x",
+    "lost": ""
+  },
+  {
+    "name": "esc-issue-key",
+    "markdown": "ABC-1은 끝, UTF-8, SHA-256",
+    "wiki": "ABC-1은 끝, UTF-8, SHA-256",
+    "lost": ""
+  },
+  {
+    "name": "emph-basic",
+    "markdown": "**굵게**, (*기울임*) 「~~취소~~」",
+    "wiki": "*굵게*, (_기울임_) 「-취소-」",
+    "lost": ""
+  },
+  {
+    "name": "emph-particle",
+    "markdown": "**굵게**는 중요",
+    "wiki": "{*}굵게{*}는 중요",
+    "lost": ""
+  },
+  {
+    "name": "emph-particle-paren",
+    "markdown": "**설정(config)**은 중요",
+    "wiki": "{*}설정(config){*}은 중요",
+    "lost": ""
+  },
+  {
+    "name": "emph-particle-em-del",
+    "markdown": "*기울*임과 ~~취소~~는",
+    "wiki": "{_}기울{_}임과 {-}취소{-}는",
+    "lost": ""
+  },
+  {
+    "name": "emph-intraword",
+    "markdown": "a**b**c, 이것은**굵게** 쓴다",
+    "wiki": "a{*}b{*}c, 이것은{*}굵게{*} 쓴다",
+    "lost": ""
+  },
+  {
+    "name": "emph-nested",
+    "markdown": "***둘 다*** 와 ***둘 다***는",
+    "wiki": "_*둘 다*_ 와 {_}{*}둘 다{*}{_}는",
+    "lost": ""
+  },
+  {
+    "name": "emph-nested-tight",
+    "markdown": "**가*나*다**는",
+    "wiki": "{*}가{_}나{_}다{*}는",
+    "lost": ""
+  },
+  {
+    "name": "emph-adjacent",
+    "markdown": "**a**~~b~~",
+    "wiki": "*a*-b-",
+    "lost": ""
+  },
+  {
+    "name": "emph-inner-star",
+    "markdown": "**2\\*3\\*4**는 식",
+    "wiki": "{*}2\\*3\\*4{*}는 식",
+    "lost": ""
+  },
+  {
+    "name": "emph-inner-underscore",
+    "markdown": "*a_b*는, ~~a-b~~는, *snake_case*",
+    "wiki": "{_}a\\_b{_}는, {-}a\\-b{-}는, _snake\\_case_",
+    "lost": ""
+  },
+  {
+    "name": "emph-and-literal",
+    "markdown": "\\*주석, 2\\*3 **굵게**는",
+    "wiki": "\\*주석, 2*3 {*}굵게{*}는",
+    "lost": ""
+  },
+  {
+    "name": "emph-backslash-end",
+    "markdown": "**C:\\\\**는",
+    "wiki": "{*}C:&#92;{*}는",
+    "lost": ""
+  },
+  {
+    "name": "emph-emoticon-inside",
+    "markdown": "**(x)**는",
+    "wiki": "{*}\\(x){*}는",
+    "lost": ""
+  },
+  {
+    "name": "emph-line-start-hash",
+    "markdown": "**# 제목** 줄",
+    "wiki": "{*}# 제목{*} 줄",
+    "lost": ""
+  },
+  {
+    "name": "emph-hard-break",
+    "markdown": "**첫 줄  \n둘째 줄**",
+    "wiki": "*첫 줄 \\\\ 둘째 줄*",
+    "lost": ""
+  },
+  {
+    "name": "code-basic",
+    "markdown": "`atldc read` 실행",
+    "wiki": "{{atldc read}} 실행",
+    "lost": ""
+  },
+  {
+    "name": "code-particle",
+    "markdown": "`코드`를 쓴다",
+    "wiki": "{{{}코드{}}}를 쓴다",
+    "lost": ""
+  },
+  {
+    "name": "code-before",
+    "markdown": "앞`코드` 뒤",
+    "wiki": "앞{{{}코드{}}} 뒤",
+    "lost": ""
+  },
+  {
+    "name": "code-star",
+    "markdown": "`camel.*` 와 `main.*`",
+    "wiki": "{{camel.\\*}} 와 {{main.\\*}}",
+    "lost": ""
+  },
+  {
+    "name": "code-flags",
+    "markdown": "`--a`, `--b`, `git log -- x`",
+    "wiki": "{{\\-\\-a}}, {{\\-\\-b}}, {{git log \\-- x}}",
+    "lost": ""
+  },
+  {
+    "name": "code-arrow",
+    "markdown": "`a->b` 와 `->`",
+    "wiki": "{{a->b}} 와 {{\\->}}",
+    "lost": ""
+  },
+  {
+    "name": "code-brackets",
+    "markdown": "`a[0]` 과 `[x]`",
+    "wiki": "{{a\\[0]}} 과 {{\\[x]}}",
+    "lost": ""
+  },
+  {
+    "name": "code-braces",
+    "markdown": "`${path}` 와 `{id}`",
+    "wiki": "{{$&#123;path&#125;}} 와 {{&#123;id&#125;}}",
+    "lost": ""
+  },
+  {
+    "name": "code-macro",
+    "markdown": "`{code}` 매크로",
+    "wiki": "{{&#123;code&#125;}} 매크로",
+    "lost": ""
+  },
+  {
+    "name": "code-emoticon",
+    "markdown": "`f(x)` `count(*)` `:D`",
+    "wiki": "{{f\\(x)}} {{count\\(\\*)}} {{&#58;D}}",
+    "lost": ""
+  },
+  {
+    "name": "code-backslash",
+    "markdown": "`C:\\d\\_x` `\\d+\\s` `a\\`",
+    "wiki": "{{C:\\d&#92;\\_x}} {{\\d+\\s}} {{a&#92;}}",
+    "lost": ""
+  },
+  {
+    "name": "code-backslash-double",
+    "markdown": "`a\\\\b`",
+    "wiki": "{{a&#92;\\b}}",
+    "lost": ""
+  },
+  {
+    "name": "code-url",
+    "markdown": "`http://localhost:8080/{id}`",
+    "wiki": "{{http&#58;//localhost:8080/&#123;id&#125;}}",
+    "lost": ""
+  },
+  {
+    "name": "code-html",
+    "markdown": "`<div>` 와 `&lt;`",
+    "wiki": "{{<div>}} 와 {{&amp;lt;}}",
+    "lost": ""
+  },
+  {
+    "name": "code-spaces",
+    "markdown": "`` ` `` 와 `   a  `",
+    "wiki": "{{`}} 와 {{&nbsp; a&nbsp;}}",
+    "lost": ""
+  },
+  {
+    "name": "code-bold",
+    "markdown": "**`코드`** 와 **`a`**는",
+    "wiki": "*{{코드}}* 와 {*}{{a}}{*}는",
+    "lost": ""
+  },
+  {
+    "name": "code-issue-key",
+    "markdown": "`ABC-1`",
+    "wiki": "{{ABC-1}}",
+    "lost": ""
+  },
+  {
+    "name": "block-soft-break",
+    "markdown": "첫 줄\n둘째 줄",
+    "wiki": "첫 줄 \\\\ 둘째 줄",
+    "lost": ""
+  },
+  {
+    "name": "block-hard-break",
+    "markdown": "첫 줄  \n둘째 줄",
+    "wiki": "첫 줄 \\\\ 둘째 줄",
+    "lost": ""
+  },
+  {
+    "name": "block-hard-break-path",
+    "markdown": "앞  \nC:\\dir\\x",
+    "wiki": "앞 \\\\ C:\\dir\\x",
+    "lost": ""
+  },
+  {
+    "name": "block-headings",
+    "markdown": "# 하나\n###### 여섯",
+    "wiki": "h1. 하나\n\nh6. 여섯",
+    "lost": ""
+  },
+  {
+    "name": "block-heading-inline",
+    "markdown": "## 1. **굵게**는 `코드` -- (x) [글](https://example.com)",
+    "wiki": "h2. 1. {*}굵게{*}는 {{코드}} \\-- \\(x) [글|https://example.com]",
+    "lost": ""
+  },
+  {
+    "name": "block-heading-anchor",
+    "markdown": "## Getting Started (v2)\n\n[가기](#getting-started-v2)",
+    "wiki": "h2. Getting Started (v2)\n\n[가기|#GettingStarted%28v2%29]",
+    "lost": ""
+  },
+  {
+    "name": "block-rule",
+    "markdown": "위\n\n---\n\n아래",
+    "wiki": "위\n\n----\n\n아래",
+    "lost": ""
+  },
+  {
+    "name": "block-rule-then-list",
+    "markdown": "---\n1. 하나\n2. 둘",
+    "wiki": "----\n\n# 하나\n# 둘",
+    "lost": ""
+  },
+  {
+    "name": "fence-known",
+    "markdown": "```python\nx = 1\n\ny = 2\n```",
+    "wiki": "{code:python}\nx = 1\n\ny = 2\n{code}",
+    "lost": ""
+  },
+  {
+    "name": "fence-none",
+    "markdown": "```\n*a* {x} [y] &lt; https://x.com :)\n```",
+    "wiki": "{code:none}\n*a* {x} [y] &lt; https://x.com :)\n{code}",
+    "lost": ""
+  },
+  {
+    "name": "fence-unknown",
+    "markdown": "```rust\nfn main() {}\n```",
+    "wiki": "{code:none}\nfn main() {}\n{code}",
+    "lost": "code language rust"
+  },
+  {
+    "name": "fence-shell",
+    "markdown": "```shell\nls -l\n```",
+    "wiki": "{code:bash}\nls -l\n{code}",
+    "lost": ""
+  },
+  {
+    "name": "fence-has-code",
+    "markdown": "```\na {code} b\n```",
+    "wiki": "{noformat}\na {code} b\n{noformat}",
+    "lost": ""
+  },
+  {
+    "name": "fence-has-both",
+    "markdown": "```\n{code} {noformat}\n```",
+    "wiki": "{noformat}\n{code} {noformat​}\n{noformat}",
+    "lost": "{noformat} in code"
+  },
+  {
+    "name": "list-nested",
+    "markdown": "- a\n  1. b\n     - c\n- d",
+    "wiki": "* a\n*# b\n*#* c\n* d",
+    "lost": ""
+  },
+  {
+    "name": "list-loose",
+    "markdown": "1. 하나\n\n2. 둘\n\n3. 셋",
+    "wiki": "# 하나\n# 둘\n# 셋",
+    "lost": ""
+  },
+  {
+    "name": "list-two-paragraphs",
+    "markdown": "1. 하나\n\n   둘째 문단\n2. 둘",
+    "wiki": "# 하나 \\\\ \\\\ 둘째 문단\n# 둘",
+    "lost": ""
+  },
+  {
+    "name": "list-code-then-number",
+    "markdown": "1. 하나\n\n   ```bash\n   echo 1\n\n   echo 2\n   ```\n2. 둘",
+    "wiki": "# 하나\n{code:bash}\necho 1\n\necho 2\n{code}\n# 둘",
+    "lost": ""
+  },
+  {
+    "name": "list-text-after-code",
+    "markdown": "1. 하나\n   ```\n   x\n   ```\n   이어서\n2. 둘",
+    "wiki": "# 하나\n{code:none}\nx\n{code}\n이어서\n# 둘",
+    "lost": ""
+  },
+  {
+    "name": "list-code-then-sublist",
+    "markdown": "1. 하나\n   ```\n   x\n   ```\n   - 가\n2. 둘",
+    "wiki": "# 하나\n{code:none}\nx\n{code}\n#* 가\n# 둘",
+    "lost": ""
+  },
+  {
+    "name": "list-text-after-sublist",
+    "markdown": "1. 하나\n   - 가\n\n   하나의 뒤 문단\n2. 둘",
+    "wiki": "# 하나\n#* 가 \\\\ \\\\ 하나의 뒤 문단\n# 둘",
+    "lost": "text after a nested list"
+  },
+  {
+    "name": "list-quote-inside",
+    "markdown": "- a\n\n  > 인용\n- b",
+    "wiki": "* a\n{quote}\n인용\n{quote}\n* b",
+    "lost": ""
+  },
+  {
+    "name": "list-table-inside",
+    "markdown": "- a\n\n  | h |\n  |---|\n  | x |\n- b",
+    "wiki": "* a\n|| h ||\n| x |\n* b",
+    "lost": ""
+  },
+  {
+    "name": "list-heading-inside",
+    "markdown": "- ## 제목\n- b",
+    "wiki": "* h2. 제목\n* b",
+    "lost": ""
+  },
+  {
+    "name": "list-code-first",
+    "markdown": "- ```\n  x\n  ```\n- b",
+    "wiki": "* {code:none}\nx\n{code}\n* b",
+    "lost": ""
+  },
+  {
+    "name": "list-empty-item",
+    "markdown": "-\n- b",
+    "wiki": "* \n* b",
+    "lost": ""
+  },
+  {
+    "name": "list-start",
+    "markdown": "3. 셋\n4. 넷",
+    "wiki": "# 셋\n# 넷",
+    "lost": "list start number"
+  },
+  {
+    "name": "list-item-marker-text",
+    "markdown": "- \\- a\n- \\# b",
+    "wiki": "* - a\n* # b",
+    "lost": ""
+  },
+  {
+    "name": "list-after-paragraph",
+    "markdown": "글\n\n- a\n\n글",
+    "wiki": "글\n\n* a\n\n글",
+    "lost": ""
+  },
+  {
+    "name": "list-tasks",
+    "markdown": "- [ ] 할 일\n- [x] 끝",
+    "wiki": "* ☐ 할 일\n* ☑ 끝",
+    "lost": "checkbox (2)"
+  },
+  {
+    "name": "quote-block",
+    "markdown": "> 하나\n>\n> 둘",
+    "wiki": "{quote}\n하나\n\n둘\n{quote}",
+    "lost": ""
+  },
+  {
+    "name": "quote-content",
+    "markdown": "> - a\n>\n> ```\n> x\n> ```",
+    "wiki": "{quote}\n* a\n\n{code:none}\nx\n{code}\n{quote}",
+    "lost": ""
+  },
+  {
+    "name": "quote-nested",
+    "markdown": "> 바깥\n> > 안쪽\n>\n> 다시",
+    "wiki": "{quote}\n바깥\n\nbq. 안쪽\n\n다시\n{quote}",
+    "lost": ""
+  },
+  {
+    "name": "quote-literal",
+    "markdown": "> {quote} 라고 쓴다",
+    "wiki": "{quote}\n\\{quote} 라고 쓴다\n{quote}",
+    "lost": ""
+  },
+  {
+    "name": "table-basic",
+    "markdown": "| 이름 | 값 |\n|---|---|\n| a | b |",
+    "wiki": "|| 이름 || 값 ||\n| a | b |",
+    "lost": ""
+  },
+  {
+    "name": "table-empty-cell",
+    "markdown": "| a | b |\n|---|---|\n|  | x |",
+    "wiki": "|| a || b ||\n| | x |",
+    "lost": ""
+  },
+  {
+    "name": "table-pipe",
+    "markdown": "| h | i |\n|---|---|\n| a\\|b | c |",
+    "wiki": "|| h || i ||\n| a\\|b | c |",
+    "lost": ""
+  },
+  {
+    "name": "table-pipe-last",
+    "markdown": "| h | i |\n|---|---|\n| a\\| | c |",
+    "wiki": "|| h || i ||\n| a\\| | c |",
+    "lost": ""
+  },
+  {
+    "name": "table-code-pipe",
+    "markdown": "| h | i |\n|---|---|\n| `a\\|b` | c |",
+    "wiki": "|| h || i ||\n| {{a\\|b}} | c |",
+    "lost": ""
+  },
+  {
+    "name": "table-break",
+    "markdown": "| h | i |\n|---|---|\n| a<br>b | c<br> |",
+    "wiki": "|| h || i ||\n| a \\\\ b | c \\\\ |",
+    "lost": ""
+  },
+  {
+    "name": "table-link",
+    "markdown": "| h | i |\n|---|---|\n| [글](https://x.com/a) | ![그림](https://x.com/a.png) |",
+    "wiki": "|| h || i ||\n| [글|https://x.com/a] | !https://x.com/a.png|alt=그림! |",
+    "lost": ""
+  },
+  {
+    "name": "table-line-start",
+    "markdown": "| h | i |\n|---|---|\n| - a | # b |\n| h1. c | bq. d |\n| -- | ---- |",
+    "wiki": "|| h || i ||\n| \\- a | \\# b |\n| h1&#46; c | bq&#46; d |\n| \\-- | \\---- |",
+    "lost": ""
+  },
+  {
+    "name": "table-emphasis",
+    "markdown": "| **h** | i |\n|---|---|\n| **a**는 | `b`를 |",
+    "wiki": "|| *h* || i ||\n| {*}a{*}는 | {{{}b{}}}를 |",
+    "lost": ""
+  },
+  {
+    "name": "link-particle",
+    "markdown": "[글](https://example.com)를 본다",
+    "wiki": "[글|https://example.com]를 본다",
+    "lost": ""
+  },
+  {
+    "name": "link-title",
+    "markdown": "[글](https://example.com \"제목 | 하나\")",
+    "wiki": "[글|https://example.com|제목 | 하나]",
+    "lost": ""
+  },
+  {
+    "name": "link-title-bracket",
+    "markdown": "[글](https://example.com \"a [b] {c}\")",
+    "wiki": "[글|https://example.com|a (b) (c)]",
+    "lost": "link title"
+  },
+  {
+    "name": "link-label-pipe",
+    "markdown": "[a|b](https://example.com)",
+    "wiki": "[a&#124;b|https://example.com]",
+    "lost": ""
+  },
+  {
+    "name": "link-label-bracket",
+    "markdown": "[a\\]b [c]](https://example.com)",
+    "wiki": "[a&#93;b &#91;c&#93;|https://example.com]",
+    "lost": ""
+  },
+  {
+    "name": "link-label-exclaim",
+    "markdown": "[됨!](https://example.com/!a) 와 [!](https://example.com/!)",
+    "wiki": "[됨&#33;|https://example.com/%21a] 와 [&#33;|https://example.com/%21]",
+    "lost": ""
+  },
+  {
+    "name": "link-label-format",
+    "markdown": "[**굵게**는 `코드`](https://example.com)",
+    "wiki": "[{*}굵게{*}는 {{코드}}|https://example.com]",
+    "lost": ""
+  },
+  {
+    "name": "link-label-break",
+    "markdown": "[a  \nb](https://example.com)",
+    "wiki": "[a b|https://example.com]",
+    "lost": ""
+  },
+  {
+    "name": "link-url-special",
+    "markdown": "[글](https://example.com/_a_/*b*?x=1&y=2#c(d))",
+    "wiki": "[글|https://example.com/_a_/*b*?x=1&y=2#c(d)]",
+    "lost": ""
+  },
+  {
+    "name": "link-url-encode",
+    "markdown": "[글](<https://example.com/a|b[1]{c}\\d ^e>)",
+    "wiki": "[글|https://example.com/a%7Cb%5B1%5D%7Bc%7D%5Cd%20%5Ee]",
+    "lost": ""
+  },
+  {
+    "name": "link-auto",
+    "markdown": "<https://example.com/a_b_c>를",
+    "wiki": "[https://example.com/a_b_c]를",
+    "lost": ""
+  },
+  {
+    "name": "link-auto-paren",
+    "markdown": "<https://en.wikipedia.org/wiki/A_(b)> 와",
+    "wiki": "[https://en.wikipedia.org/wiki/A_(b)] 와",
+    "lost": ""
+  },
+  {
+    "name": "link-auto-korean",
+    "markdown": "<https://example.com/한글/b>",
+    "wiki": "[https://example.com/한글/b]",
+    "lost": ""
+  },
+  {
+    "name": "link-mail",
+    "markdown": "<a@b.com>",
+    "wiki": "[a@b.com|mailto:a@b.com]",
+    "lost": ""
+  },
+  {
+    "name": "link-relative",
+    "markdown": "[글](../a.md) [전화](tel:+82)",
+    "wiki": "글 전화",
+    "lost": "link tel:, relative link"
+  },
+  {
+    "name": "img-basic",
+    "markdown": "![설명](https://example.com/a.png \"제목\")",
+    "wiki": "!https://example.com/a.png|alt=설명,title=제목!",
+    "lost": ""
+  },
+  {
+    "name": "img-alt-special",
+    "markdown": "![a, b! {c}](https://example.com/a.png)",
+    "wiki": "!https://example.com/a.png|alt=a&#44; b&#33; &#123;c&#125;!",
+    "lost": ""
+  },
+  {
+    "name": "img-inline",
+    "markdown": "앞![x](https://example.com/a.png)를",
+    "wiki": "앞&#8203;!https://example.com/a.png|alt=x!&#8203;를",
+    "lost": ""
+  },
+  {
+    "name": "img-link",
+    "markdown": "[![x](https://example.com/a.png)](https://example.com/b)",
+    "wiki": "[!https://example.com/a.png|alt=x!|https://example.com/b]",
+    "lost": ""
+  },
+  {
+    "name": "img-relative",
+    "markdown": "![그림](images/a.png)",
+    "wiki": "그림",
+    "lost": "relative image"
+  },
+  {
+    "name": "note-footnote",
+    "markdown": "본문[^1]은\n\n[^1]: 각주",
+    "wiki": "본문{^}[1|#fn1]{^}은\n\n----\n# {anchor:fn1}각주",
+    "lost": ""
+  },
+  {
+    "name": "note-anchor-name",
+    "markdown": "글[^note-1]\n\n[^note-1]: 각주",
+    "wiki": "글{^}[1|#fn1]{^}\n\n----\n# {anchor:fn1}각주",
+    "lost": ""
+  },
+  {
+    "name": "html-sub-sup",
+    "markdown": "H<sub>2</sub>O x<sup>2</sup> <ins>밑줄</ins>",
+    "wiki": "H{~}2{~}O x{^}2{^} +밑줄+",
+    "lost": ""
+  },
+  {
+    "name": "html-unknown",
+    "markdown": "<span style=\"color:red\">글</span> <kbd>Ctrl</kbd>",
+    "wiki": "글 {{Ctrl}}",
+    "lost": "<span>"
+  },
+  {
+    "name": "callout-title",
+    "markdown": "> [!NOTE] 참고\n> 본문",
+    "wiki": "{panel:title=참고|bgColor=#deebff}\n본문\n{panel}",
+    "lost": ""
+  },
+  {
+    "name": "callout-title-special",
+    "markdown": "> [!NOTE] a|b {c} (x) `d`\n> 본문",
+    "wiki": "{panel:title=a&#124;b &#123;c&#125; &#40;x) d|bgColor=#deebff}\n본문\n{panel}",
+    "lost": "title format"
+  },
+  {
+    "name": "callout-content",
+    "markdown": "> [!TIP]\n> - a\n>\n> ```\n> x\n> ```\n> > 인용",
+    "wiki": "{panel:bgColor=#e3fcef}\n* a\n\n{code:none}\nx\n{code}\n\n{quote}\n인용\n{quote}\n{panel}",
+    "lost": ""
+  },
+  {
+    "name": "callout-nested",
+    "markdown": "> [!NOTE] 바깥\n> > [!TIP] 안\n> > 본문",
+    "wiki": "{panel:title=바깥|bgColor=#deebff}\n{quote}\n*안*\n\n본문\n{quote}\n{panel}",
+    "lost": "nested panel"
+  },
+  {
+    "name": "details",
+    "markdown": "<details><summary>제목</summary>본문</details>",
+    "wiki": "{panel:title=제목}\n본문\n{panel}",
+    "lost": "<details>"
+  }
+]
