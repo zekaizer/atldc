@@ -4,15 +4,16 @@
 mod common;
 
 use std::cell::Cell;
-use std::fs;
+use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
+use std::process::Command;
 use std::thread;
 
 use serde_json::{Value, json};
 
-use common::{Reply, Request, Server, TOKEN, done, failed, home, lab, ok, run, run_with, status};
+use common::{Reply, Request, Server, TOKEN, configure, done, failed, home, lab, ok, run, run_with, status};
 
 const UNSURE: &str = "may have been created";
 const PAGE: [&str; 7] = ["page", "create", "--space", "DEV", "--title", "Notes", "--body-file"];
@@ -432,6 +433,28 @@ fn an_answer_that_names_nothing_new_is_no_success() {
         failed(&out, 1, &["server lab", "does not name", UNSURE]);
         assert_eq!(posts(&server) - before, asks);
     }
+}
+
+/// The caller would else send it again.
+#[test]
+fn a_change_that_cannot_be_printed_is_no_failure_of_the_change() {
+    let server = answering(made_issue);
+    configure("full", &lab(&server));
+    let on_a_full_disk = |args: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_atldc"));
+        let disk = File::options().write(true).open("/dev/full").expect("device");
+        let out = command.args(args).env_clear().env("XDG_CONFIG_HOME", home("full")).stdout(disk).output();
+        let out = out.expect("run");
+        assert_eq!(out.status.code(), Some(1));
+        String::from_utf8(out.stderr).expect("utf-8")
+    };
+    let problem = "error: cannot write the result: No space left on device (os error 28)";
+    let made = format!("Created issue OPS-24 Login fails\n{}/browse/OPS-24 (server lab)\n", server.url);
+    assert_eq!(
+        on_a_full_disk(&[&["write"], &ISSUE[..8]].concat()),
+        format!("{problem}; the change was made, so do not send it again:\n{made}")
+    );
+    assert_eq!(on_a_full_disk(&[&["preview"], &ISSUE[..8]].concat()), format!("{problem}\n"));
 }
 
 #[test]

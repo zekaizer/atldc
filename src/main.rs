@@ -21,8 +21,10 @@ use parts::Output;
 use servers::Config;
 
 fn main() -> ExitCode {
-    match run(Cli::parse()) {
-        Ok(output) => print(&output),
+    let cli = Cli::parse();
+    let writes = matches!(cli.grade, Grade::Write(_));
+    match run(cli) {
+        Ok(output) => print(&output, writes),
         Err(failure) => {
             eprintln!("error: {}", printable(&failure.message));
             ExitCode::from(failure.code)
@@ -115,14 +117,17 @@ fn json_line(value: &Value) -> String {
     out + "\n"
 }
 
-fn print(output: &Output) -> ExitCode {
+/// `changed` says that `output` is of a change that the server has made.
+fn print(output: &Output, changed: bool) -> ExitCode {
     if let Some(note) = &output.note {
         eprintln!("{note}");
     }
-    match std::io::stdout().write_all(printable(&output.text).as_bytes()) {
+    let text = printable(&output.text);
+    match std::io::stdout().write_all(text.as_bytes()) {
         // The reader has what it wanted, as with `| head`.
         Err(e) if e.kind() != ErrorKind::BrokenPipe => {
-            eprintln!("error: cannot write the result: {e}");
+            let made = format!("; the change was made, so do not send it again:\n{}", text.trim_end());
+            eprintln!("error: cannot write the result: {e}{}", if changed { &made } else { "" });
             ExitCode::FAILURE
         }
         _ => ExitCode::SUCCESS,
