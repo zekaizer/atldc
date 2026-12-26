@@ -25,12 +25,13 @@ pub struct Converted {
 pub struct Body {
     pub text: String,
     pub lost: Lost,
+    /// No two have the same name.
     pub images: Vec<Svg>,
 }
 
 /// An image that the text of a body refers to by its name. The server shows it once a file of this name is attached.
 ///
-/// Images of one name have the same content.
+/// What has the same name has the same content, also in another body.
 pub struct Svg {
     pub name: String,
     pub content: String,

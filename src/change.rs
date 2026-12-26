@@ -1,9 +1,11 @@
 //! The commands that `preview` shows and `write` sends. Both get their request here, so the two cannot differ.
 
+use std::borrow::Borrow;
 use std::path::Path;
 
-use dc_markup::{Body, Lost, markdown_to_storage, markdown_to_wiki};
+use dc_markup::{Body, Lost, Svg, markdown_to_storage, markdown_to_wiki};
 use serde_json::{Value, json};
+use url::Url;
 
 use crate::cli::{Change, ChangeIssue, ChangePage};
 use crate::http::{Client, Failure, Post};
@@ -21,15 +23,21 @@ pub fn run(change: &Change, server: &Selected<'_>, client: Option<&Client<'_>>, 
             let post = jira::create(base, project, kind, title, body.as_ref().map(|body| body.text.as_str()));
             let description = body.as_ref().map_or(String::new(), |body| shown("Description", WIKI, body));
             let about = format!("New issue\nProject: {project}\nType: {kind}\nTitle: {title}\n{description}");
-            let lost = body.map(|body| body.lost).unwrap_or_default();
-            printer.finish(&post, &lost, &about, |made| jira::made_issue_text(base, title, made))
+            let (lost, images) = body.map(|body| (body.lost, body.images)).unwrap_or_default();
+            let send = |client: &Client<'_>| create_issue(client, &post, &images);
+            printer.finish(&post, &lost, &images, &about, send, |made| jira::made_issue_text(base, title, made))
         }
         Change::Issue(ChangeIssue::Comment { issue, body, .. }) => {
             let key = jira::key(issue).map_err(Failure::refused)?;
             let body = read(&body.body_file, markdown_to_wiki)?;
             let post = jira::comment(base, &key, &body.text);
             let about = format!("New comment\nIssue: {key}\n{}", shown("Body", WIKI, &body));
-            printer.finish(&post, &body.lost, &about, |made| jira::made_comment_text(base, &key, made))
+            let send = |client: &Client<'_>| {
+                let missing = jira::missing(client, &key, &body.images)?;
+                create_comment(client, &post, &jira::attachments_url(base, &key), &missing)
+            };
+            let made = |made: &Value| jira::made_comment_text(base, &key, made);
+            printer.finish(&post, &body.lost, &body.images, &about, send, made)
         }
         Change::Page(ChangePage::Create { space, title, parent, body, .. }) => {
             let parent = parent.as_ref().map(|parent| confluence::page(parent, base)).transpose();
@@ -39,7 +47,15 @@ pub fn run(change: &Change, server: &Selected<'_>, client: Option<&Client<'_>>, 
             let post = confluence::create(base, space, title, parent.as_deref(), &body.text);
             let parent = parent.map_or(String::new(), |parent| format!("Parent: {parent}\n"));
             let about = format!("New page\nSpace: {space}\nTitle: {title}\n{parent}{}", shown("Body", STORAGE, &body));
-            printer.finish(&post, &body.lost, &about, |made| confluence::made_text("page", made))
+            let send = |client: &Client<'_>| {
+                if body.images.is_empty() {
+                    return create(client, &post);
+                }
+                confluence::refuse_taken(client, space, title)?;
+                create_page(client, &post, &body.images)
+            };
+            let made = |made: &Value| confluence::made_text("page", made);
+            printer.finish(&post, &body.lost, &body.images, &about, send, made)
         }
         Change::Page(ChangePage::Comment { page, body, .. }) => {
             let page = confluence::page(page, base).map_err(Failure::refused)?;
@@ -47,14 +63,20 @@ pub fn run(change: &Change, server: &Selected<'_>, client: Option<&Client<'_>>, 
             let page = confluence::page_id(client, &page)?;
             let post = confluence::comment(base, &page, &body.text);
             let about = format!("New comment\nPage: {page}\n{}", shown("Body", STORAGE, &body));
-            printer.finish(&post, &body.lost, &about, |made| confluence::made_text("comment", made))
+            let send = |client: &Client<'_>| {
+                let missing = confluence::missing(client, &page, &body.images)?;
+                create_comment(client, &post, &confluence::attachments_url(base, &page), &missing)
+            };
+            let made = |made: &Value| confluence::made_text("comment", made);
+            printer.finish(&post, &body.lost, &body.images, &about, send, made)
         }
     }
 }
 
 type Convert = fn(&str, &dyn Fn(&str) -> Option<String>) -> Result<Body, String>;
 
-/// The body in `file`, or in stdin for `-`, in the format of the server.
+/// The body in `file`, or in stdin for `-`, in the format of the server. The images that it shows by a relative path are
+/// beside `file`, or in the working directory.
 fn read(file: &Path, convert: Convert) -> Result<Body, Failure> {
     let (name, markdown) = if file == Path::new("-") {
         ("stdin".to_owned(), std::io::read_to_string(std::io::stdin()))
@@ -62,11 +84,74 @@ fn read(file: &Path, convert: Convert) -> Result<Body, Failure> {
         (file.display().to_string(), std::fs::read_to_string(file))
     };
     let markdown = markdown.map_err(|e| Failure::refused(format!("cannot read {name}: {e}")))?;
-    let body = convert(&markdown, &|_| None).map_err(|e| Failure::refused(format!("cannot convert {name}: {e}")))?;
+    let dir = file.parent().unwrap_or(Path::new(""));
+    let svg = |path: &str| std::fs::read_to_string(dir.join(path)).ok();
+    let body = convert(&markdown, &svg).map_err(|e| Failure::refused(format!("cannot convert {name}: {e}")))?;
     if body.text.trim().is_empty() {
         return Err(Failure::refused(format!("the body from {name} is empty")));
     }
     Ok(body)
+}
+
+fn create(client: &Client<'_>, post: &Post) -> Result<Value, Failure> {
+    let note = "it may have been created all the same, so check the server before you send it again";
+    client.post(post).map_err(|failure| failure.if_unsure(note))
+}
+
+/// Publishes the page once it has its images, so that nobody sees it without them.
+fn create_page(client: &Client<'_>, post: &Post, images: &[Svg]) -> Result<Value, Failure> {
+    let note = "a draft of the page may have been created all the same, so look for it before you send it again";
+    let draft = client.post(&confluence::draft(post)).map_err(|failure| failure.if_unsure(note))?;
+    let id = draft["id"].as_str().unwrap_or("-");
+    let left = format!(
+        "the page is not published: finish or delete its draft {id} before you send it again, as that makes another"
+    );
+    let attachments = confluence::of_draft(confluence::attachments_url(client.base, id));
+    attach(client, &attachments, images).map_err(|failure| failure.and(&left))?;
+    let url = confluence::of_draft(confluence::page_url(client.base, id));
+    let unsure = format!("page {id} may have been published all the same, so check it before you send it again");
+    client.put(&url, &confluence::published(post)).map_err(|failure| {
+        let note = if failure.unsure { &unsure } else { &left };
+        failure.and(note)
+    })
+}
+
+fn create_issue(client: &Client<'_>, post: &Post, images: &[Svg]) -> Result<Value, Failure> {
+    let made = create(client, post).map_err(|failure| {
+        if images.is_empty() { failure } else { failure.if_unsure("its images are not attached") }
+    })?;
+    let key = made["key"].as_str().unwrap_or("-");
+    let note =
+        format!("issue {key} was created, so do not create it again: look at its attachments and add what is missing");
+    attach(client, &jira::attachments_url(client.base, key), images).map_err(|failure| failure.and(&note))?;
+    Ok(made)
+}
+
+/// `missing` are the images of the comment that are not at `attachments` yet.
+fn create_comment(client: &Client<'_>, post: &Post, attachments: &Url, missing: &[&Svg]) -> Result<Value, Failure> {
+    let note = "the comment was not created; to send it again is safe, as images that are attached are skipped";
+    attach(client, attachments, missing).map_err(|failure| failure.and(note))?;
+    create(client, post).map_err(|failure| match failure.unsure {
+        _ if missing.is_empty() => failure,
+        true => failure.and("its images are attached"),
+        false => failure.and("the images are attached, but the comment was not created"),
+    })
+}
+
+/// Attaches the images one by one. A failure names those that are missing.
+fn attach(client: &Client<'_>, url: &Url, images: &[impl Borrow<Svg>]) -> Result<(), Failure> {
+    for (index, image) in images.iter().map(Borrow::borrow).enumerate() {
+        client.attach(url, image).map_err(|failure| {
+            let missing = &images[index + usize::from(failure.unsure)..];
+            let failure = failure.if_unsure(&format!("{} may have been attached all the same", image.name));
+            if missing.is_empty() { failure } else { failure.and(&format!("not attached: {}", names(missing))) }
+        })?;
+    }
+    Ok(())
+}
+
+fn names(images: &[impl Borrow<Svg>]) -> String {
+    images.iter().map(|image| image.borrow().name.as_str()).collect::<Vec<_>>().join(", ")
 }
 
 const WIKI: &str = "Jira wiki markup";
@@ -74,7 +159,9 @@ const STORAGE: &str = "Confluence storage format";
 
 fn shown(what: &str, format: &str, body: &Body) -> String {
     let note = if body.lost.is_empty() { String::new() } else { format!("; simplified: {}", body.lost) };
-    format!("\n{what} ({format}{note}):\n{}\n", body.text)
+    let images: Vec<_> = body.images.iter().map(|i| format!("{} ({} bytes)", i.name, i.content.len())).collect();
+    let images = if images.is_empty() { String::new() } else { format!("Attachments: {}\n", images.join(", ")) };
+    format!("{images}\n{what} ({format}{note}):\n{}\n", body.text)
 }
 
 struct Printer<'a> {
@@ -84,21 +171,27 @@ struct Printer<'a> {
 }
 
 impl Printer<'_> {
-    /// `about` is the text of a preview, `made` gives the text for the answer to the POST.
+    /// `about` is the text of a preview, `send` sends `post` with the images, and `made` gives the text for its answer.
     fn finish(
         &self,
         post: &Post,
         lost: &Lost,
+        images: &[Svg],
         about: &str,
+        send: impl FnOnce(&Client<'_>) -> Result<Value, Failure>,
         made: impl Fn(&Value) -> String,
     ) -> Result<Output, Failure> {
         let Selected { name, base, .. } = self.server;
         let simplified = (!lost.is_empty()).then(|| lost.to_string());
-        let answer = self.client.map(|client| client.post(post)).transpose()?;
+        let answer = self.client.map(send).transpose()?;
         let text = match (answer, self.json) {
             (None, true) => {
                 let request = json!({"method": "POST", "url": post.url, "body": post.body});
-                format!("{}\n", json!({"server": name, "request": request, "simplified": simplified}))
+                let images = images.iter().map(|image| json!({"name": image.name, "content": image.content}));
+                let attachments: Vec<Value> = images.collect();
+                let preview =
+                    json!({"server": name, "request": request, "attachments": attachments, "simplified": simplified});
+                format!("{preview}\n")
             }
             (None, false) => {
                 let first = "Preview: nothing was sent. The same command with write sends this to server";
@@ -109,7 +202,8 @@ impl Printer<'_> {
             }
             (Some(answer), false) => {
                 let simplified = simplified.map_or(String::new(), |lost| format!("simplified: {lost}\n"));
-                format!("Created {} (server {name})\n{simplified}", made(&answer))
+                let attached = if images.is_empty() { String::new() } else { format!("attached: {}\n", names(images)) };
+                format!("Created {} (server {name})\n{attached}{simplified}", made(&answer))
             }
         };
         Ok(Output { text, note: None })

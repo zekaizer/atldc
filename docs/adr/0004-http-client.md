@@ -28,17 +28,21 @@ request carries a token that must reach no other host.
    or not visible, 5 rate limit.
 6. **`--json` prints `{"server": ..., "response": ...}`**, where the response is what the server
    sent. For a write, `simplified` says what the body lost in the conversion, and a preview has
-   `request` in place of `response`. atldc defines no schema of its own.
-7. **A POST is repeated only after a 429**, which says that the server did not process it. When no
+   `request` in place of `response`, and in `attachments` the files that go with it. atldc defines
+   no schema of its own.
+7. **A change is repeated only after a 429**, which says that the server did not process it. When no
    answer comes, or a 5xx, the page or issue may exist all the same. atldc says so and leaves the
    check to the caller, as a second POST would make a duplicate.
+8. **A write with images takes several requests, and what a failure leaves is named, not removed.**
+   A page is a draft until its images are attached, so nobody sees it without them. A comment comes
+   after its images. An issue comes before them, as it has no key until then.
 
 ## Consequences
 
 - rustls brings aws-lc, so a build needs a C compiler.
 - A base URL that only redirects, such as `http` to `https`, has to be corrected in the config.
 - Behind a proxy that drops `X-AUSERNAME`, every read takes one more request.
-- Every write takes one request more than the POST.
+- Every write takes one request more than the POST, and one or two more for each image.
 
 ## Alternatives rejected
 

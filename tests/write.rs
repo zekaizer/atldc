@@ -3,15 +3,16 @@
 
 mod common;
 
+use std::cell::Cell;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::thread;
 
 use serde_json::{Value, json};
 
-use common::{Reply, Server, TOKEN, done, failed, lab, ok, run, run_with, status};
+use common::{Reply, Request, Server, TOKEN, done, failed, home, lab, ok, run, run_with, status};
 
 const UNSURE: &str = "may have been created";
 const PAGE: [&str; 7] = ["page", "create", "--space", "DEV", "--title", "Notes", "--body-file"];
@@ -218,7 +219,8 @@ fn json_has_the_request_that_write_sends_and_the_answer() {
         let written = call("write");
         let url = format!("{}{path}", server.url);
         let request = json!({"method": "POST", "url": url, "body": sent(&server)});
-        assert_eq!(preview, json!({"server": "lab", "request": request, "simplified": simplified}));
+        let expected = json!({"server": "lab", "request": request, "attachments": [], "simplified": simplified});
+        assert_eq!(preview, expected);
         assert_eq!(server.lines().last(), Some(&format!("POST {path}")));
         assert_eq!(written, json!({"server": "lab", "response": response, "simplified": simplified}));
     }
@@ -441,14 +443,18 @@ fn a_refusal_of_the_server_has_its_code_and_reason() {
 
 #[test]
 fn a_server_that_is_not_there_has_created_nothing() {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
-    let config = format!("[servers.lab]\nconfluence = \"http://{}\"\n", listener.local_addr().expect("address"));
+    // The servers of the other tests are at 127.0.0.1, so none of them can take over the port.
+    let listener = TcpListener::bind("127.0.0.2:0").expect("bind");
+    let address = listener.local_addr().expect("address");
+    let config = format!("[servers.lab]\nconfluence = \"http://{address}\"\n");
     let body = file("down", "Done in build 7");
     let write = || run("down", &config, &[&["write"], &PAGE_COMMENT[..], &[&body]].concat());
     // Goes away between the question who the user is and the POST.
     let server = thread::spawn(move || {
         let (mut stream, _) = listener.accept().expect("connection");
         drop(listener);
+        // A process that another test is just starting holds the port a moment longer.
+        while TcpStream::connect(address).is_ok() {}
         let mut lines = BufReader::new(stream.try_clone().expect("stream")).lines();
         while lines.next().is_some_and(|line| !line.expect("line").is_empty()) {}
         let head = "HTTP/1.1 200 OK\r\nX-AUSERNAME: kim\r\nConnection: close\r\nContent-Length: 2\r\n\r\n{}";
@@ -460,4 +466,468 @@ fn a_server_that_is_not_there_has_created_nothing() {
         assert!(!out.stderr.contains(UNSURE), "{}", out.stderr);
     }
     server.join().expect("server");
+}
+
+/// A drawing that the conversion leaves as it is.
+fn svg(width: u32) -> String {
+    format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="40"><rect width="9" height="9"/></svg>"#)
+}
+
+const TWO: &str = "Done in build 7\n\n![a](그림.svg)\n\n![b](표.svg)\n";
+
+/// A body for --body-file with 그림.svg (width 120) and 표.svg (width 240) beside it.
+fn drawn(name: &str, markdown: &str) -> String {
+    let dir = home(name);
+    fs::create_dir_all(&dir).expect("directory");
+    for (file, content) in [("note.md", markdown), ("그림.svg", &svg(120)), ("표.svg", &svg(240))] {
+        fs::write(dir.join(file), content).expect("file");
+    }
+    dir.join("note.md").to_str().expect("path").to_owned()
+}
+
+/// The first name of an attachment made from the file `stem`.svg in `text`.
+#[track_caller]
+fn name_in<'a>(stem: &str, text: &'a str) -> &'a str {
+    let at = text.find(&format!("{stem}-")).unwrap_or_else(|| panic!("no attachment {stem} in {text}"));
+    let name = &text[at..at + text[at..].find(".svg").expect("end of the name") + 4];
+    let hash = &name[stem.len() + 1..name.len() - 4];
+    assert!(hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit()), "{name}");
+    name
+}
+
+/// The name and the content of the file that `request` attaches.
+#[track_caller]
+fn attached(request: &Request) -> (String, String) {
+    let Request { line, head, body } = request;
+    assert!(line.starts_with("POST ") && line.contains("/attachment"), "{line}");
+    let value = |name: &str| {
+        let mut lines = head.lines().filter_map(|line| line.split_once(": "));
+        lines.find(|(known, _)| known.eq_ignore_ascii_case(name)).map(|(_, value)| value)
+    };
+    assert_eq!(value("X-Atlassian-Token"), Some("no-check"), "{head}");
+    assert_eq!(value("Authorization"), Some(&*format!("Bearer {TOKEN}")), "{head}");
+    let boundary = value("Content-Type").and_then(|kind| kind.strip_prefix("multipart/form-data; boundary="));
+    let boundary = boundary.expect("boundary");
+    let part = body.strip_prefix(&format!("--{boundary}\r\n"));
+    let part = part.and_then(|part| part.strip_suffix(&format!("\r\n--{boundary}--\r\n"))).expect("one part");
+    assert!(!part.contains(boundary), "{body}");
+    let (part_head, content) = part.split_once("\r\n\r\n").expect("head of the part");
+    let name = part_head.split('"').nth(3).expect("file name");
+    let expected =
+        format!("Content-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\nContent-Type: image/svg+xml");
+    assert_eq!(part_head, expected);
+    (name.to_owned(), content.to_owned())
+}
+
+/// Takes a page, a comment or an issue with images. `special` can answer in its place: it gets the path with its query.
+fn attaching(special: impl Fn(&str) -> Option<Reply> + Send + 'static) -> Server {
+    let usual = |path: &str| match path {
+        "/rest/api/user/current" => ok(json!({"type": "known", "username": "kim"})),
+        "/rest/api/content/11?expand=space" => ok(parent("DEV")),
+        "/rest/api/content?spaceKey=DEV&title=Notes" => ok(json!({"results": [], "size": 0})),
+        "/rest/api/content" => ok(json!({"id": "456", "status": "draft"})),
+        "/rest/api/content/456?status=draft" => ok(made("page")),
+        path if path.contains("/child/attachment") => ok(json!({"results": [], "size": 0})),
+        "/rest/api/2/myself" => ok(json!({"name": "kim"})),
+        "/rest/api/2/issue" => made_issue(),
+        "/rest/api/2/issue/PROJ-1?fields=attachment" => ok(json!({"key": "PROJ-1", "fields": {"attachment": []}})),
+        "/rest/api/2/issue/PROJ-1/comment" => made_issue_comment(),
+        path if path.ends_with("/attachments") => ok(json!([])),
+        _ => status(404, json!({"message": "Not in this test"})),
+    };
+    Server::start(move |path, _| special(path).unwrap_or_else(|| usual(path)))
+}
+
+/// The JSON that the request `line` sent.
+#[track_caller]
+fn sent_to(server: &Server, line: &str) -> Value {
+    let requests = server.requests.lock().expect("requests");
+    let request = requests.iter().find(|request| request.line == line).expect(line);
+    assert!(request.head.to_ascii_lowercase().contains("\r\ncontent-type: application/json\r\n"), "{}", request.head);
+    serde_json::from_str(&request.body).expect("JSON")
+}
+
+/// The files that were attached, in their order.
+fn files(server: &Server) -> Vec<(String, String)> {
+    let requests = server.requests.lock().expect("requests");
+    requests.iter().filter(|request| request.head.contains("multipart")).map(attached).collect()
+}
+
+fn encoded(name: &str) -> String {
+    url::form_urlencoded::byte_serialize(name.as_bytes()).collect()
+}
+
+#[test]
+fn a_page_is_a_draft_until_it_has_its_images() {
+    let server = attaching(|_| None);
+    let body = drawn("draft", TWO);
+    let out = run("draft", &lab(&server), &[&["write"], &PAGE[..], &[&body, "--parent", "11"]].concat());
+    done(&out);
+    let lines = [
+        "GET /rest/api/content/11?expand=space",
+        "GET /rest/api/content?spaceKey=DEV&title=Notes",
+        "GET /rest/api/user/current",
+        "POST /rest/api/content",
+        "POST /rest/api/content/456/child/attachment?status=draft",
+        "POST /rest/api/content/456/child/attachment?status=draft",
+        "PUT /rest/api/content/456?status=draft",
+    ];
+    assert_eq!(server.lines(), lines);
+
+    let draft = sent_to(&server, lines[3]);
+    let stored = draft["body"]["storage"]["value"].as_str().expect("body");
+    let (first, second) = (name_in("그림", stored), name_in("표", stored));
+    assert_eq!(files(&server), [(first.to_owned(), svg(120)), (second.to_owned(), svg(240))]);
+    let body = json!({"storage": {"value": stored, "representation": "storage"}});
+    let expected = json!({
+        "type": "page", "title": "Notes", "space": {"key": "DEV"}, "ancestors": [{"id": "11"}], "body": body,
+        "status": "draft"
+    });
+    assert_eq!(draft, expected);
+    // The server keeps the parent of the draft.
+    let expected = json!({
+        "type": "page", "title": "Notes", "space": {"key": "DEV"}, "body": body, "status": "current",
+        "version": {"number": 1}
+    });
+    assert_eq!(sent_to(&server, lines[6]), expected);
+
+    let url = "https://wiki.lab.example.com/spaces/DEV/pages/456/Notes";
+    assert_eq!(out.stdout, format!("Created page 456 Notes\n{url} (server lab)\nattached: {first}, {second}\n"));
+}
+
+#[test]
+fn a_comment_on_a_page_comes_after_its_images() {
+    let server = attaching(|path| {
+        if path == "/rest/api/content" {
+            return Some(ok(made("comment")));
+        }
+        // The page has 그림 already.
+        let known = path.contains("?filename=%EA%B7%B8%EB%A6%BC-");
+        known.then(|| ok(json!({"results": [{"id": "att9"}], "size": 1})))
+    });
+    let body = drawn("page-images", TWO);
+    let out = run("page-images", &lab(&server), &[&["write"], &PAGE_COMMENT[..], &[&body]].concat());
+    done(&out);
+    let sent = sent_to(&server, "POST /rest/api/content");
+    assert_eq!(sent["container"], json!({"id": "123", "type": "page"}));
+    let stored = sent["body"]["storage"]["value"].as_str().expect("body");
+    let (first, second) = (name_in("그림", stored), name_in("표", stored));
+    let lines = [
+        format!("GET /rest/api/content/123/child/attachment?filename={}", encoded(first)),
+        format!("GET /rest/api/content/123/child/attachment?filename={}", encoded(second)),
+        "GET /rest/api/user/current".to_owned(),
+        "POST /rest/api/content/123/child/attachment".to_owned(),
+        "POST /rest/api/content".to_owned(),
+    ];
+    assert_eq!(server.lines(), lines);
+    assert_eq!(files(&server), [(second.to_owned(), svg(240))]);
+    assert!(out.stdout.starts_with("Created comment 456 Re: N\n"), "{}", out.stdout);
+    assert!(out.stdout.ends_with(&format!(" (server lab)\nattached: {first}, {second}\n")), "{}", out.stdout);
+}
+
+#[test]
+fn a_comment_on_an_issue_comes_after_its_images() {
+    let body = drawn("issue-images", TWO);
+    let args = [&ISSUE_COMMENT[..], &[&body]].concat();
+    let empty = attaching(|_| None);
+    let out = run("issue-images", &lab(&empty), &[&["write"], &args[..]].concat());
+    done(&out);
+    let lines = [
+        "GET /rest/api/2/issue/PROJ-1?fields=attachment",
+        "GET /rest/api/2/myself",
+        "POST /rest/api/2/issue/PROJ-1/attachments",
+        "POST /rest/api/2/issue/PROJ-1/attachments",
+        "POST /rest/api/2/issue/PROJ-1/comment",
+    ];
+    assert_eq!(empty.lines(), lines);
+    let text = sent_to(&empty, lines[4])["body"].as_str().expect("body").to_owned();
+    let (first, second) = (name_in("그림", &text).to_owned(), name_in("표", &text).to_owned());
+    assert_eq!(files(&empty), [(first.clone(), svg(120)), (second.clone(), svg(240))]);
+    let end = format!(" (server lab)\nattached: {first}, {second}\n");
+    assert!(
+        out.stdout.starts_with("Created comment 10100 on PROJ-1\n") && out.stdout.ends_with(&end),
+        "{}",
+        out.stdout
+    );
+
+    let known = first.clone();
+    let server = attaching(move |path| {
+        let attachments = json!([{"filename": "old.png"}, {"filename": known}]);
+        path.ends_with("?fields=attachment").then(|| ok(json!({"fields": {"attachment": attachments}})))
+    });
+    let out = run("issue-images", &lab(&server), &[&["write"], &args[..]].concat());
+    done(&out);
+    assert_eq!(files(&server), [(second, svg(240))]);
+    assert!(out.stdout.ends_with(&end), "{}", out.stdout);
+}
+
+#[test]
+fn an_issue_gets_its_images_once_it_has_a_key() {
+    let server = attaching(|_| None);
+    let body = drawn("new-issue-images", TWO);
+    let out = run("new-issue-images", &lab(&server), &[&["write"], &ISSUE[..], &[&body]].concat());
+    done(&out);
+    let lines = [
+        "GET /rest/api/2/myself",
+        "POST /rest/api/2/issue",
+        "POST /rest/api/2/issue/OPS-24/attachments",
+        "POST /rest/api/2/issue/OPS-24/attachments",
+    ];
+    assert_eq!(server.lines(), lines);
+    let fields = sent_to(&server, lines[1])["fields"].take();
+    let text = fields["description"].as_str().expect("description");
+    let (first, second) = (name_in("그림", text), name_in("표", text));
+    assert_eq!(files(&server), [(first.to_owned(), svg(120)), (second.to_owned(), svg(240))]);
+    let expected = format!(
+        "Created issue OPS-24 Login fails\n{}/browse/OPS-24 (server lab)\nattached: {first}, {second}\n",
+        server.url
+    );
+    assert_eq!(out.stdout, expected);
+}
+
+/// `write` then sends the same, and `response` is the answer about the page, comment or issue.
+#[test]
+fn a_preview_with_images_sends_nothing_and_names_them() {
+    let body = drawn("preview-images", TWO);
+    for (args, path, answer) in [
+        (&PAGE[..], "PUT /rest/api/content/456?status=draft", made("page")),
+        (&PAGE_COMMENT, "POST /rest/api/content", made("comment")),
+        (&ISSUE, "POST /rest/api/2/issue", json!({"id": "10023", "key": "OPS-24"})),
+        (&ISSUE_COMMENT, "POST /rest/api/2/issue/PROJ-1/comment", json!({"id": "10100"})),
+    ] {
+        let last = answer.clone();
+        let server = attaching(move |known| path.ends_with(&format!(" {known}")).then(|| ok(last.clone())));
+        let call =
+            |grade, more: &[&str]| run("preview-images", &lab(&server), &[&[grade], args, &[&body], more].concat());
+        let text = call("preview", &[]);
+        done(&text);
+        let preview = json_of(&call("preview", &["--json"]));
+        assert_eq!(server.lines(), [""; 0]);
+
+        let written = json_of(&call("write", &["--json"]));
+        assert_eq!(written, json!({"server": "lab", "response": answer, "simplified": preview["simplified"]}));
+        let request = &preview["request"];
+        let sent = sent_to(&server, path);
+        for part in ["type", "title", "space", "container", "body", "fields"] {
+            assert_eq!(request["body"][part], sent[part], "{part}");
+        }
+        assert_eq!(request["method"], "POST");
+        let shown = request["body"].to_string();
+        let (first, second) = (name_in("그림", &shown), name_in("표", &shown));
+        let attachments = json!([{"name": first, "content": svg(120)}, {"name": second, "content": svg(240)}]);
+        assert_eq!(preview["attachments"], attachments);
+        assert_eq!(files(&server), [(first.to_owned(), svg(120)), (second.to_owned(), svg(240))]);
+        let bytes = svg(120).len();
+        let line = format!("\nAttachments: {first} ({bytes} bytes), {second} ({bytes} bytes)\n\n");
+        assert!(text.stdout.contains(&line), "{}", text.stdout);
+    }
+}
+
+#[test]
+fn a_title_that_the_space_has_is_refused_before_a_draft() {
+    let server = attaching(|path| path.contains("&title=").then(|| ok(json!({"results": [{"id": "77"}], "size": 1}))));
+    let body = drawn("taken", TWO);
+    let out = run("taken", &lab(&server), &[&["write"], &PAGE[..], &[&body]].concat());
+    failed(&out, 2, &["space DEV", "\"Notes\"", "77"]);
+    assert_eq!(server.lines(), ["GET /rest/api/content?spaceKey=DEV&title=Notes"]);
+}
+
+/// Runs `write page comment` with `markdown`, which stands beside the files of `drawn`.
+fn write_drawn(name: &str, server: &Server, markdown: &str) -> common::Out {
+    let body = drawn(name, markdown);
+    run(name, &lab(server), &[&["write"], &PAGE_COMMENT[..], &[&body]].concat())
+}
+
+#[test]
+fn an_image_is_read_from_beside_the_body() {
+    let server = attaching(|_| None);
+    drawn("beside", "");
+    let below = home("beside").join("docs");
+    fs::create_dir_all(below.join("img")).expect("directory");
+    fs::write(below.join("img/그림 1.svg"), svg(360)).expect("image");
+    let body = below.join("note.md");
+    fs::write(&body, "![a](img/%EA%B7%B8%EB%A6%BC%201.svg)\n\n![b](../표.svg)\n").expect("body file");
+    // atldc runs in the directory above.
+    let args = ["write", "page", "comment", "123", "--body-file"];
+    done(&run("beside", &lab(&server), &[&args[..], &["docs/note.md"]].concat()));
+    let contents: Vec<String> = files(&server).into_iter().map(|(_, content)| content).collect();
+    assert_eq!(contents, [svg(360), svg(240)]);
+
+    let server = attaching(|_| None);
+    done(&run_with("beside", &lab(&server), &[&args[..], &["-"]].concat(), "![a](그림.svg)"));
+    assert_eq!(files(&server).len(), 1);
+}
+
+#[test]
+fn an_image_that_cannot_be_read_is_named_as_lost() {
+    let server = answering(|| ok(made("comment")));
+    drawn("unread", "");
+    fs::write(home("unread").join("latin-1.svg"), b"<svg>caf\xe9</svg>").expect("image");
+    let out = write_drawn("unread", &server, "![a](gone.svg) ![b](latin-1.svg)");
+    done(&out);
+    assert!(out.stdout.ends_with(" (server lab)\nsimplified: relative image (2)\n"), "{}", out.stdout);
+    assert_eq!(server.lines(), ["GET /rest/api/user/current", "POST /rest/api/content"]);
+}
+
+#[test]
+fn an_image_that_is_shown_twice_is_attached_once() {
+    let server = attaching(|_| None);
+    let out = write_drawn("twice", &server, "![a](그림.svg)\n\n![b](그림.svg)\n");
+    done(&out);
+    assert_eq!(files(&server).len(), 1);
+    assert_eq!(server.lines().len(), 4);
+    let (_, names) = out.stdout.split_once("attached: ").expect("names");
+    assert_eq!(names.trim_end(), files(&server)[0].0);
+}
+
+#[test]
+fn an_image_can_hold_what_would_end_the_request() {
+    let drawing = svg(120).replace("<rect", "<title>--atldc-0-- --atldc-1</title><rect");
+    drawn("boundary", "");
+    fs::write(home("boundary").join("그림2.svg"), &drawing).expect("image");
+    let server = attaching(|_| None);
+    done(&write_drawn("boundary", &server, "![a](그림2.svg)"));
+    assert_eq!(files(&server)[0].1, drawing);
+}
+
+/// The requests that change something, without their method.
+fn changes(server: &Server) -> Vec<String> {
+    let lines = server.lines().into_iter();
+    lines.filter_map(|line| Some(line.strip_prefix("POST ").or(line.strip_prefix("PUT "))?.to_owned())).collect()
+}
+
+const DRAFT: &str = "/rest/api/content";
+const DRAFT_IMAGE: &str = "/rest/api/content/456/child/attachment?status=draft";
+const PUBLISH: &str = "/rest/api/content/456?status=draft";
+const PAGE_IMAGE: &str = "/rest/api/content/123/child/attachment";
+const NEW_ISSUE: &str = "/rest/api/2/issue";
+const NEW_ISSUE_IMAGE: &str = "/rest/api/2/issue/OPS-24/attachments";
+const ISSUE_IMAGE: &str = "/rest/api/2/issue/PROJ-1/attachments";
+const NEW_COMMENT: &str = "/rest/api/2/issue/PROJ-1/comment";
+
+/// Runs `args` with two images. The request number `nth` to `path` is answered with `answer`, and must be the last.
+/// Gives the error.
+#[track_caller]
+fn stopped(name: &str, args: &[&str], path: &'static str, nth: usize, code: i32, answer: fn() -> Reply) -> String {
+    let count = Cell::new(0);
+    let server = attaching(move |known| {
+        count.set(count.get() + usize::from(known == path));
+        (known == path && count.get() == nth).then(answer)
+    });
+    let body = drawn(name, TWO);
+    let out = run(name, &lab(&server), &[&["write"], args, &[&body]].concat());
+    failed(&out, code, &["server lab"]);
+    let changes = changes(&server);
+    assert_eq!(changes.last().map(String::as_str), Some(path), "{changes:?}");
+    assert_eq!(changes.iter().filter(|known| *known == path).count(), nth, "{changes:?}");
+    out.stderr
+}
+
+fn refusal() -> Reply {
+    status(403, json!({"message": "No permission"}))
+}
+
+#[track_caller]
+fn says(error: &str, words: &[&str], not: &[&str]) {
+    for word in words {
+        assert!(error.contains(word), "{word:?} is not in: {error}");
+    }
+    for word in not {
+        assert!(!error.contains(word), "{word:?} is in: {error}");
+    }
+}
+
+#[test]
+fn a_refusal_after_the_first_change_says_what_is_there() {
+    let refused = |args, path, nth| stopped("refused", args, path, nth, 4, refusal);
+    says(&refused(&PAGE, DRAFT, 1), &["403: No permission"], &["draft", "may have", "attached"]);
+    for nth in [1, 2] {
+        let missing = |error: &str| {
+            says(error, &["403: No permission; not attached: ", "표-"], &["may have"]);
+            assert_eq!(error.contains("그림-"), nth == 1, "{error}");
+        };
+        let error = refused(&PAGE, DRAFT_IMAGE, nth);
+        missing(&error);
+        says(&error, &["the page is not published", "draft 456"], &[]);
+        let error = refused(&PAGE_COMMENT, PAGE_IMAGE, nth);
+        missing(&error);
+        says(&error, &["the comment was not created"], &[]);
+        let error = refused(&ISSUE, NEW_ISSUE_IMAGE, nth);
+        missing(&error);
+        says(&error, &["issue OPS-24 was created", "do not create it again"], &[]);
+        let error = refused(&ISSUE_COMMENT, ISSUE_IMAGE, nth);
+        missing(&error);
+        says(&error, &["the comment was not created"], &[]);
+    }
+    let error = refused(&PAGE, PUBLISH, 1);
+    says(&error, &["403: No permission", "the page is not published", "draft 456"], &["may have", "not attached"]);
+    for (args, path) in [(&PAGE_COMMENT, DRAFT), (&ISSUE_COMMENT, NEW_COMMENT)] {
+        let error = refused(args, path, 1);
+        says(&error, &["the images are attached", "the comment was not created"], &["may have"]);
+    }
+    says(&refused(&ISSUE, NEW_ISSUE, 1), &["403: No permission"], &["may have", "attached"]);
+}
+
+#[test]
+fn a_change_that_may_have_worked_is_not_sent_again() {
+    for answer in [|| status(0, json!(0)), || status(502, json!(0))] {
+        let unsure = |args, path| stopped("unsure-images", args, path, 1, 1, answer);
+        says(&unsure(&PAGE, DRAFT), &["draft", UNSURE, "before you send it again"], &["not attached"]);
+        for (args, path, rest) in [
+            (&PAGE[..], DRAFT_IMAGE, "the page is not published"),
+            (&PAGE_COMMENT, PAGE_IMAGE, "the comment was not created"),
+            (&ISSUE, NEW_ISSUE_IMAGE, "issue OPS-24 was created"),
+            (&ISSUE_COMMENT, ISSUE_IMAGE, "the comment was not created"),
+        ] {
+            let error = unsure(args, path);
+            let first = name_in("그림", &error);
+            says(&error, &[&format!("{first} may have been attached"), "not attached: 표-", rest], &[UNSURE]);
+        }
+        let error = unsure(&PAGE, PUBLISH);
+        says(&error, &["page 456 may have been published", "before you send it again"], &["is not published"]);
+        for (args, path) in [(&PAGE_COMMENT, DRAFT), (&ISSUE_COMMENT, NEW_COMMENT)] {
+            says(&unsure(args, path), &[UNSURE, "images are attached"], &["was not created"]);
+        }
+        says(&unsure(&ISSUE, NEW_ISSUE), &[UNSURE, "images are not attached"], &[]);
+    }
+}
+
+#[test]
+fn a_rate_limit_is_waited_out_at_every_step() {
+    let busy = || status(429, json!({"message": "Rate limit exceeded"})).header("Retry-After", "0");
+    let body = drawn("busy-images", TWO);
+    let args = [&["write"], &PAGE[..], &[&body]].concat();
+    // Every other change is refused.
+    let taken = Cell::new(true);
+    let server = attaching(move |path| {
+        let change = [DRAFT, DRAFT_IMAGE, PUBLISH].contains(&path);
+        (change && taken.replace(!taken.get())).then(busy)
+    });
+    done(&run("busy-images", &lab(&server), &args));
+    let expected = [DRAFT, DRAFT, DRAFT_IMAGE, DRAFT_IMAGE, DRAFT_IMAGE, DRAFT_IMAGE, PUBLISH, PUBLISH];
+    assert_eq!(changes(&server), expected);
+    let sent = files(&server);
+    assert!(sent[0] == sent[1] && sent[2] == sent[3] && sent[0] != sent[2], "{sent:?}");
+
+    let server = attaching(move |path| (path == DRAFT_IMAGE).then(busy));
+    let out = run("busy-images", &lab(&server), &args);
+    failed(&out, 5, &["rate limit of server lab", "not attached: 그림-", "표-", "not published", "draft 456"]);
+    assert_eq!(changes(&server), [DRAFT, DRAFT_IMAGE, DRAFT_IMAGE, DRAFT_IMAGE]);
+}
+
+#[test]
+fn a_token_that_ends_midway_has_its_code() {
+    let error = stopped("token-ends", &ISSUE, NEW_ISSUE_IMAGE, 1, 3, || status(401, json!({})));
+    says(&error, &["does not accept the token ATLDC_LAB_JIRA_TOKEN", "issue OPS-24 was created"], &["may have"]);
+}
+
+#[test]
+fn nothing_is_attached_without_a_login() {
+    let anonymous = || Reply { headers: vec![], ..ok(json!({"type": "anonymous", "displayName": "Anonymous"})) };
+    let body = drawn("login-images", TWO);
+    for args in [&PAGE[..], &PAGE_COMMENT, &ISSUE, &ISSUE_COMMENT] {
+        let server = Server::start(move |_, _| anonymous());
+        failed(&run("login-images", &lab(&server), &[&["write"], args, &[&body]].concat()), 3, &["the token"]);
+        assert_eq!(changes(&server), [""; 0]);
+    }
 }

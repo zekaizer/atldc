@@ -1,9 +1,12 @@
+use std::cell::Cell;
 use std::io::ErrorKind;
 use std::thread::sleep;
 use std::time::Duration;
 
+use dc_markup::Svg;
 use serde_json::Value;
 use ureq::tls::{PemItem, RootCerts, TlsConfig, parse_pem};
+use ureq::typestate::WithBody;
 use ureq::{Agent, Body, RequestBuilder, Timeout, http::Response};
 use url::Url;
 
@@ -19,6 +22,8 @@ const LARGEST_ANSWER: u64 = 64 * 1024 * 1024;
 pub struct Failure {
     pub code: u8,
     pub message: String,
+    /// The request was a change, and the server may have carried it out.
+    pub unsure: bool,
 }
 
 impl Failure {
@@ -30,11 +35,20 @@ impl Failure {
     pub const RATE_LIMIT: u8 = 5;
 
     pub fn new(code: u8, message: String) -> Self {
-        Self { code, message }
+        Self { code, message, unsure: false }
     }
 
     pub fn refused(message: String) -> Self {
         Self::new(Self::REFUSED, message)
+    }
+
+    /// Adds what the caller knows of the state that the failure leaves.
+    pub fn and(self, note: &str) -> Self {
+        Self { message: format!("{}; {note}", self.message), ..self }
+    }
+
+    pub fn if_unsure(self, note: &str) -> Self {
+        if self.unsure { self.and(note) } else { self }
     }
 }
 
@@ -51,6 +65,8 @@ pub struct Client<'a> {
     product: Product,
     agent: Agent,
     token: Token,
+    /// The server has said who the user is.
+    known: Cell<bool>,
 }
 
 impl<'a> Client<'a> {
@@ -81,7 +97,7 @@ impl<'a> Client<'a> {
             .timeout_global(Some(Duration::from_secs(60)))
             .build()
             .new_agent();
-        Ok(Self { server: server.name, base: server.base, product, agent, token })
+        Ok(Self { server: server.name, base: server.base, product, agent, token, known: Cell::new(false) })
     }
 
     pub fn get(&self, path: &[&str], query: &[(&str, &str)]) -> Result<Value, Failure> {
@@ -99,25 +115,52 @@ impl<'a> Client<'a> {
         self.answer(response)
     }
 
-    /// Asks who the user is first: a server that ignores the token could let anyone write. Nothing is asked after the
-    /// POST, as a failure would then hide that it worked.
     pub fn post(&self, post: &Post) -> Result<Value, Failure> {
-        self.ask(&self.me())?;
-        let body = post.body.to_string();
+        self.change(|| self.agent.post(post.url.as_str()).content_type("application/json"), &post.body.to_string())
+    }
+
+    pub fn put(&self, url: &Url, body: &Value) -> Result<Value, Failure> {
+        self.change(|| self.agent.put(url.as_str()).content_type("application/json"), &body.to_string())
+    }
+
+    /// Attaches `image` to what has its attachments at `url`.
+    pub fn attach(&self, url: &Url, image: &Svg) -> Result<Value, Failure> {
+        let Svg { name, content } = image;
+        let mut number = 0;
+        while content.contains(&format!("atldc-{number}")) {
+            number += 1;
+        }
+        let boundary = format!("atldc-{number}");
+        let head = format!("Content-Disposition: form-data; name=\"file\"; filename=\"{name}\"");
+        let body =
+            format!("--{boundary}\r\n{head}\r\nContent-Type: image/svg+xml\r\n\r\n{content}\r\n--{boundary}--\r\n");
+        let request = || {
+            // Without this header the servers take the request for one that a web page forged.
+            let request = self.agent.post(url.as_str()).header("X-Atlassian-Token", "no-check");
+            request.content_type(format!("multipart/form-data; boundary={boundary}"))
+        };
+        self.change(request, &body)
+    }
+
+    /// Asks who the user is before the first change: a server that ignores the token could let anyone write. Nothing is
+    /// asked after a change, as a failure would then hide that it worked.
+    fn change(&self, request: impl Fn() -> RequestBuilder<WithBody>, body: &str) -> Result<Value, Failure> {
+        if !self.known.get() {
+            self.ask(&self.me())?;
+            self.known.set(true);
+        }
         let response = self.patiently(|| {
-            let request = self.signed(self.agent.post(post.url.as_str())).content_type("application/json");
-            request.send(&body).map_err(|e| {
+            self.signed(request()).send(body).map_err(|e| {
                 if unconnected(&e) {
                     return self.unreachable(&e);
                 }
                 let message = format!("no answer from server {} at {}: {e}", self.server, self.base);
-                unsure(Failure::new(Failure::OTHER, message))
+                Failure { unsure: true, ..Failure::new(Failure::OTHER, message) }
             })
         })?;
-        let status = response.status().as_u16();
-        // A 5xx can come from a proxy that did not wait for the server, or from a step after the creation.
-        self.answer(response)
-            .map_err(|failure| if matches!(status, 200..300 | 500..) { unsure(failure) } else { failure })
+        // A 5xx can come from a proxy that did not wait for the server, or from a step after the change.
+        let unsure = matches!(response.status().as_u16(), 200..300 | 500..);
+        self.answer(response).map_err(|failure| Failure { unsure, ..failure })
     }
 
     /// Repeats a request that is answered with 429, which says that the server did not process it.
@@ -219,12 +262,6 @@ fn unconnected(error: &ureq::Error) -> bool {
         ureq::Error::Io(e) => e.kind() == ErrorKind::ConnectionRefused,
         _ => false,
     }
-}
-
-/// `failure` of a POST that the server may have carried out.
-fn unsure(failure: Failure) -> Failure {
-    let message = "it may have been created all the same, so check the server before you send it again";
-    Failure { message: format!("{}; {message}", failure.message), ..failure }
 }
 
 fn header(response: &Response<Body>, name: &str) -> Option<String> {

@@ -1,3 +1,4 @@
+use dc_markup::Svg;
 use serde_json::{Value, json};
 use url::Url;
 
@@ -141,6 +142,21 @@ pub fn create(base: &Url, project: &str, kind: &str, title: &str, description: O
 
 pub fn comment(base: &Url, key: &str, body: &str) -> Post {
     Post { url: below(base, &["rest", "api", "2", "issue", key, "comment"]), body: json!({"body": body}) }
+}
+
+pub fn attachments_url(base: &Url, key: &str) -> Url {
+    below(base, &["rest", "api", "2", "issue", key, "attachments"])
+}
+
+/// The images that the issue does not have. What has the same name has the same content.
+pub fn missing<'a>(client: &Client<'_>, key: &str, images: &'a [Svg]) -> Result<Vec<&'a Svg>, Failure> {
+    if images.is_empty() {
+        return Ok(Vec::new());
+    }
+    let issue = client.get(&["rest", "api", "2", "issue", key], &[("fields", "attachment")])?;
+    let attachments = issue["fields"]["attachment"].as_array().map_or(&[][..], Vec::as_slice);
+    let has = |image: &Svg| attachments.iter().any(|known| known["filename"] == image.name.as_str());
+    Ok(images.iter().filter(|image| !has(image)).collect())
 }
 
 /// The new issue and its URL. The answer does not have the title.

@@ -120,8 +120,13 @@ pub fn run(name: &str, config: &str, args: &[&str]) -> Out {
     run_with(name, config, args, "")
 }
 
+/// The directory that atldc runs in. `name` must be unique per test.
+pub fn home(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{}-{name}", env!("CARGO_CRATE_NAME")))
+}
+
 pub fn run_with(name: &str, config: &str, args: &[&str], stdin: &str) -> Out {
-    let home = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{}-{name}", env!("CARGO_CRATE_NAME")));
+    let home = home(name);
     fs::create_dir_all(home.join("atldc")).expect("config dir");
     fs::write(home.join("atldc/config.toml"), config).expect("config");
     let env = home.join("atldc/.env");
@@ -132,6 +137,7 @@ pub fn run_with(name: &str, config: &str, args: &[&str], stdin: &str) -> Out {
         .args(args)
         .env_clear()
         .env("XDG_CONFIG_HOME", &home)
+        .current_dir(&home)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

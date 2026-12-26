@@ -1,4 +1,4 @@
-use dc_markup::storage_to_markdown;
+use dc_markup::{Svg, storage_to_markdown};
 use percent_encoding::percent_decode_str;
 use serde_json::{Value, json};
 use url::Url;
@@ -183,6 +183,62 @@ pub fn create(base: &Url, space: &str, title: &str, parent: Option<&str>, body: 
 pub fn comment(base: &Url, page: &str, body: &str) -> Post {
     let comment = json!({"type": "comment", "container": {"id": page, "type": "page"}, "body": storage(body)});
     Post { url: below(base, &["rest", "api", "content"]), body: comment }
+}
+
+/// Refuses a title that the space has already: only publishing would fail, and leave the draft behind.
+pub fn refuse_taken(client: &Client<'_>, space: &str, title: &str) -> Result<(), Failure> {
+    let found = client.get(&["rest", "api", "content"], &[("spaceKey", space), ("title", title)])?;
+    match found["results"].get(0) {
+        None => Ok(()),
+        Some(page) => {
+            let id = text(&page["id"]);
+            Err(Failure::refused(format!("space {space} has a page {title:?} already, with the id {id}")))
+        }
+    }
+}
+
+/// The page of `post` as a draft, which only its author sees.
+pub fn draft(post: &Post) -> Post {
+    let mut page = post.body.clone();
+    page["status"] = json!("draft");
+    Post { url: post.url.clone(), body: page }
+}
+
+/// What a PUT to the draft publishes. Without a parent here, the page keeps the one of the draft.
+pub fn published(post: &Post) -> Value {
+    let page = &post.body;
+    json!({
+        "type": page["type"], "title": page["title"], "space": page["space"], "body": page["body"],
+        "status": "current", "version": {"number": 1}
+    })
+}
+
+pub fn page_url(base: &Url, id: &str) -> Url {
+    below(base, &["rest", "api", "content", id])
+}
+
+/// What is attached to a page. The images of a comment belong there too, as a comment can have none.
+pub fn attachments_url(base: &Url, page: &str) -> Url {
+    below(&page_url(base, page), &["child", "attachment"])
+}
+
+/// `url` is of a page or its attachments. Without this the server looks for a published page.
+pub fn of_draft(mut url: Url) -> Url {
+    url.set_query(Some("status=draft"));
+    url
+}
+
+/// The images that the page does not have. What has the same name has the same content.
+pub fn missing<'a>(client: &Client<'_>, page: &str, images: &'a [Svg]) -> Result<Vec<&'a Svg>, Failure> {
+    let mut missing = Vec::new();
+    for image in images {
+        let path = ["rest", "api", "content", page, "child", "attachment"];
+        let found = client.get(&path, &[("filename", &image.name)])?;
+        if found["results"].get(0).is_none() {
+            missing.push(image);
+        }
+    }
+    Ok(missing)
 }
 
 fn storage(body: &str) -> Value {

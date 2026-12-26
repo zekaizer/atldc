@@ -35,7 +35,7 @@ Options:
   --part <N|all>       Which part of a long issue or page to print, 1 if not given; the output says how many there are
   --limit <N>          Most results a search returns, 20 if not given
   --json               Print JSON instead of text, always in full
-  --body-file <FILE>   Read the body, in Markdown, from FILE, or from stdin with -
+  --body-file <FILE>   Read the body, in Markdown, from FILE, or from stdin with -. SVG images in it are attached
   -h, --help           Print help
   -V, --version        Print version
 
