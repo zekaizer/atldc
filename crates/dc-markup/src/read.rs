@@ -1400,6 +1400,16 @@ mod tests {
     }
 
     #[test]
+    fn a_text_with_formats_starts_no_footnote() {
+        check("<p>[^a<strong>b</strong>]: c d</p>", "\\[^a**b**]: c d");
+        check("<p>a<br/>[^<code>b</code>]: c</p>", "a\n\\[^`b`]: c");
+        check("<p>[^a]: b</p><h1>[^a]: b</h1>", "\\[^a]: b\n\n# [^a]: b");
+        check("<p>[^a <strong>b</strong>]: c d</p>", "[^a **b**]: c d");
+        check("<p><a href=\"https://x.y\">^a]:</a><br/>[^a]: b</p>", "[\\^a\\]:](https://x.y)\n\\[^a]: b");
+        check("<p><a href=\"https://x.y\">^see [1]: b</a></p>", "[^see [1]: b](https://x.y)");
+    }
+
+    #[test]
     fn a_text_like_a_tag_starts_no_html() {
         check("<p>&lt;param name=\"x\"&gt; <strong>b</strong></p>", "\\<param name=\"x\"> **b**");
         check("<p>a<br/>&lt;/frame&gt; &lt;param&gt; <strong>b</strong></p>", "a\n\\</frame> <param> **b**");

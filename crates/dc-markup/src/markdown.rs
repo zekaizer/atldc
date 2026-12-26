@@ -318,7 +318,27 @@ pub(crate) fn line(pieces: &[Piece], role: Role, has_notes: bool) -> String {
         }
         is_start = matches!(bit, Bit::Break);
     }
-    if !matches!(role, Role::Task | Role::Heading | Role::Cell) && is_definition(&out) {
+    let is_block = !matches!(role, Role::Task | Role::Heading | Role::Cell);
+    // Each line can begin a footnote.
+    let is_note = |line: &str| {
+        let parts = line.strip_prefix("[^").and_then(|rest| rest.split_once(']'));
+        parts.is_some_and(|(name, rest)| !name.is_empty() && !name.contains([' ', '\t']) && rest.starts_with(':'))
+    };
+    // With a backslash before its bracket a link would be none, and its target and title Markdown.
+    let is_link = |line: &[(Bit<'_>, usize)]| matches!(line, [(Bit::Markup(text), _), ..] if text == "[");
+    let links = bits.split(|(bit, _)| matches!(bit, Bit::Break)).map(is_link);
+    let line = |(i, (line, is_link)): (usize, (&str, bool))| match line.split_at_checked(1) {
+        Some((start, rest)) if (is_block || i > 0) && is_note(line) => {
+            if is_link {
+                format!("{start}\\{rest}")
+            } else {
+                format!("\\{line}")
+            }
+        }
+        _ => line.to_owned(),
+    };
+    let mut out = out.split('\n').zip(links).enumerate().map(line).collect::<Vec<_>>().join("\n");
+    if is_block && is_definition(&out) {
         out.insert(0, '\\');
     }
     if role == Role::Cell { out.replace('|', "\\|") } else { out }
@@ -751,7 +771,7 @@ fn block_start(line: &[char], at: At, after: Option<char>) -> std::ops::Range<us
             let (label, rest) = (&line[1..end.max(1)], line.get(end + 1..).unwrap_or_default());
             let is_task = at == At::Item && matches!(label, [' ' | 'x' | 'X']) && matches!(rest, [] | [' ' | '\t', ..]);
             let is_callout = at == At::Quote && line.get(1) == Some(&'!');
-            is_task || is_callout || rest.starts_with(&[':']) && label.starts_with(&['^'])
+            is_task || is_callout
         }
         '<' => match line.get(1) {
             Some('!' | '?') => true,
