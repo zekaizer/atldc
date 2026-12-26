@@ -464,6 +464,7 @@ mod tests {
             "a `b",
             "[a]",
             "[a]: b c",
+            "[!note] a",
             "a](b",
             "<T>",
             "a <T>",
@@ -517,7 +518,7 @@ mod tests {
             ("[a](b)", "[a\\](b)"),
             ("f(x)[0](y)", "f(x)[0\\](y)"),
             ("[a]: https://a.b", "\\[a]: https\\://a.b"),
-            ("[!note] a", "\\[!note] a"),
+            ("a`b ``c``", "a\\`b \\`\\`c``"),
             ("<b>", "\\<b>"),
             ("[a]: b", "\\[a]: b"),
             ("a <!-- b -->", "a \\<!-- b -->"),
@@ -541,6 +542,8 @@ mod tests {
         let strong = |line: &str| Inline::Styled(Style::Strong, vec![text(line)]);
         let link =
             |url: &str| Inline::Link { to: Target::Url(url.into()), title: String::new(), content: vec![text(url)] };
+        let link_of =
+            |line| Inline::Link { to: Target::Url("https://a.b".into()), title: String::new(), content: vec![line] };
         let image = |alt: &str, width| Inline::Image {
             from: Source::Attachment("a.png".into()),
             alt: alt.into(),
@@ -562,6 +565,12 @@ mod tests {
             (vec![text("a"), Inline::Break, text("2. b")], "a\n2. b"),
             (vec![text("a\\"), Inline::Break, text("b")], "a\\\\\nb"),
             (vec![text("a!"), link("https://a.b/c d")], "a\\![https://a.b/c d](<https://a.b/c d>)"),
+            (vec![link_of(text("p<q"))], "[p<q](https://a.b)"),
+            (vec![link_of(text("p<q r"))], "[p\\<q r](https://a.b)"),
+            (
+                vec![image("300", None), Inline::Break, strong("b")],
+                "<img src=\"attachment:a.png\" alt=\"300\"><br>**b**",
+            ),
             (vec![image("a|300", None)], "<img src=\"attachment:a.png\" alt=\"a|300\">"),
             (vec![image("300", None)], "<img src=\"attachment:a.png\" alt=\"300\">"),
             (vec![image("a] [b\\", Some(300))], "![a\\] \\[b\\\\|300](attachment:a.png)"),
@@ -575,12 +584,16 @@ mod tests {
             || Block::Callout { kind: Kind::Note, title: vec![text("[a]: *b*")], body: vec![paragraph("[a]")] };
         let nested =
             |line| vec![Block::List { ordered: false, items: vec![vec![Block::Paragraph(line), list(false)]] }];
+        let quote = |line| vec![Block::Quote(vec![Block::Paragraph(line)])];
         for (blocks, markdown) in [
             (nested(vec![text("<name>")]), "- \\<name>\n  - a"),
             (nested(vec![text("<T a=\">\">")]), "- \\<T a=\">\">\n  - a"),
             (nested(vec![text("<a> b")]), "- \\<a> b\n  - a"),
             (nested(vec![text("a <name>")]), "- a <name>\n  - a"),
             (nested(vec![image("300", None)]), "- <img src=\"attachment:a.png\" alt=\"300\">\n\n  - a"),
+            (quote(vec![text("[!note] a")]), "> \\[!note] a"),
+            (quote(vec![link_of(image("a", None))]), "> [![a](attachment:a.png)](https://a.b)"),
+            (quote(vec![link_of(image("a] b", None))]), "> [<img src=\"attachment:a.png\" alt=\"a] b\">](https://a.b)"),
             (vec![list(false), list(false), list(false)], "- a\n\n* a\n\n- a"),
             (vec![list(true), list(true)], "1. a\n\n1) a"),
             (vec![task()], "- [ ]\n  - a"),

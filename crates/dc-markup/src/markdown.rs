@@ -279,7 +279,8 @@ pub(crate) fn line(pieces: &[Piece], role: Role, has_notes: bool) -> String {
                 let at = match role {
                     _ if !is_start => At::Inside,
                     _ if i > 0 => At::Line,
-                    Role::Paragraph | Role::Quote | Role::Title => At::Block,
+                    Role::Paragraph | Role::Title => At::Block,
+                    Role::Quote => At::Quote,
                     Role::Item => At::Item,
                     Role::Task | Role::Heading | Role::Cell => At::Inside,
                 };
@@ -417,9 +418,10 @@ fn bits(pieces: &[Piece], role: Role) -> Vec<(Bit<'_>, usize)> {
                 bits.push((Bit::Text(url), links));
                 bits.push((Bit::Markup(format!("]({})", target(url, ""))), 0));
             }
-            // The parser would take the end of the text for the width, and `[![a]` at the start of a quote for a callout.
+            // The parser would take the end of the text for the width, and `[![a] b` at the start of a quote for a callout.
             Piece::Image { alt, title, width, target }
-                if width.is_none() && size(alt).1.is_some() || role == Role::Quote && i == 1 && link > 0 =>
+                if width.is_none() && size(alt).1.is_some()
+                    || role == Role::Quote && i == 1 && link > 0 && alt.contains(']') =>
             {
                 is_tag = true;
                 let mut tag = "<img".to_owned();
@@ -617,6 +619,8 @@ pub(crate) enum At {
     Block,
     /// The first text of a list item.
     Item,
+    /// The first text of a quote.
+    Quote,
     /// After a line break in a paragraph.
     Line,
     /// After other text, or where Markdown has no blocks, like a heading and a table cell.
@@ -680,7 +684,7 @@ pub(crate) fn escape(text: &str, place: Place<'_>) -> String {
             '<' => {
                 let can_end = last_end.is_some_and(|end| end > i) || place.after.is_some();
                 let is_mail = place.marks.contains('@') && last_other.is_none_or(|last| last < i);
-                can_end && (is_tag(rest) || is_link(rest, place.in_link) || is_mail)
+                can_end && (is_tag(rest, place.after) || is_link(rest, place.in_link) || is_mail)
             }
             '&' => is_entity(rest),
             '@' if is_mail_end(rest) => true,
@@ -734,7 +738,7 @@ fn block_start(line: &[char], at: At, after: Option<char>) -> std::ops::Range<us
             let end = line.iter().position(|c| *c == ']').unwrap_or_default();
             let (label, rest) = (&line[1..end.max(1)], line.get(end + 1..).unwrap_or_default());
             let is_task = at == At::Item && matches!(label, [' ' | 'x' | 'X']) && matches!(rest, [] | [' ' | '\t', ..]);
-            let is_callout = at != At::Line && line.get(1) == Some(&'!');
+            let is_callout = at == At::Quote && line.get(1) == Some(&'!');
             is_task || is_callout || rest.starts_with(&[':']) && label.starts_with(&['^'])
         }
         '<' => match line.get(1) {
@@ -860,18 +864,20 @@ fn is_target(rest: &[char], goes_on: bool) -> bool {
     rest.first().map_or(goes_on, |c| depth <= 32 && matches!(c, ')' | '<' | '"' | '\'' | '('))
 }
 
-/// Whether what follows a `<` makes it a tag that `parse` does not keep as it is, or a comment.
-fn is_tag(rest: &[char]) -> bool {
+/// Whether what follows a `<` makes it a tag that `parse` does not keep as it is, or a comment. `after` is what is next to
+/// the text.
+fn is_tag(rest: &[char], after: Option<char>) -> bool {
     if matches!(rest, ['!', c, ..] if c.is_ascii_alphabetic() || "-[".contains(*c)) || rest.starts_with(&['?']) {
         return true;
     }
-    let Some((name, after)) = name(rest) else { return false };
-    let is_changed = || match after.iter().position(|c| matches!(c, '<' | '>')) {
-        Some(end) if after[end] == '>' => is_known(&name) || has_signs(&after[..end].iter().collect::<String>()),
+    let Some((name, rest)) = name(rest) else { return false };
+    let is_changed = || match rest.iter().position(|c| matches!(c, '<' | '>')) {
+        Some(end) if rest[end] == '>' => is_known(&name) || has_signs(&rest[..end].iter().collect::<String>()),
         _ => true,
     };
-    match after {
-        [] => true,
+    match rest {
+        // Only a line break can go on with the tag.
+        [] => after == Some('\n'),
         ['>', ..] => is_known(&name),
         ['/', rest @ ..] => matches!(rest, [] | ['>', ..]) && is_changed(),
         [' ' | '\t', rest @ ..] => {
