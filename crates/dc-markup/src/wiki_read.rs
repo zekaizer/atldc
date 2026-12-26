@@ -15,16 +15,18 @@ use crate::{Converted, Lost};
 
 /// The Markdown of a Jira description or comment.
 ///
-/// `file` gives the relative path of the file that has an attached image, by the name of the attachment. The others stay
-/// attachments. No text becomes a format or a link, so `markdown_to_wiki` makes the same text of it, without what is lost.
-pub fn wiki_to_markdown(wiki: &str, file: &dyn Fn(&str) -> Option<String>) -> Converted {
+/// `attachments` are the names of those that the issue has: `[^a-z]` is a link only if one is called `a-z`. `file` gives
+/// the relative path of the file that has an attached image, by its name. The others stay attachments.
+///
+/// No text becomes a format or a link, so `markdown_to_wiki` makes the same text of it, without what is lost.
+pub fn wiki_to_markdown(wiki: &str, attachments: &[&str], file: &dyn Fn(&str) -> Option<String>) -> Converted {
     let mut lost = Lost::default();
     let is_bad = |c: char| (c.is_control() && !matches!(c, '\t' | '\n')) || matches!(c, '\u{fffe}' | '\u{ffff}');
     let wiki = wiki.replace("\r\n", "\n").replace('\r', "\n");
     wiki.chars().filter(|c| is_bad(*c)).for_each(|_| lost.add("control character"));
     let text: Vec<char> = wiki.chars().filter(|c| !is_bad(*c)).collect();
     let curls = curls(&text);
-    let mut reader = Reader { ends: ends(&text, &curls), curls, text: &text, level: 0, lost };
+    let mut reader = Reader { ends: ends(&text, &curls), curls, text: &text, attachments, level: 0, lost };
     let mut blocks = reader.body(0, text.len());
     footnotes(&mut blocks);
     targets(&mut blocks, &mut reader.lost);
@@ -43,6 +45,7 @@ const LONGEST: usize = 200;
 
 struct Reader<'t> {
     text: &'t [char],
+    attachments: &'t [&'t str],
     curls: Vec<usize>,
     /// The start and the end of the end tags of each macro.
     ends: HashMap<String, Vec<(usize, usize)>>,
@@ -589,7 +592,7 @@ impl Reader<'_> {
             };
             let mut inner: Vec<Piece> = pieces.by_ref().take(end - i).map(|(_, piece)| piece).collect();
             inner.pop();
-            match link(&inner) {
+            match link(&inner, self.attachments) {
                 Some((to, title, length)) => {
                     inner.truncate(length);
                     links.extend(self.linked(to, title, inner));
@@ -945,14 +948,14 @@ enum To {
 }
 
 /// The target and the title of the link between two brackets, and how many of the pieces are its text.
-fn link(inner: &[Piece]) -> Option<(To, String, usize)> {
+fn link(inner: &[Piece], attachments: &[&str]) -> Option<(To, String, usize)> {
     let mut bars = (0..inner.len()).filter(|i| matches!(inner[*i], Piece::Char('|')));
     let (text, second) = (bars.next(), bars.next());
     let (from, to) = (text.map_or(0, |bar| bar + 1), second.unwrap_or(inner.len()));
     let source = |from: usize, to: usize| inner[from..to].iter().map(char_of).collect::<Option<String>>();
     let mut address = String::new();
     let chars = decode(source(from, to)?.trim());
-    // Without these the name would be that of another attachment.
+    // The target in the Markdown would be another, as it is one line.
     if chars.contains(char::is_control) {
         return None;
     }
@@ -967,7 +970,7 @@ fn link(inner: &[Piece]) -> Option<(To, String, usize)> {
     let name = |sign: char| address.strip_prefix(sign).filter(|name| !name.is_empty()).map(str::to_owned);
     let to = if let Some(name) = name('#') {
         To::Target(Target::Anchor(name.clone()), name)
-    } else if let Some(name) = name('^') {
+    } else if let Some(name) = name('^').filter(|name| attachments.contains(&name.as_str())) {
         To::Target(Target::Attachment(name.clone()), name)
     } else if let Some(name) = name('~') {
         To::User(name)

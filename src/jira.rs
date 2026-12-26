@@ -142,8 +142,9 @@ fn comments(issue: &Value) -> (&[Value], u64) {
 
 pub fn show_text(client: &Client<'_>, issue: &Value) -> Long {
     let (mut out, bodies) = fields_text(issue);
+    let names = attachment_names(issue);
     let markdown = |wiki: &str| {
-        let markdown = wiki_to_markdown(wiki, &|_| None);
+        let markdown = wiki_to_markdown(wiki, &names, &|_| None);
         let mut format = save::format(&markdown);
         if markdown.text.lines().any(is_like_a_comment) {
             format += "; a line in this text looks like the heading of a comment, but is not one";
@@ -196,7 +197,8 @@ pub fn save(client: &Client<'_>, issue: &Value, file: &Path) -> Result<String, F
         let none = || Failure::new(Failure::NOT_FOUND, format!("issue {key} has no attachment {name}"));
         client.download(&client.url(&["secure", "attachment", &id.ok_or_else(none)?.to_string(), name]))
     };
-    let saved = save::save("Description", file, download, |image| Ok(wiki_to_markdown(wiki, image)))?;
+    let names = attachment_names(issue);
+    let saved = save::save("Description", file, download, |image| Ok(wiki_to_markdown(wiki, &names, image)))?;
 
     let (mut out, bodies) = fields_text(issue);
     for (name, _) in &bodies[1..] {
@@ -208,6 +210,10 @@ pub fn save(client: &Client<'_>, issue: &Value, file: &Path) -> Result<String, F
 
 fn attachments(issue: &Value) -> &[Value] {
     issue["fields"]["attachment"].as_array().map_or(&[], Vec::as_slice)
+}
+
+fn attachment_names(issue: &Value) -> Vec<&str> {
+    attachments(issue).iter().filter_map(|attachment| attachment["filename"].as_str()).collect()
 }
 
 pub fn create(base: &Url, project: &str, kind: &str, title: &str, description: Option<&str>) -> Post {

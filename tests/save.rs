@@ -246,7 +246,7 @@ fn the_description_of_an_issue_is_saved() {
         "names": {"status": "Status", "environment": "Environment", "description": "Description"},
         "fields": {
             "summary": "Build fails", "status": {"name": "Open"}, "environment": "Linux",
-            "description": "h1. Log\n\n!a+b.svg|width=300! !b.png! !gone.svg! {color:red}*now*{color}",
+            "description": "h1. Log\n\n!a+b.svg|width=300! !b.png! !gone.svg! [^b.png] [^a-z] {color:red}*now*{color}",
             "attachment": [attachment("9", "a+b.svg"), attachment("10", "a+b.svg"), attachment("8", "a+b.svg"), attachment("7", "b.png")],
             "comment": {"total": 2, "comments": [{"id": "1", "body": "first"}, {"id": "2", "body": "second"}]}
         }
@@ -273,7 +273,7 @@ Images not saved, as only attached SVG files can be: b.png, gone.svg
         server.url
     );
     assert_eq!(out.stdout, expected);
-    let markdown = "# Log\n\n![|300](a+b.svg) ![](attachment:b.png) ![](attachment:gone.svg) **now**\n";
+    let markdown = "# Log\n\n![|300](a+b.svg) ![](attachment:b.png) ![](attachment:gone.svg) [b.png](attachment:b.png) [^a-z] **now**\n";
     assert_eq!(fs::read_to_string(home.join("docs/PROJ-1.md")).expect("Markdown"), markdown);
     assert_eq!(files(&home.join("docs")), ["PROJ-1.md", "a+b.svg"]);
     assert_eq!(server.lines().len(), 2, "{:?}", server.lines());

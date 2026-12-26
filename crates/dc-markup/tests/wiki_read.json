@@ -444,6 +444,12 @@
     "lost": ""
   },
   {
+    "name": "no-attachments",
+    "wiki": "[^/]+ [^0-9]+ ([^\"]*) [^<x>] [a|^b] [^a.pdf]",
+    "markdown": "[^/]+ [^0-9]+ ([^\"]*) [^<x>] [a|^b] [^a.pdf]",
+    "lost": ""
+  },
+  {
     "name": "users",
     "wiki": "[~kim] [글|~kim]님",
     "markdown": "@kim @kim님",

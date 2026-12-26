@@ -42,8 +42,9 @@ fn issue() -> Value {
                  "inwardIssue": {"key": "PROJ-4", "fields": {"summary": "Fix"}}}],
             "description": "h2. Steps\r\n# open\r\n#* a_b *{color:red}now{color}*",
             "environment": "Ubuntu {{24.04}}\n", "customfield_10007": "* [Login|https://a.b/c]\r\n* logout",
+            "attachment": [{"id": "1", "filename": "a.log"}],
             "comment": {"total": 1, "comments": [
-                {"id": "10100", "author": kim, "created": "2026-12-25T10:00:00.000+0900", "body": "Seen {code}x{code}"}]}
+                {"id": "10100", "author": kim, "created": "2026-12-25T10:00:00.000+0900", "body": "Seen in [^a.log], [^a-z] {code}x{code}"}]}
         }
     })
 }
@@ -129,7 +130,7 @@ Test plan (Markdown):
 Comments: 1, every line of a body starts with >
 
 [10100] Kim (kim), 2026-12-25T10:00:00.000+0900 (Markdown)
-> Seen
+> Seen in [a.log](attachment:a.log), [^a-z]
 >
 > ```
 > x
