@@ -1,12 +1,13 @@
-//! Writes a line of Markdown that `parse` reads as it was.
+//! Writes the lines and the blocks of Markdown, which `parse` reads as they were.
 //!
 //! The marks also follow the strict rules of CommonMark, so that the previews of other programs show the same.
 
 use std::collections::{HashMap, HashSet};
+use std::mem::take;
 
 use quick_xml::escape::{escape as escape_xml, resolve_html5_entity};
 
-use crate::model::Style;
+use crate::model::{Align, Style, pixels};
 
 /// A piece of a line. White space is text.
 #[derive(Debug, PartialEq)]
@@ -32,6 +33,178 @@ pub(crate) enum Piece {
     Note(usize),
 }
 
+#[derive(PartialEq)]
+enum Mark {
+    Style(Style),
+    /// The number keeps two links to one target apart.
+    Link(usize, String),
+}
+
+/// A line of text as it grows.
+///
+/// White space next to a mark goes outside of it, two marks of one style in a row become one, and a mark around nothing
+/// goes away: Markdown has no way to write these.
+#[derive(Default)]
+pub(crate) struct Line {
+    pieces: Vec<Piece>,
+    /// The marks around what comes next. `None` has no effect.
+    open: Vec<Option<Mark>>,
+    /// The marks that `pieces` has started and not ended.
+    started: Vec<Mark>,
+    /// How often something was added.
+    pub added: usize,
+    /// What is between the last piece and the next one.
+    space: bool,
+    breaks: usize,
+    /// How many of `started` have all of this inside.
+    around: usize,
+}
+
+impl Line {
+    /// `text` is that of HTML, where any white space is one space.
+    pub fn text(&mut self, text: &str) {
+        if text.starts_with(char::is_whitespace) {
+            self.white(true, 0);
+        }
+        let words: Vec<&str> = text.split_whitespace().collect();
+        if words.is_empty() {
+            return;
+        }
+        self.exactly(&words.join(" "));
+        if text.ends_with(char::is_whitespace) {
+            self.white(true, 0);
+        }
+    }
+
+    fn white(&mut self, space: bool, breaks: usize) {
+        let is_first = !self.space && self.breaks == 0;
+        let same = self.same();
+        self.around = if is_first { same } else { same.min(self.around) };
+        self.space |= space;
+        self.breaks += breaks;
+    }
+
+    /// How many of `started` go on.
+    fn same(&self) -> usize {
+        self.started.iter().zip(self.open.iter().flatten()).take_while(|(a, b)| a == b).count()
+    }
+
+    /// Text that keeps its white space.
+    pub fn exactly(&mut self, text: &str) {
+        self.settle();
+        self.append(text);
+    }
+
+    fn append(&mut self, text: &str) {
+        match self.pieces.last_mut() {
+            Some(Piece::Text(last)) => last.push_str(text),
+            _ => self.pieces.push(Piece::Text(text.to_owned())),
+        }
+    }
+
+    pub fn code(&mut self, text: &str) {
+        let text = text.replace(['\n', '\r'], " ");
+        if text.trim().is_empty() {
+            if !text.is_empty() {
+                self.white(true, 0);
+            }
+            return;
+        }
+        self.settle();
+        match self.pieces.last_mut() {
+            Some(Piece::Code(last)) => last.push_str(&text),
+            _ => self.pieces.push(Piece::Code(text)),
+        }
+    }
+
+    pub fn piece(&mut self, piece: Piece) {
+        self.settle();
+        self.pieces.push(piece);
+    }
+
+    pub fn image(&mut self, alt: &str, title: &str, width: &str, target: String) {
+        let one_line = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+        self.piece(Piece::Image { alt: one_line(alt), title: one_line(title), width: pixels(width), target });
+    }
+
+    pub fn line_break(&mut self) {
+        self.white(false, 1);
+    }
+
+    /// What follows is on another line than what is there.
+    pub fn apart(&mut self) {
+        if self.breaks == 0 {
+            self.line_break();
+        }
+    }
+
+    pub fn start(&mut self, style: Style) {
+        let mark = Mark::Style(style);
+        // Small text in small text is smaller.
+        let adds = matches!(style, Style::Subscript | Style::Superscript | Style::Small);
+        let is_new = adds || !self.open.iter().flatten().any(|open| *open == mark);
+        self.open.push(is_new.then_some(mark));
+    }
+
+    /// Without a target this has no effect.
+    pub fn start_link(&mut self, target: &str) {
+        self.open.push((!target.is_empty()).then(|| Mark::Link(self.added, target.to_owned())));
+    }
+
+    pub fn in_link(&self) -> bool {
+        self.open.iter().flatten().any(|open| matches!(open, Mark::Link(..)))
+    }
+
+    /// Ends the last mark.
+    pub fn end(&mut self) {
+        self.open.pop();
+    }
+
+    fn settle(&mut self) {
+        self.added += 1;
+        let (space, breaks) = (take(&mut self.space), take(&mut self.breaks));
+        let same = if space || breaks > 0 { self.same().min(self.around) } else { self.same() };
+        self.close(same);
+        if self.pieces.is_empty() {
+            // Nothing is before it.
+        } else if breaks > 0 {
+            self.pieces.extend((0..breaks).map(|_| Piece::Break));
+        } else if space {
+            self.append(" ");
+        }
+        for mark in self.open.iter().flatten().skip(same) {
+            let (piece, mark) = match mark {
+                Mark::Style(style) => (Piece::Start(*style), Mark::Style(*style)),
+                Mark::Link(number, target) => (Piece::LinkStart, Mark::Link(*number, target.clone())),
+            };
+            self.pieces.push(piece);
+            self.started.push(mark);
+        }
+    }
+
+    /// Ends all marks but the first `keep`.
+    fn close(&mut self, keep: usize) {
+        while self.started.len() > keep {
+            match self.started.pop() {
+                Some(Mark::Link(_, target)) => match &self.pieces[..] {
+                    [.., Piece::LinkStart, Piece::Text(text)] if *text == target => {
+                        self.pieces.truncate(self.pieces.len() - 2);
+                        self.pieces.push(Piece::Url(target));
+                    }
+                    _ => self.pieces.push(Piece::LinkEnd(target)),
+                },
+                Some(Mark::Style(style)) => self.pieces.push(Piece::End(style)),
+                None => {}
+            }
+        }
+    }
+
+    pub fn finish(mut self) -> Vec<Piece> {
+        self.close(0);
+        self.pieces
+    }
+}
+
 /// What a line is.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Role {
@@ -49,6 +222,8 @@ pub(crate) enum Role {
     Cell,
 }
 
+/// The Markdown of a line that `Line` made.
+///
 /// The pieces start and end with neither white space nor a break. No text is next to another one, and no white space is
 /// next to the inside of a mark. `has_notes` is whether the document has footnotes.
 pub(crate) fn line(pieces: &[Piece], role: Role, has_notes: bool) -> String {
@@ -774,7 +949,7 @@ fn code(text: &str) -> String {
     format!("{ticks}{pad}{text}{pad}{ticks}")
 }
 
-pub(crate) fn longest_ticks(text: &str) -> usize {
+fn longest_ticks(text: &str) -> usize {
     text.split(|c| c != '`').map(str::len).max().unwrap_or(0)
 }
 
@@ -819,4 +994,156 @@ fn fits_in_angles(address: &str) -> bool {
 
 fn has_entity(text: &str) -> bool {
     text.split('&').skip(1).any(|part| is_entity(&part.chars().take(40).collect::<Vec<_>>()))
+}
+
+/// A block of Markdown.
+pub(crate) struct Part {
+    pub shape: Shape,
+    pub text: String,
+}
+
+pub(crate) enum Shape {
+    Paragraph,
+    Heading,
+    List {
+        /// What is after the number of an item, or before its text.
+        sign: char,
+        /// The number of the next item.
+        next: Option<u64>,
+        is_tight: bool,
+        /// Whether it can start right after a line of text.
+        interrupts: bool,
+    },
+    Quote,
+    Table,
+    Rule,
+    Code,
+}
+
+/// With a blank line between any two blocks of a list, all its items are paragraphs. So `is_tight` has them only where
+/// two blocks would become one.
+pub(crate) fn join(parts: &[Part], is_tight: bool) -> String {
+    let mut text = String::new();
+    let mut before: Option<&Shape> = None;
+    for part in parts {
+        let runs_on = matches!(
+            (before, &part.shape),
+            (Some(Shape::Paragraph), Shape::Paragraph)
+                | (Some(Shape::List { .. } | Shape::Quote | Shape::Table), Shape::Paragraph | Shape::Table)
+                | (Some(Shape::Quote), Shape::Quote)
+                | (
+                    Some(Shape::Paragraph | Shape::List { .. } | Shape::Quote | Shape::Table),
+                    Shape::List { interrupts: false, .. }
+                )
+        );
+        text += match before {
+            None => "",
+            Some(_) if is_tight && !runs_on => "\n",
+            Some(_) => "\n\n",
+        };
+        text += &part.text;
+        before = Some(&part.shape);
+    }
+    text
+}
+
+/// The sign of a list right after one with the sign `before`, with which it would be one list.
+pub(crate) fn other_sign(before: char) -> char {
+    match before {
+        '.' => ')',
+        ')' => '.',
+        '-' => '*',
+        _ => '-',
+    }
+}
+
+/// `marker` is the sign of the list with its number, and the box of a task.
+pub(crate) fn item(marker: &str, mut parts: Vec<Part>, is_tight: bool) -> String {
+    for part in &mut parts {
+        // After a line of text `---` makes a heading of it.
+        if let Shape::Rule = part.shape {
+            part.text = "***".to_owned();
+        }
+    }
+    let (sign, task) = marker.split_once(' ').unwrap_or((marker, ""));
+    let width = sign.len() + 1;
+    let pad = " ".repeat(width);
+    let start = match parts.first().map(|part| &part.shape) {
+        Some(Shape::Paragraph) => " ".to_owned(),
+        Some(Shape::Heading) if task.is_empty() => " ".to_owned(),
+        // The sign of a task is a line of text.
+        Some(Shape::List { interrupts: false, .. }) if !task.is_empty() => format!("\n\n{pad}"),
+        _ => format!("\n{pad}"),
+    };
+    format!("{marker}{start}{}", indent(&join(&parts, is_tight), width)).trim_end().to_owned()
+}
+
+/// The rows of a table. The first one is the header.
+pub(crate) fn table(rows: Vec<Vec<String>>, columns: &[Option<Align>]) -> String {
+    let line = |mut cells: Vec<String>| {
+        cells.resize(columns.len(), String::new());
+        format!("| {} |", cells.join(" | "))
+    };
+    let rule = columns.iter().map(|align| match align {
+        None => "---",
+        Some(Align::Left) => ":--",
+        Some(Align::Center) => ":-:",
+        Some(Align::Right) => "--:",
+    });
+    let mut lines: Vec<String> = rows.into_iter().map(line).collect();
+    lines.insert(1, line(rule.map(str::to_owned).collect()));
+    lines.join("\n")
+}
+
+/// The text of the footnote with this number.
+pub(crate) fn note(number: usize, inside: &[Part]) -> Part {
+    let start = if matches!(inside.first(), Some(Part { shape: Shape::Paragraph, .. })) { " " } else { "\n    " };
+    let text = format!("[^{number}]:{start}{}", indent(&join(inside, false), 4));
+    Part { shape: Shape::Paragraph, text: text.trim_end().to_owned() }
+}
+
+/// How links name each of the headings: by its text or, if an earlier one has the same, by the anchor that it has on
+/// GitHub.
+pub(crate) fn heading_names(headings: &[String]) -> Vec<String> {
+    let mut taken = HashSet::from([String::new()]);
+    let mut suffixes = HashMap::new();
+    let name = |text: &String| {
+        let is_kept = |c: &char| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_');
+        let name: String =
+            text.to_lowercase().chars().filter(is_kept).map(|c| if c == ' ' { '-' } else { c }).collect();
+        let suffix: &mut usize = suffixes.entry(name.clone()).or_default();
+        let slug = loop {
+            let slug = if *suffix == 0 { name.clone() } else { format!("{name}-{suffix}") };
+            *suffix += 1;
+            if !taken.contains(&slug) {
+                break slug;
+            }
+        };
+        let is_first = !taken.contains(text);
+        taken.extend([slug.clone(), text.clone()]);
+        if is_first { text.clone() } else { slug }
+    };
+    headings.iter().map(name).collect()
+}
+
+pub(crate) fn fence(language: &str, code: &str) -> String {
+    let ticks = "`".repeat(longest_ticks(code).max(2) + 1);
+    // A backtick cannot be there, and the others would start an escape.
+    let language = if language.contains(['`', '\\', '&', '\n', '\r']) { "" } else { language };
+    format!("{ticks}{language}\n{code}\n{ticks}")
+}
+
+pub(crate) fn quote(text: &str) -> String {
+    let line = |line: &str| if line.is_empty() { ">".to_owned() } else { format!("> {line}") };
+    text.trim_end_matches('\n').split('\n').map(line).collect::<Vec<_>>().join("\n")
+}
+
+/// Of all lines but the first, which stands after a marker.
+fn indent(text: &str, width: usize) -> String {
+    let pad = " ".repeat(width);
+    let line = |(i, line): (usize, &str)| match line {
+        line if i == 0 || line.is_empty() => line.to_owned(),
+        line => format!("{pad}{line}"),
+    };
+    text.split('\n').enumerate().map(line).collect::<Vec<_>>().join("\n")
 }

@@ -50,7 +50,7 @@ pub struct Task {
 
 pub type Cell = Vec<Inline>;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Align {
     Left,
     Center,

@@ -8,8 +8,10 @@ use quick_xml::events::{BytesStart, Event};
 use url::Url;
 use url::form_urlencoded::byte_serialize;
 
-use crate::markdown::{Piece, Role, line, longest_ticks};
-use crate::model::{Style, pixels};
+use crate::markdown::{
+    Line, Part, Piece, Role, Shape, fence, heading_names, item, join, line, note, other_sign, quote, table,
+};
+use crate::model::{Align, Style};
 use crate::{Converted, Lost};
 
 /// The Markdown of a Confluence page. An error is a body that is not well-formed or nested too deep.
@@ -214,250 +216,23 @@ fn style(name: &str) -> Option<Style> {
     }
 }
 
-/// How the text of an element is aligned, as the second line of a table says it.
-fn alignment(element: &Element) -> Option<&'static str> {
+/// How the text of an element is aligned.
+fn alignment(element: &Element) -> Option<Align> {
     let align = match element.name.as_str() {
         "center" => Some("center"),
         _ => property(element, "text-align").or(element.attribute("align")),
     };
     match align?.trim() {
-        "left" | "start" => Some(LEFT),
-        "center" => Some(CENTER),
-        "right" | "end" => Some(RIGHT),
+        "left" | "start" => Some(Align::Left),
+        "center" => Some(Align::Center),
+        "right" | "end" => Some(Align::Right),
         _ => None,
     }
 }
 
-const LEFT: &str = ":--";
-const CENTER: &str = ":-:";
-const RIGHT: &str = "--:";
-
 fn property<'e>(element: &'e Element, name: &str) -> Option<&'e str> {
     let mut properties = element.attribute("style")?.split(';').filter_map(|rule| rule.split_once(':'));
     properties.find(|(known, _)| known.trim() == name).map(|(_, value)| value)
-}
-
-#[derive(PartialEq)]
-enum Mark {
-    Style(Style),
-    /// The number keeps two links to one target apart.
-    Link(usize, String),
-}
-
-/// A line of text as it grows.
-///
-/// White space next to a mark goes outside of it, two marks of one style in a row become one, and a mark around nothing
-/// goes away: Markdown has no way to write these.
-#[derive(Default)]
-struct Line {
-    pieces: Vec<Piece>,
-    /// The marks around what comes next. `None` has no effect.
-    open: Vec<Option<Mark>>,
-    /// The marks that `pieces` has started and not ended.
-    started: Vec<Mark>,
-    /// How often something was added.
-    added: usize,
-    /// What is between the last piece and the next one.
-    space: bool,
-    breaks: usize,
-    /// How many of `started` have all of this inside.
-    around: usize,
-}
-
-impl Line {
-    /// `text` is that of HTML, where any white space is one space.
-    fn text(&mut self, text: &str) {
-        if text.starts_with(char::is_whitespace) {
-            self.white(true, 0);
-        }
-        let words: Vec<&str> = text.split_whitespace().collect();
-        if words.is_empty() {
-            return;
-        }
-        self.exactly(&words.join(" "));
-        if text.ends_with(char::is_whitespace) {
-            self.white(true, 0);
-        }
-    }
-
-    fn white(&mut self, space: bool, breaks: usize) {
-        let is_first = !self.space && self.breaks == 0;
-        let same = self.same();
-        self.around = if is_first { same } else { same.min(self.around) };
-        self.space |= space;
-        self.breaks += breaks;
-    }
-
-    /// How many of `started` go on.
-    fn same(&self) -> usize {
-        self.started.iter().zip(self.open.iter().flatten()).take_while(|(a, b)| a == b).count()
-    }
-
-    /// Text that keeps its white space.
-    fn exactly(&mut self, text: &str) {
-        self.settle();
-        self.append(text);
-    }
-
-    fn append(&mut self, text: &str) {
-        match self.pieces.last_mut() {
-            Some(Piece::Text(last)) => last.push_str(text),
-            _ => self.pieces.push(Piece::Text(text.to_owned())),
-        }
-    }
-
-    fn code(&mut self, text: &str) {
-        let text = text.replace(['\n', '\r'], " ");
-        if text.trim().is_empty() {
-            if !text.is_empty() {
-                self.white(true, 0);
-            }
-            return;
-        }
-        self.settle();
-        match self.pieces.last_mut() {
-            Some(Piece::Code(last)) => last.push_str(&text),
-            _ => self.pieces.push(Piece::Code(text)),
-        }
-    }
-
-    fn piece(&mut self, piece: Piece) {
-        self.settle();
-        self.pieces.push(piece);
-    }
-
-    fn image(&mut self, alt: &str, title: &str, width: &str, target: String) {
-        let one_line = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
-        self.piece(Piece::Image { alt: one_line(alt), title: one_line(title), width: pixels(width), target });
-    }
-
-    fn line_break(&mut self) {
-        self.white(false, 1);
-    }
-
-    /// What follows is on another line than what is there.
-    fn apart(&mut self) {
-        if self.breaks == 0 {
-            self.line_break();
-        }
-    }
-
-    fn start(&mut self, style: Style) {
-        let mark = Mark::Style(style);
-        // Small text in small text is smaller.
-        let adds = matches!(style, Style::Subscript | Style::Superscript | Style::Small);
-        let is_new = adds || !self.open.iter().flatten().any(|open| *open == mark);
-        self.open.push(is_new.then_some(mark));
-    }
-
-    /// Without a target this has no effect.
-    fn start_link(&mut self, target: &str) {
-        self.open.push((!target.is_empty()).then(|| Mark::Link(self.added, target.to_owned())));
-    }
-
-    fn in_link(&self) -> bool {
-        self.open.iter().flatten().any(|open| matches!(open, Mark::Link(..)))
-    }
-
-    /// Ends the last mark.
-    fn end(&mut self) {
-        self.open.pop();
-    }
-
-    fn settle(&mut self) {
-        self.added += 1;
-        let (space, breaks) = (take(&mut self.space), take(&mut self.breaks));
-        let same = if space || breaks > 0 { self.same().min(self.around) } else { self.same() };
-        self.close(same);
-        if self.pieces.is_empty() {
-            // Nothing is before it.
-        } else if breaks > 0 {
-            self.pieces.extend((0..breaks).map(|_| Piece::Break));
-        } else if space {
-            self.append(" ");
-        }
-        for mark in self.open.iter().flatten().skip(same) {
-            let (piece, mark) = match mark {
-                Mark::Style(style) => (Piece::Start(*style), Mark::Style(*style)),
-                Mark::Link(number, target) => (Piece::LinkStart, Mark::Link(*number, target.clone())),
-            };
-            self.pieces.push(piece);
-            self.started.push(mark);
-        }
-    }
-
-    /// Ends all marks but the first `keep`.
-    fn close(&mut self, keep: usize) {
-        while self.started.len() > keep {
-            match self.started.pop() {
-                Some(Mark::Link(_, target)) => match &self.pieces[..] {
-                    [.., Piece::LinkStart, Piece::Text(text)] if *text == target => {
-                        self.pieces.truncate(self.pieces.len() - 2);
-                        self.pieces.push(Piece::Url(target));
-                    }
-                    _ => self.pieces.push(Piece::LinkEnd(target)),
-                },
-                Some(Mark::Style(style)) => self.pieces.push(Piece::End(style)),
-                None => {}
-            }
-        }
-    }
-
-    fn finish(mut self) -> Vec<Piece> {
-        self.close(0);
-        self.pieces
-    }
-}
-
-/// A block of Markdown.
-struct Part {
-    shape: Shape,
-    text: String,
-}
-
-enum Shape {
-    Paragraph,
-    Heading,
-    List {
-        /// What is after the number of an item, or before its text.
-        sign: char,
-        /// The number of the next item.
-        next: Option<u64>,
-        is_tight: bool,
-        /// Whether it can start right after a line of text.
-        interrupts: bool,
-    },
-    Quote,
-    Table,
-    Rule,
-    Code,
-}
-
-/// With a blank line between any two blocks of a list, all its items are paragraphs. So `is_tight` has them only where
-/// two blocks would become one.
-fn join(parts: &[Part], is_tight: bool) -> String {
-    let mut text = String::new();
-    let mut before: Option<&Shape> = None;
-    for part in parts {
-        let runs_on = matches!(
-            (before, &part.shape),
-            (Some(Shape::Paragraph), Shape::Paragraph)
-                | (Some(Shape::List { .. } | Shape::Quote | Shape::Table), Shape::Paragraph | Shape::Table)
-                | (Some(Shape::Quote), Shape::Quote)
-                | (
-                    Some(Shape::Paragraph | Shape::List { .. } | Shape::Quote | Shape::Table),
-                    Shape::List { interrupts: false, .. }
-                )
-        );
-        text += match before {
-            None => "",
-            Some(_) if is_tight && !runs_on => "\n",
-            Some(_) => "\n\n",
-        };
-        text += &part.text;
-        before = Some(&part.shape);
-    }
-    text
 }
 
 struct Writer<'a> {
@@ -484,7 +259,7 @@ struct Writer<'a> {
     /// Where a block has only one line.
     place: &'static str,
     /// The alignment of the table cell.
-    alignment: Option<&'static str>,
+    alignment: Option<Align>,
     lost: Lost,
 }
 
@@ -494,11 +269,7 @@ impl Writer<'_> {
         self.notes = notes.len();
         let mut parts = self.blocks(nodes, Role::Paragraph);
         for (note, number) in notes.iter().zip(1..) {
-            let inside = self.blocks(&note.children, Role::Paragraph);
-            let start =
-                if matches!(inside.first(), Some(Part { shape: Shape::Paragraph, .. })) { " " } else { "\n    " };
-            let text = format!("[^{number}]:{start}{}", indent(&join(&inside, false), 4));
-            parts.push(Part { shape: Shape::Paragraph, text: text.trim_end().to_owned() });
+            parts.push(self::note(number, &self.blocks(&note.children, Role::Paragraph)));
         }
         join(&parts, false)
     }
@@ -565,7 +336,7 @@ impl Writer<'_> {
             "pre" => {
                 let mut code = String::new();
                 self.code_text(&mut code, children);
-                parts.push(Part { shape: Shape::Code, text: fence("", &code) });
+                parts.push(Part { shape: Shape::Code, text: fence("", &trimmed(&code)) });
             }
             "hr" => parts.push(Part { shape: Shape::Rule, text: "---".to_owned() }),
             "blockquote" => {
@@ -630,10 +401,7 @@ impl Writer<'_> {
             before = (*next == Some(first)).then_some(*is_tight);
             sign = match known {
                 known if before.is_some() => *known,
-                '.' => ')',
-                ')' => '.',
-                '-' => '*',
-                _ => '-',
+                known => other_sign(*known),
             };
         }
         let mut number = first;
@@ -707,7 +475,7 @@ impl Writer<'_> {
         // For each column, how many more rows a cell from above covers.
         let mut covered: Vec<usize> = Vec::new();
         // For each column, the alignment of its cells, and whether they show it.
-        let mut alignments: Vec<Vec<(Option<&'static str>, bool)>> = Vec::new();
+        let mut alignments: Vec<Vec<(Option<Align>, bool)>> = Vec::new();
         for row in trs {
             self.note(row);
             let is_header =
@@ -746,32 +514,27 @@ impl Writer<'_> {
         if !has_header {
             rows.insert(0, Vec::new());
         }
-        rows.insert(1, alignments.iter().map(|cells| self.column(cells).to_owned()).collect());
-        let line = |mut cells: Vec<String>| {
-            cells.resize(width, String::new());
-            format!("| {} |", cells.join(" | "))
-        };
-        let text = rows.into_iter().map(line).collect::<Vec<_>>().join("\n");
-        parts.push(Part { shape: Shape::Table, text });
+        let columns: Vec<_> = alignments.iter().map(|cells| self.column(cells)).collect();
+        parts.push(Part { shape: Shape::Table, text: self::table(rows, &columns) });
     }
 
     /// The alignment that most cells of a column have.
-    fn column(&mut self, cells: &[(Option<&'static str>, bool)]) -> &'static str {
+    fn column(&mut self, cells: &[(Option<Align>, bool)]) -> Option<Align> {
         let shown = cells.iter().filter(|(_, is_shown)| *is_shown);
         let cells: Vec<_> = if shown.clone().next().is_some() { shown.collect() } else { cells.iter().collect() };
         let count = |align| cells.iter().filter(|(known, _)| *known == align).count();
-        let most = [None, Some(LEFT), Some(CENTER), Some(RIGHT)].into_iter().rev().max_by_key(|align| count(*align));
-        let most = most.flatten();
+        let most = [Some(Align::Right), Some(Align::Center), Some(Align::Left), None];
+        let most = most.into_iter().max_by_key(|align| count(*align)).flatten();
         for (align, is_shown) in cells {
-            if *is_shown && align.unwrap_or(LEFT) != most.unwrap_or(LEFT) {
+            if *is_shown && align.unwrap_or(Align::Left) != most.unwrap_or(Align::Left) {
                 self.lost.add("alignment");
             }
         }
-        most.unwrap_or("---")
+        most
     }
 
     /// A cell is one line in Markdown.
-    fn cell(&mut self, cell: &Element, is_bold: bool) -> (String, Option<&'static str>) {
+    fn cell(&mut self, cell: &Element, is_bold: bool) -> (String, Option<Align>) {
         let of_paragraphs = || {
             let mut nodes = cell.children.iter().filter(|node| !is_blank(node)).map(|node| match node {
                 Node::Element(element) if element.name == "p" => alignment(element),
@@ -1136,7 +899,7 @@ impl Writer<'_> {
                 parts.push(Part { shape: Shape::Paragraph, text: title });
             }
             let language = element.parameter("language").map(Element::text).unwrap_or_default();
-            let text = fence(language.trim(), &code.unwrap_or_default());
+            let text = fence(language.trim(), &trimmed(&code.unwrap_or_default()));
             return parts.push(Part { shape: Shape::Code, text });
         }
         let body = element.child("ac:rich-text-body");
@@ -1150,7 +913,7 @@ impl Writer<'_> {
         let mut line = self.new_line();
         self.macro_inline(&mut line, element, name);
         self.end_paragraph(parts, line);
-        parts.extend(code.map(|code| Part { shape: Shape::Code, text: fence("", &code) }));
+        parts.extend(code.map(|code| Part { shape: Shape::Code, text: fence("", &trimmed(&code)) }));
         if let Some(body) = body {
             self.add(parts, &body.children);
         }
@@ -1213,7 +976,7 @@ impl Writer<'_> {
         }
         match element.name.as_str() {
             "p" | "div" | "center" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
-                let align = alignment(element).filter(|align| *align != LEFT);
+                let align = alignment(element).filter(|align| *align != Align::Left);
                 if align.is_some() && align != self.alignment {
                     self.lost.add("alignment");
                 }
@@ -1256,26 +1019,6 @@ fn checkbox(task: &Element) -> &'static str {
     if is_done { "[x]" } else { "[ ]" }
 }
 
-fn item(marker: &str, mut parts: Vec<Part>, is_tight: bool) -> String {
-    for part in &mut parts {
-        // After a line of text `---` makes a heading of it.
-        if let Shape::Rule = part.shape {
-            part.text = "***".to_owned();
-        }
-    }
-    let (sign, task) = marker.split_once(' ').unwrap_or((marker, ""));
-    let width = sign.len() + 1;
-    let pad = " ".repeat(width);
-    let start = match parts.first().map(|part| &part.shape) {
-        Some(Shape::Paragraph) => " ".to_owned(),
-        Some(Shape::Heading) if task.is_empty() => " ".to_owned(),
-        // The sign of a task is a line of text.
-        Some(Shape::List { interrupts: false, .. }) if !task.is_empty() => format!("\n\n{pad}"),
-        _ => format!("\n{pad}"),
-    };
-    format!("{marker}{start}{}", indent(&join(&parts, is_tight), width)).trim_end().to_owned()
-}
-
 /// Each line of code is code of its own.
 fn code_lines(line: &mut Line, code: &str) {
     for code in trimmed(code).split('\n') {
@@ -1296,32 +1039,16 @@ fn plain(pieces: &[Piece]) -> String {
 
 /// How links in Markdown name the headings, by the anchors that Confluence gives them: the text without white space, and
 /// from the second of the same text on with a number.
-///
-/// The name is the text or, if an earlier heading has it, the anchor that the heading has on GitHub.
 fn names(headings: &[String], anchors: &HashSet<String>) -> HashMap<String, String> {
     let mut names = HashMap::new();
-    let mut taken = HashSet::from([String::new()]);
-    let (mut earlier, mut suffixes) = (HashMap::new(), HashMap::new());
-    for text in headings {
-        let is_kept = |c: &char| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_');
-        let name: String =
-            text.to_lowercase().chars().filter(is_kept).map(|c| if c == ' ' { '-' } else { c }).collect();
-        let suffix: &mut usize = suffixes.entry(name.clone()).or_default();
-        let slug = loop {
-            let slug = if *suffix == 0 { name.clone() } else { format!("{name}-{suffix}") };
-            *suffix += 1;
-            if !taken.contains(&slug) {
-                break slug;
-            }
-        };
+    let mut earlier = HashMap::new();
+    for (text, name) in headings.iter().zip(heading_names(headings)) {
         let anchor: String = text.split_whitespace().collect();
         let count: &mut usize = earlier.entry(anchor.clone()).or_default();
         let anchor = if *count == 0 { anchor } else { format!("{anchor}.{count}") };
         *count += 1;
-        let is_first = !taken.contains(text);
-        taken.extend([slug.clone(), text.clone()]);
         if !anchors.contains(&anchor) {
-            names.entry(anchor).or_insert(if is_first { text.clone() } else { slug });
+            names.entry(anchor).or_insert(name);
         }
     }
     names
@@ -1402,29 +1129,6 @@ fn relative_url(path: &str) -> String {
 fn trimmed(code: &str) -> String {
     let code = code.replace("\r\n", "\n").replace('\r', "\n");
     code.strip_prefix('\n').unwrap_or(&code).trim_end_matches('\n').to_owned()
-}
-
-fn fence(language: &str, code: &str) -> String {
-    let code = trimmed(code);
-    let ticks = "`".repeat(longest_ticks(&code).max(2) + 1);
-    // A backtick cannot be there, and the others would start an escape.
-    let language = if language.contains(['`', '\\', '&', '\n', '\r']) { "" } else { language };
-    format!("{ticks}{language}\n{code}\n{ticks}")
-}
-
-fn quote(text: &str) -> String {
-    let line = |line: &str| if line.is_empty() { ">".to_owned() } else { format!("> {line}") };
-    text.trim_end_matches('\n').split('\n').map(line).collect::<Vec<_>>().join("\n")
-}
-
-/// Of all lines but the first, which stands after a marker.
-fn indent(text: &str, width: usize) -> String {
-    let pad = " ".repeat(width);
-    let line = |(i, line): (usize, &str)| match line {
-        line if i == 0 || line.is_empty() => line.to_owned(),
-        line => format!("{pad}{line}"),
-    };
-    text.split('\n').enumerate().map(line).collect::<Vec<_>>().join("\n")
 }
 
 #[cfg(test)]
