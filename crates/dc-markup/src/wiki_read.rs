@@ -23,7 +23,8 @@ pub fn wiki_to_markdown(wiki: &str, file: &dyn Fn(&str) -> Option<String>) -> Co
     let wiki = wiki.replace("\r\n", "\n").replace('\r', "\n");
     wiki.chars().filter(|c| is_bad(*c)).for_each(|_| lost.add("control character"));
     let text: Vec<char> = wiki.chars().filter(|c| !is_bad(*c)).collect();
-    let mut reader = Reader { ends: ends(&text), text: &text, level: 0, lost };
+    let curls = curls(&text);
+    let mut reader = Reader { ends: ends(&text, &curls), curls, text: &text, level: 0, lost };
     let mut blocks = reader.body(0, text.len());
     footnotes(&mut blocks);
     targets(&mut blocks, &mut reader.lost);
@@ -42,8 +43,9 @@ const LONGEST: usize = 200;
 
 struct Reader<'t> {
     text: &'t [char],
-    /// The places of the end tags of each macro.
-    ends: HashMap<String, Vec<usize>>,
+    curls: Vec<usize>,
+    /// The start and the end of the end tags of each macro.
+    ends: HashMap<String, Vec<(usize, usize)>>,
     /// How many macros are around.
     level: usize,
     lost: Lost,
@@ -81,16 +83,39 @@ struct Tag {
     end: usize,
 }
 
+/// For each place in the text, the first `{` or `}` from there. As after a backslash, one after a line break does not
+/// count: at the start of a line they are those of code.
+///
+/// It is the end of the text where that is a `}` that ends no tag, as another is behind it. The server takes them in
+/// pairs, except at the end.
+fn curls(text: &[char]) -> Vec<usize> {
+    let mut curls = vec![text.len(); text.len() + 2];
+    let last = text.iter().rposition(|c| *c != '}').unwrap_or_default();
+    let mut is_odd = false;
+    for (i, c) in text.iter().enumerate().rev() {
+        curls[i] = match c {
+            '}' if is_odd => text.len(),
+            '{' | '}' => i,
+            '\\' | '\n' => curls[i + 2],
+            _ => curls[i + 1],
+        };
+        is_odd = *c == '}' && !is_odd && i < last;
+    }
+    curls
+}
+
 /// The places where an end tag can be. The server does not look at what is around it.
-fn ends(text: &[char]) -> HashMap<String, Vec<usize>> {
-    let mut ends: HashMap<String, Vec<usize>> = HashMap::new();
+fn ends(text: &[char], curls: &[usize]) -> HashMap<String, Vec<(usize, usize)>> {
+    let mut ends: HashMap<String, Vec<(usize, usize)>> = HashMap::new();
     let mut is_escaped = false;
     for (i, c) in text.iter().enumerate() {
+        // No macro has a longer name. Such a text can be in many others, so reading each would take too long.
         if *c == '{'
             && !is_escaped
-            && let Some(Tag { name, parameters: None, .. }) = tag(text, i, text.len())
+            && curls[i + 1] - i < 100
+            && let Some(Tag { name, parameters: None, end }) = tag(text, curls, i, text.len())
         {
-            ends.entry(name).or_default().push(i);
+            ends.entry(name).or_default().push((i, end));
         }
         is_escaped = *c == '\\' && !is_escaped;
     }
@@ -98,22 +123,16 @@ fn ends(text: &[char]) -> HashMap<String, Vec<usize>> {
 }
 
 /// The tag of a macro at `start`, be the macro known or not.
-fn tag(text: &[char], start: usize, end: usize) -> Option<Tag> {
-    let first = *text[..end].get(start + 1)?;
-    if "$*+-:?^_{}~\n".contains(first) {
+fn tag(text: &[char], curls: &[usize], start: usize, end: usize) -> Option<Tag> {
+    let close = curls[start + 1];
+    if text[..end].get(close) != Some(&'}') || "$*+-:?^_{}~".contains(text[start + 1]) {
         return None;
     }
-    let mut is_escaped = false;
-    let length = text[start + 1..end].iter().position(|c| {
-        let ends = matches!(c, '{' | '}') && !is_escaped;
-        is_escaped = *c == '\\' && !is_escaped;
-        ends
-    })?;
-    let close = start + 1 + length;
     let inside: String = text[start + 1..close].iter().collect();
     let (name, parameters) = inside.split_once(':').map_or((inside.as_str(), None), |(name, rest)| (name, Some(rest)));
-    let name = name.replace('\n', "").to_lowercase();
-    (text[close] == '}').then(|| Tag { name, parameters: parameters.map(str::to_owned), end: close + 1 })
+    // One line break can be in a name, a blank line cannot.
+    let name = if name.contains("\n\n") { name.to_owned() } else { name.replace('\n', "") }.to_lowercase();
+    Some(Tag { name, parameters: parameters.map(str::to_owned), end: close + 1 })
 }
 
 fn is_blank(c: &char) -> bool {
@@ -137,7 +156,7 @@ impl Reader<'_> {
                 pieces.extend(self.text[i..end].iter().take(2).copied().map(Piece::Char));
                 i += 2;
             } else if c == '{'
-                && let Some(tag) = tag(self.text, i, end)
+                && let Some(tag) = tag(self.text, &self.curls, i, end)
             {
                 i = self.element(i, tag, end, &mut pieces);
             } else {
@@ -152,12 +171,9 @@ impl Reader<'_> {
     fn element(&mut self, start: usize, tag: Tag, limit: usize, pieces: &mut Vec<Piece>) -> usize {
         let Tag { name, parameters, end: open } = tag;
         let ends = self.ends.get(&name).map_or(&[][..], Vec::as_slice);
-        let close = ends[ends.partition_point(|place| *place < open)..].first().copied();
-        let close = close.filter(|close| *close < limit);
-        let (body, end) = match close {
-            Some(close) => (close, close + self.text[close..].iter().take_while(|c| **c != '}').count() + 1),
-            None => (open, open),
-        };
+        let close = ends[ends.partition_point(|(place, _)| *place < open)..].first().copied();
+        let close = close.filter(|(_, end)| *end <= limit);
+        let (body, end) = close.unwrap_or((open, open));
         let options = &one_line(parameters.as_deref().unwrap_or_default());
         if name == "anchor" {
             let anchor = options.split('|').next().unwrap_or_default().trim().to_owned();
@@ -200,8 +216,12 @@ impl Reader<'_> {
             }
             // The server shows the tag, and what follows as if the tag was not there.
             _ => {
-                let source = self.text[start..open].iter().collect::<String>().replace('\n', " ");
-                pieces.push(Piece::Wall(Part::Inline(Inline::Text(source))));
+                for (i, line) in self.text[start..open].split(|c| *c == '\n').enumerate() {
+                    pieces.extend((i > 0).then_some(Piece::Char('\n')));
+                    if !line.iter().all(is_blank) {
+                        pieces.push(Piece::Wall(Part::Inline(Inline::Text(line.iter().collect()))));
+                    }
+                }
                 self.level -= 1;
                 return open;
             }
@@ -1092,8 +1112,6 @@ fn dashes(pieces: Vec<Piece>) -> Vec<Piece> {
         let length = pieces[i..].iter().take_while(|piece| matches!(piece, Piece::Char('-'))).count();
         if matches!(length, 2 | 3) && is_end(i.checked_sub(1)) && is_end(Some(i + length)) {
             found.push((i, length, vec![Piece::Text(if length == 2 { '–' } else { '—' })]));
-            // The space belongs to this dash, so none begins behind it.
-            i += 1;
         }
         i += length.max(1);
     }

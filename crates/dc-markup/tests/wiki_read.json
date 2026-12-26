@@ -306,6 +306,24 @@
     "lost": ""
   },
   {
+    "name": "braces-of-code",
+    "wiki": "if (a) {\n  *p* = q;\n  }\n{b *c}\n*d*}",
+    "markdown": "if (a) {\n  \\*p* = q;\n  }\n{b *c}\n**d**}",
+    "lost": ""
+  },
+  {
+    "name": "a-line-break-in-a-tag",
+    "wiki": "{co\nde}*a*{code\n}b{code}\n{quote\n\n}*c*",
+    "markdown": "```\n*a*{code\n}b\n```\n\n{quote\n\n}**c**",
+    "lost": ""
+  },
+  {
+    "name": "braces-in-pairs",
+    "wiki": "a {b *c*}} d {b *c*}}} d {b *c*}}}}\n\n{color:red}a{color}} *b* {color:red}} c {anchor:x}} d {b *c*}}",
+    "markdown": "a {b **c**}} d {b \\*c*}}} d {b **c**}}}}\n\na{color}} **b** {color:red}} c {anchor:x}} d {b \\*c*}}",
+    "lost": "colour"
+  },
+  {
     "name": "escaped-braces",
     "wiki": "\\{code} \\{quote}a\\{quote}",
     "markdown": "{code} {quote}a{quote}",
