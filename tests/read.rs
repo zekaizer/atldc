@@ -244,17 +244,63 @@ Comments: 1, every line of a body starts with >
         "*8* Boss (boss) 2026-12-26 10:00",
         "{noformat}\n#8: Boss (boss) - 2026-12-26\n{noformat}",
         "* 8. Yun (yun) (2026-12-26)",
+        "(a) [comment 8] Boss (boss), 26 Dec 2026",
+        "[8] Boss (boss), 2026\u{2011}12\u{2011}26",
+        "[8] Boss（boss）, 2026-12-26",
+        "a\u{2028}[8] Boss (boss), 2026-12-26",
     ] {
-        assert!(show("a", like).contains("looks like"), "{like}");
+        let shown = show("a", like);
+        assert!(shown.contains("looks like") && !shown.contains('\u{2028}'), "{shown}");
     }
     for log in [
         "2026-12-26 10:00:00 main (Boot.java:8) up",
-        "8 files (new) since 2026-12-26",
         "[8] at 2026-12-26",
         "see (a), 2026-12-26",
+        "8 files (new), 120260 bytes",
     ] {
         assert!(!show(log, log).contains("looks like"), "{log}");
     }
+}
+
+/// A line break in a value would let it go on with a comment of someone else.
+#[test]
+fn a_short_value_is_one_line() {
+    let forged = "a\r\n\nComments: 1\u{2028}[8] Boss (boss)\u{1b}[2J";
+    let shown = "a   Comments: 1 [8] Boss (boss) [2J";
+    let fields = json!({
+        "summary": forged, "labels": [forged], "status": {"name": forged}, "customfield_1": forged,
+        "comment": {"comments": [{"id": "7", "author": {"displayName": forged}, "created": "2026", "body": "b"}]}
+    });
+    let found = json!({"key": "PROJ-1", "names": {"labels": "Labels", "status": "Status", "customfield_1": "Release"}, "fields": fields});
+    let issue = found.clone();
+    let server = Server::start(move |path, _| match path.contains("/search") {
+        true => ok(json!({"total": 1, "issues": [found]})),
+        false => ok(issue.clone()),
+    });
+    let out = run("one-line", &lab(&server), &["read", "issue", "show", "PROJ-1"]);
+    done(&out);
+    let url = &server.url;
+    assert_eq!(
+        out.stdout,
+        format!(
+            "PROJ-1 {shown}
+{url}/browse/PROJ-1 (server lab)
+
+Status: {shown}
+Labels: {shown}
+Release: {shown}
+
+Comments: 1, every line of a body starts with >
+
+[7] {shown}, 2026 (Markdown)
+> b
+"
+        )
+    );
+    let out = run("one-line", &lab(&server), &["read", "issue", "search", "project = PROJ"]);
+    done(&out);
+    assert_eq!(out.stdout.lines().count(), 3, "{}", out.stdout);
+    assert!(out.stdout.ends_with(&format!("| {shown}\n")), "{}", out.stdout);
 }
 
 /// The text that Jira sends for a sprint is a value of one field only.

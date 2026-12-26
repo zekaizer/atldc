@@ -99,8 +99,16 @@ const FIRST: [&str; 11] = [
 ];
 
 fn text(value: &Value) -> String {
-    value.as_str().unwrap_or_default().replace("\r\n", "\n")
+    one_line(value.as_str().unwrap_or_default())
 }
+
+/// `text` without what would start a line, or command a terminal.
+fn one_line(text: &str) -> String {
+    text.replace(|c: char| c.is_control() || LINE_ENDS.contains(&c), " ")
+}
+
+/// The ends of a line and of a paragraph in Unicode. Markdown has them as text, but a reader can take them for a line break.
+const LINE_ENDS: [char; 2] = ['\u{2028}', '\u{2029}'];
 
 fn head(client: &Client<'_>, issue: &Value) -> String {
     let (key, summary) = (text(&issue["key"]), text(&issue["fields"]["summary"]));
@@ -146,10 +154,11 @@ pub fn show_text(client: &Client<'_>, issue: &Value) -> Long {
     let markdown = |wiki: &str| {
         let markdown = wiki_to_markdown(wiki, &names, &|_| None);
         let mut format = save::format(&markdown);
-        if markdown.text.lines().any(is_like_a_comment) {
+        let body = quote(&markdown.text);
+        if body.lines().any(is_like_a_comment) {
             format += "; a line in this text looks like the heading of a comment, but is not one";
         }
-        (format, quote(&markdown.text))
+        (format, body)
     };
     for (name, wiki) in bodies {
         let (format, body) = markdown(wiki);
@@ -169,19 +178,15 @@ pub fn show_text(client: &Client<'_>, issue: &Value) -> Long {
 /// Without a `>` before its lines, a text could go on with a comment of someone else.
 fn quote(text: &str) -> String {
     let line = |line: &str| if line.is_empty() { ">".to_owned() } else { format!("> {line}") };
-    text.split('\n').map(line).collect::<Vec<_>>().join("\n")
+    text.replace(LINE_ENDS, " ").split('\n').map(line).collect::<Vec<_>>().join("\n")
 }
 
-/// Whether `line` has a number, then a name in parentheses, and then a date, whatever the signs between them.
+/// Whether `line` has a number, then the end of parentheses, and then a year, as the heading of a comment does.
+/// Broad, as few readers doubt a forged heading that has no warning.
 fn is_like_a_comment(line: &str) -> bool {
-    fn word(text: &str) -> &str {
-        text.trim_start_matches(|c: char| !c.is_alphanumeric())
-    }
-    let is_date = |text: &str| {
-        let form = |(at, byte): (usize, &u8)| if matches!(at, 4 | 7) { *byte == b'-' } else { byte.is_ascii_digit() };
-        text.as_bytes().get(..10).is_some_and(|date| date.iter().enumerate().all(form))
-    };
-    word(line).starts_with(|c: char| c.is_ascii_digit()) && line.split(')').skip(1).any(|rest| is_date(word(rest)))
+    let is_year = |number: &str| number.len() == 4 && number.starts_with("20");
+    let after_name = line.find(char::is_numeric).and_then(|at| line[at..].split_once([')', '）']));
+    after_name.is_some_and(|(_, rest)| rest.split(|c: char| !c.is_ascii_digit()).any(is_year))
 }
 
 /// Writes the description to `file` and says what the other fields are.
@@ -261,18 +266,19 @@ fn wiki(value: &Value) -> Option<&str> {
     value.as_str().filter(|text| !text.trim().is_empty())
 }
 
-/// A field value as one would read it. `None` if the field is empty.
+/// A field value as one would read it, in one line. `None` if the field is empty.
 fn plain(value: &Value) -> Option<String> {
-    match value {
+    let shown = match value {
         Value::Null => None,
         Value::String(text) if text.starts_with(SPRINT) => Some(sprint(text).unwrap_or_else(|| text.clone())),
-        Value::String(text) => Some(text.trim_end().replace("\r\n", "\n")).filter(|text| !text.is_empty()),
+        Value::String(text) => Some(text.trim_end().to_owned()).filter(|text| !text.is_empty()),
         Value::Array(items) => {
             Some(items.iter().filter_map(plain).collect::<Vec<_>>().join(", ")).filter(|text| !text.is_empty())
         }
         Value::Object(_) => Some(object(value).unwrap_or_else(|| "(only in --json)".to_owned())),
         other => Some(other.to_string()),
-    }
+    };
+    shown.map(|text| one_line(&text))
 }
 
 /// Jira 9.12 sends a sprint as the text that Java makes of the object.
