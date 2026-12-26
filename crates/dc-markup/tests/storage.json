@@ -426,6 +426,12 @@
     "lost": ""
   },
   {
+    "name": "image-web-with-a-space",
+    "markdown": "![](<https://example.invalid/a b.png>)",
+    "storage": "<p><ac:image><ri:url ri:value=\"https://example.invalid/a%20b.png\" /></ac:image></p>",
+    "lost": ""
+  },
+  {
     "name": "image-title",
     "markdown": "![a](https://example.invalid/a.png \"캡션\")",
     "storage": "<p><ac:image ac:alt=\"a\" ac:title=\"캡션\"><ri:url ri:value=\"https://example.invalid/a.png\" /></ac:image></p>",

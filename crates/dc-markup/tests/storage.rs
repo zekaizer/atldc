@@ -1007,6 +1007,8 @@ fn long_texts_take_no_longer_than_their_length() {
         ("marks", "<svg:0:".repeat(50_000)),
         ("many", svg.repeat(20_000)),
         ("many in blocks", format!("{svg}\n\n").repeat(20_000)),
+        // Each fence hides the drawings behind it until its own is out of the text.
+        ("fences in drawings", "<svg><style><![CDATA[\n\n```a\n\n]]></style></svg>\n\n".repeat(2_000)),
         ("cells", in_cells),
         ("cells of a row", format!("|{0}\n|{1}\n|{0}", format!("{svg}|").repeat(10_000), "-|".repeat(10_000))),
         ("quotes", quoted),
