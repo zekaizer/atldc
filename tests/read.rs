@@ -643,12 +643,22 @@ fn a_404_that_is_not_json_names_the_url() {
     assert!(!show("{\"errorMessages\": [\"Issue Does Not Exist\"]}"));
 }
 
+/// The program has the whole answer in its memory.
+#[test]
+fn an_answer_that_is_too_large_is_an_error() {
+    let server = Server::start(|_, _| ok(json!("x".repeat(64 << 20))));
+    failed(&run("large", &lab(&server), &["read", "issue", "show", "PROJ-1"]), 1, &["server lab broke off", "limit"]);
+}
+
 #[test]
 fn a_redirect_is_not_followed() {
     let other = Server::start(|_, _| ok(issue()));
     let target = format!("{}/login?to=x", other.url);
     let server = Server::start(move |_, _| status(302, json!(0)).header("Location", &target));
-    failed(&run("redirect", &lab(&server), &["read", "issue", "show", "PROJ-1"]), 1, &["redirect", &other.url]);
+    let out = run("redirect", &lab(&server), &["read", "issue", "show", "PROJ-1"]);
+    failed(&out, 1, &["redirect", &other.url]);
+    // The query of a login page can have a ticket or a part of the request.
+    assert!(!out.stderr.contains("to=x"), "{}", out.stderr);
     assert_eq!((server.lines().len(), other.lines().len()), (1, 0));
 }
 
@@ -664,9 +674,11 @@ fn a_rate_limit_is_waited_out_a_few_times() {
     failed(&run("retry", &lab(&server), &["read", "issue", "show", "PROJ-1"]), 5, &["rate limit", "server lab"]);
     assert_eq!(server.lines().len(), 3);
 
-    let server = Server::start(move |_, _| busy().header("Retry-After", "3600"));
-    failed(&run("retry", &lab(&server), &["read", "issue", "show", "PROJ-1"]), 5, &["3600"]);
-    assert_eq!(server.lines().len(), 1);
+    for wait in ["31", "3600"] {
+        let server = Server::start(move |_, _| busy().header("Retry-After", wait));
+        failed(&run("retry", &lab(&server), &["read", "issue", "show", "PROJ-1"]), 5, &[wait]);
+        assert_eq!(server.lines().len(), 1);
+    }
 }
 
 #[test]
