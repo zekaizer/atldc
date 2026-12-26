@@ -624,6 +624,12 @@
     "lost": ""
   },
   {
+    "name": "address-behind-text-like-a-definition",
+    "markdown": "[INFO]: 완료\n[링크]: https://a.b/c\n[//]: # (주석)\n[d]: https://d.e\n\n[d]",
+    "storage": "<p>[INFO]: 완료<br />[링크]: <a href=\"https://a.b/c\">https://a.b/c</a></p><p><a href=\"https://d.e\">d</a></p>",
+    "lost": "unused link definition"
+  },
+  {
     "name": "address-of-another-scheme-with-text-behind-the-port",
     "markdown": "<redis://localhost:6379에서> <ssh://git@x.y:7999/a> [ssh://x.y:22에서](ssh://x.y:22에서)",
     "storage": "<p>&lt;redis://localhost:6379에서&gt; &lt;ssh://git@x.y:7999/a&gt; ssh://x.y:22에서</p>",

@@ -165,17 +165,20 @@ fn keep_text(source: &str, mark: &str) -> String {
     for item in root.descendants() {
         let node = item.data();
         let NodeValue::LinkReferenceDefinition(definition) = &node.value else { continue };
-        let is_unused = !used.contains(&definition.normalized_label)
-            && !matches!(definition.url.as_str(), "" | "#")
-            && scheme(&definition.url).is_none_or(|scheme| scheme == "svg");
+        let is_unused = !used.contains(&definition.normalized_label) && !matches!(definition.url.as_str(), "" | "#");
+        let is_text = is_unused && scheme(&definition.url).is_none_or(|scheme| scheme == "svg");
         let has_mark = definition.title.contains(mark) || definition.url.find(mark).is_some_and(|place| place > 0);
         let start = lines[node.sourcepos.start.line - 1];
         let place = start + node.sourcepos.start.column - 1;
-        if is_unused || has_mark {
+        let is_behind_text = kept.zip(item.previous_sibling()).is_some_and(|(kept, before)| before.same_node(kept));
+        if is_text || has_mark {
             text.extend([&source[done..place], "\\"]);
             done = place;
             kept = Some(item);
-        } else if kept.zip(item.previous_sibling()).is_some_and(|(kept, before)| before.same_node(kept)) {
+        } else if is_behind_text && is_unused {
+            // It goes on with the paragraph, like `[link]: https://…` in a list of names and values.
+            kept = Some(item);
+        } else if is_behind_text {
             // A definition cannot start inside a paragraph, so a blank line in the same quotes ends the text before it.
             text.extend([&source[done..start], source[start..place].trim_end(), "\n"]);
             done = start;
