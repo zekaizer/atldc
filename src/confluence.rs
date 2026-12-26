@@ -3,6 +3,7 @@ use serde_json::Value;
 use url::Url;
 
 use crate::http::{Client, Failure};
+use crate::parts::Long;
 use crate::storage::{Markdown, to_markdown};
 
 #[derive(Debug, PartialEq)]
@@ -110,7 +111,7 @@ pub fn show(client: &Client<'_>, page: &Page) -> Result<Value, Failure> {
     }
 }
 
-pub fn show_text(client: &Client<'_>, page: &Value) -> String {
+pub fn show_text(client: &Client<'_>, page: &Value) -> Long {
     let text = |value: &Value| value.as_str().unwrap_or("-").to_owned();
     let id = text(&page["id"]);
     let mut url = client.url(&["pages", "viewpage.action"]);
@@ -131,11 +132,11 @@ pub fn show_text(client: &Client<'_>, page: &Value) -> String {
         text(&by["username"])
     );
     let stored = page["body"]["storage"]["value"].as_str().unwrap_or("");
-    let (format, body) = match to_markdown(stored, client.base, space["key"].as_str().unwrap_or("")) {
-        Ok(markdown) => (format!("Markdown{}", simplified(&markdown)), markdown.text),
-        Err(e) => (format!("Confluence storage format; not converted: {e}"), stored.to_owned()),
+    let (format, body, markdown) = match to_markdown(stored, client.base, space["key"].as_str().unwrap_or("")) {
+        Ok(markdown) => (format!("Markdown{}", simplified(&markdown)), markdown.text, true),
+        Err(e) => (format!("Confluence storage format; not converted: {e}"), stored.to_owned(), false),
     };
-    out + &format!("\nBody ({format}):\n{body}\n")
+    Long { what: "page", head: out + &format!("\nBody ({format}):\n"), body: body + "\n", markdown }
 }
 
 fn simplified(markdown: &Markdown) -> String {

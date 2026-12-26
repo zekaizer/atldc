@@ -2,6 +2,7 @@ mod cli;
 mod confluence;
 mod http;
 mod jira;
+mod parts;
 mod servers;
 mod storage;
 mod token;
@@ -14,6 +15,7 @@ use serde_json::{Value, json};
 
 use cli::{Cli, Grade, Read, ReadIssue, ReadPage};
 use http::{Client, Failure};
+use parts::Output;
 use servers::Config;
 
 /// As clap uses for a call it rejects: nothing was sent.
@@ -21,7 +23,7 @@ const REFUSED: u8 = 2;
 
 fn main() -> ExitCode {
     match run(Cli::parse()) {
-        Ok(text) => print(&text),
+        Ok(output) => print(&output),
         Err(failure) => {
             eprintln!("error: {}", failure.message);
             ExitCode::from(failure.code)
@@ -29,7 +31,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(cli: Cli) -> Result<String, Failure> {
+fn run(cli: Cli) -> Result<Output, Failure> {
     let refused = |message| Failure::new(REFUSED, message);
     let call = cli.call();
     let config = Config::load().map_err(refused)?;
@@ -42,24 +44,34 @@ fn run(cli: Cli) -> Result<String, Failure> {
     };
 
     let client = Client::new(&server, call.product, token).map_err(refused)?;
-    let (response, text): (Value, fn(&Client<'_>, &Value) -> String) = match &read {
-        Read::Issue(ReadIssue::Show { issue, .. }) => {
-            (jira::show(&client, &jira::key(issue).map_err(refused)?)?, jira::show_text)
+    let whole = |text| Ok(Output { text, note: None });
+    let (response, shown) = match &read {
+        Read::Issue(ReadIssue::Show { issue, cut, .. }) => {
+            let found = jira::show(&client, &jira::key(issue).map_err(refused)?)?;
+            let shown = parts::choose(&jira::show_text(&client, &found), cut.part.as_ref());
+            (found, shown)
         }
         Read::Issue(ReadIssue::Search { query, paging, .. }) => {
-            (jira::search(&client, query, paging.limit)?, jira::search_text)
+            let found = jira::search(&client, query, paging.limit)?;
+            let shown = whole(jira::search_text(&client, &found));
+            (found, shown)
         }
-        Read::Page(ReadPage::Show { page, .. }) => {
-            (confluence::show(&client, &confluence::page(page, server.base).map_err(refused)?)?, confluence::show_text)
+        Read::Page(ReadPage::Show { page, cut, .. }) => {
+            let found = confluence::show(&client, &confluence::page(page, server.base).map_err(refused)?)?;
+            let shown = parts::choose(&confluence::show_text(&client, &found), cut.part.as_ref());
+            (found, shown)
         }
         Read::Page(ReadPage::Search { query, paging, .. }) => {
-            (confluence::search(&client, query, paging.limit)?, confluence::search_text)
+            let found = confluence::search(&client, query, paging.limit)?;
+            let shown = whole(confluence::search_text(&client, &found));
+            (found, shown)
         }
     };
     if call.json {
-        return Ok(format!("{}\n", json!({"server": server.name, "response": response})));
+        let text = format!("{}\n", json!({"server": server.name, "response": response}));
+        return Ok(Output { text, note: None });
     }
-    Ok(text(&client, &response))
+    shown.map_err(|message| Failure::new(Failure::OTHER, message))
 }
 
 /// The first line of a search: how much is shown, and of how much.
@@ -72,8 +84,11 @@ fn count(shown: usize, total: &Value, what: &str, server: &str) -> String {
     format!("{shown} of {total} {what}{plural} on server {server}; raise --limit or narrow the query for the rest\n")
 }
 
-fn print(text: &str) -> ExitCode {
-    match std::io::stdout().write_all(text.as_bytes()) {
+fn print(output: &Output) -> ExitCode {
+    if let Some(note) = &output.note {
+        eprintln!("{note}");
+    }
+    match std::io::stdout().write_all(output.text.as_bytes()) {
         // The reader has what it wanted, as with `| head`.
         Err(e) if e.kind() != ErrorKind::BrokenPipe => {
             eprintln!("error: cannot write the result: {e}");

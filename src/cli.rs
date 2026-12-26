@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
 
+use crate::parts::Part;
 use crate::servers::{Call, Product};
 
 /// Every command is written out in full. In a trial with a small model, "preview takes the same commands as write"
@@ -31,8 +32,9 @@ The same id can exist on several servers, as a different issue or page.
 Options:
   --server <NAME>      The server to use. Needed with several servers unless you pass a URL; without it atldc
                        refuses and lists the servers
+  --part <N|all>       Which part of a long issue or page to print, 1 if not given; the output says how many there are
   --limit <N>          Most results a search returns, 20 if not given
-  --json               Print JSON instead of text
+  --json               Print JSON instead of text, always in full
   --body-file <FILE>   Read the body from FILE, or from stdin with -
   -h, --help           Print help
   -V, --version        Print version
@@ -86,6 +88,8 @@ pub enum ReadIssue {
         /// Issue key or URL
         issue: String,
         #[command(flatten)]
+        cut: Cut,
+        #[command(flatten)]
         common: Common,
     },
     /// Issues that match a JQL query
@@ -105,6 +109,8 @@ pub enum ReadPage {
     Show {
         /// Page id or URL
         page: String,
+        #[command(flatten)]
+        cut: Cut,
         #[command(flatten)]
         common: Common,
     },
@@ -188,9 +194,16 @@ pub struct Common {
     /// The server to use; needed with several servers unless you pass a URL
     #[arg(long, value_name = "NAME")]
     server: Option<String>,
-    /// Print JSON instead of text
+    /// Print JSON instead of text, always in full
     #[arg(long)]
     json: bool,
+}
+
+#[derive(Args)]
+pub struct Cut {
+    /// Which part to print if it is long, 1 if not given; the output says how many there are
+    #[arg(long, value_name = "N|all", conflicts_with = "json")]
+    pub part: Option<Part>,
 }
 
 #[derive(Args)]
@@ -223,9 +236,9 @@ type Parts<'a> = (Product, Option<&'a String>, &'a Common);
 impl Read {
     fn parts(&self) -> Parts<'_> {
         match self {
-            Read::Issue(ReadIssue::Show { issue, common }) => (Product::Jira, Some(issue), common),
+            Read::Issue(ReadIssue::Show { issue, common, .. }) => (Product::Jira, Some(issue), common),
             Read::Issue(ReadIssue::Search { common, .. }) => (Product::Jira, None, common),
-            Read::Page(ReadPage::Show { page, common }) => (Product::Confluence, Some(page), common),
+            Read::Page(ReadPage::Show { page, common, .. }) => (Product::Confluence, Some(page), common),
             Read::Page(ReadPage::Search { common, .. }) => (Product::Confluence, None, common),
         }
     }
@@ -271,7 +284,7 @@ mod tests {
                 let name = arg
                     .get_long()
                     .map_or_else(|| format!("<{}>", arg.get_id().as_str().to_uppercase()), |l| format!("--{l} "));
-                let common = ["--server ", "--json ", "--limit "].contains(&name.as_str());
+                let common = ["--server ", "--json ", "--limit ", "--part "].contains(&name.as_str());
                 let query = name == "<QUERY>" && (line.contains("<JQL>") || line.contains("<CQL>"));
                 assert!(
                     query || if common { HELP.contains(&format!("  {name}")) } else { line.contains(&name) },

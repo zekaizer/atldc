@@ -347,6 +347,83 @@ fn page_show_says_what_the_markdown_does_not_show() {
     assert!(out.stdout.ends_with("):\n<p>a & b\n"), "{}", out.stdout);
 }
 
+/// Three sections of 15,000 characters: one for each part.
+fn long_page() -> Value {
+    let section = |title: &str| format!("<h1>{title}</h1><p>{}</p><p>end of {title}</p>", "가".repeat(15_000));
+    let mut page = page("123");
+    page["body"]["storage"]["value"] = json!(["One", "Two", "Three"].map(section).concat());
+    page
+}
+
+const CUT: &str =
+    "note: this is part 1 of 3 of the page, so a search of it misses the rest; --part all prints everything\n";
+
+#[test]
+fn a_long_page_is_printed_in_parts() {
+    let server = Server::start(|_, _| ok(long_page()));
+    let show = |more: &[&str]| run("parts", &lab(&server), &[&["read", "page", "show", "123"], more].concat());
+    let sections = "Sections by part: 1 One, 2 Two, 3 Three]\n";
+
+    // The part was not asked for, so stderr says that it is one: a pipe hides the end of stdout.
+    let first = show(&[]);
+    assert_eq!((first.code, first.stderr.as_str()), (Some(0), CUT));
+    assert!(
+        first.stdout.contains("\nVersion: 7, ") && first.stdout.contains("\nBody (Markdown):\n[part 1 of 3]\n# One\n")
+    );
+    let end = format!("\nend of One\n\n[part 1 of 3; the next is --part 2. {sections}");
+    assert!(first.stdout.ends_with(&end), "{}", &first.stdout[first.stdout.len() - 200..]);
+
+    let last = show(&["--part", "3"]);
+    done(&last);
+    assert!(last.stdout.starts_with("Release notes\n") && last.stdout.contains("\nVersion: 7, "));
+    assert!(last.stdout.contains("\n[part 3 of 3]\n# Three\n") && !last.stdout.contains("# Two"));
+    assert!(last.stdout.ends_with(&format!("\nend of Three\n\n[part 3 of 3, the last. {sections}")));
+
+    let all = show(&["--part", "all"]);
+    done(&all);
+    assert!(
+        all.stdout.contains("# One\n") && all.stdout.ends_with("\nend of Three\n") && !all.stdout.contains("[part")
+    );
+
+    failed(&show(&["--part", "4"]), 1, &["3 parts"]);
+    let json = show(&["--json"]);
+    done(&json);
+    assert_eq!(serde_json::from_str::<Value>(&json.stdout).expect("JSON")["response"], long_page());
+}
+
+#[test]
+fn a_long_issue_is_printed_in_parts() {
+    let mut long = issue();
+    let comment = |id: usize| json!({"id": id.to_string(), "author": {"name": "kim", "displayName": "Kim"}, "created": "2026", "body": "x".repeat(900)});
+    long["fields"]["comment"] = json!({"total": 40, "comments": (100..140).map(comment).collect::<Vec<_>>()});
+    let server = Server::start(move |_, _| ok(long.clone()));
+    let show =
+        |more: &[&str]| run("issue-parts", &lab(&server), &[&["read", "issue", "show", "PROJ-1"], more].concat());
+    let first = show(&[]);
+    assert_eq!(
+        (first.code, first.stderr.as_str()),
+        (Some(0), CUT.replace("of 3 of the page", "of 2 of the issue").as_str())
+    );
+    assert!(first.stdout.contains("(server lab)\n\n[part 1 of 2]\nStatus: Open\n"), "{}", &first.stdout[..300]);
+    assert!(first.stdout.ends_with("\n\n[part 1 of 2; the next is --part 2]\n"));
+    let last = show(&["--part", "2"]);
+    done(&last);
+    assert!(
+        last.stdout.starts_with("PROJ-1 Login fails\n") && last.stdout.contains("(server lab)\n\n[part 2 of 2]\n[1")
+    );
+    assert!(last.stdout.ends_with("x\n\n[part 2 of 2, the last]\n"));
+}
+
+#[test]
+fn a_part_is_a_number_or_all() {
+    let server = Server::start(|_, _| ok(page("1")));
+    for part in ["0", "two", ""] {
+        failed(&run("bad-part", &lab(&server), &["read", "page", "show", "1", "--part", part]), 2, &["--part"]);
+    }
+    assert_eq!(server.lines(), [""; 0]);
+    done(&run("bad-part", &lab(&server), &["read", "page", "show", "1", "--part", "1"]));
+}
+
 #[test]
 fn a_page_url_gives_its_id_or_its_title() {
     let server = Server::start(|path, _| match path.contains("/content?") {
@@ -529,10 +606,10 @@ fn a_closed_pipe_is_no_error() {
     let mut long = page("1");
     long["body"]["storage"]["value"] = json!("x\n".repeat(200_000));
     let server = Server::start(move |_, _| ok(long.clone()));
-    run("pipe", &lab(&server), &["read", "page", "show", "1"]);
+    run("pipe", &lab(&server), &["read", "page", "show", "1", "--part", "all"]);
     let home = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("read-pipe");
     let mut child = Command::new(env!("CARGO_BIN_EXE_atldc"))
-        .args(["read", "page", "show", "1"])
+        .args(["read", "page", "show", "1", "--part", "all"])
         .env("XDG_CONFIG_HOME", home)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())

@@ -2,6 +2,7 @@ use serde_json::Value;
 use url::Url;
 
 use crate::http::{Client, Failure};
+use crate::parts::Long;
 
 /// The key in `target`, which is a key or the URL of an issue.
 pub fn key(target: &str) -> Result<String, String> {
@@ -91,12 +92,13 @@ const FIRST: [&str; 11] = [
     "labels",
 ];
 
-pub fn show_text(client: &Client<'_>, issue: &Value) -> String {
+pub fn show_text(client: &Client<'_>, issue: &Value) -> Long {
     let fields = &issue["fields"];
     let text = |value: &Value| value.as_str().unwrap_or_default().replace("\r\n", "\n");
     let key = text(&issue["key"]);
-    let mut out =
+    let head =
         format!("{key} {}\n{} (server {})\n\n", text(&fields["summary"]), client.url(&["browse", &key]), client.server);
+    let mut out = String::new();
 
     let mut names: Vec<(usize, &str, &str)> = issue["names"]
         .as_object()
@@ -126,7 +128,7 @@ pub fn show_text(client: &Client<'_>, issue: &Value) -> String {
         let [id, created, body] = [&comment["id"], &comment["created"], &comment["body"]].map(text);
         out += &format!("\n[{id}] {author}, {created}\n{body}\n");
     }
-    out
+    Long { what: "issue", head, body: out, markdown: false }
 }
 
 /// A field value as one would read it. `None` if the field is empty.
