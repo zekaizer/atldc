@@ -1078,9 +1078,12 @@ impl Writer<'_> {
             "status" => {
                 self.lost.add("status");
                 line.text("[");
-                // Without a title the server shows the name of the colour.
+                // Without a title the server shows the name of the colour. Grey is the one that has no parameter.
                 let title = element.parameter("title").filter(|title| !title.text().trim().is_empty());
-                self.flat(line, title.or(element.parameter("colour")).map_or(&[], |text| &text.children));
+                match title.or(element.parameter("colour")) {
+                    Some(text) => self.flat(line, &text.children),
+                    None => line.text("Grey"),
+                }
                 line.text("]");
             }
             "anchor" => {
@@ -1616,6 +1619,7 @@ mod tests {
         check_lost(&format!("<p>It is {}.</p>", macro_of("status", status)), "It is [DONE].", &[("status", 1)]);
         let colour = "<ac:parameter ac:name=\"colour\">Green</ac:parameter>";
         check_lost(&macro_of("status", colour), "[Green]", &[("status", 1)]);
+        check_lost(&macro_of("status", ""), "[Grey]", &[("status", 1)]);
         let blank = format!("{colour}<ac:parameter ac:name=\"title\"> </ac:parameter>");
         check_lost(&macro_of("status", &blank), "[Green]", &[("status", 1)]);
         check_lost(
