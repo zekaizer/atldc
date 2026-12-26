@@ -753,7 +753,8 @@ impl Writer<'_> {
             line.exactly(&format!("{}{marker}", "  ".repeat(depth)));
             line.text(" ");
             let mut is_start = true;
-            for node in &child.child("ac:task-body").unwrap_or(child).children {
+            let body = child.child("ac:task-body").filter(|_| child.name == "ac:task").unwrap_or(child);
+            for node in &body.children {
                 match node {
                     Node::Element(block) if is_block(node) => {
                         if !take(&mut is_start) {
@@ -1713,6 +1714,11 @@ mod tests {
             ],
         );
         check("<table><tbody></tbody></table><p>x</p>", "x");
+        check_lost(
+            "<table><tbody><tr><td><ul><li>a<ac:task-body>b</ac:task-body></li></ul></td></tr></tbody></table>",
+            "|  |\n| --- |\n| - ab |",
+            &[("ac:task-body", 1), ("list in a table cell", 1)],
+        );
         check_lost(
             "<table><tbody><tr><th>A</th><th colspan=\"2\">B</th></tr><tr><td rowspan=\"2\">a</td><td>b</td><td>c</td></tr><tr><td>d</td><td>e</td></tr></tbody></table>",
             "| A | B |  |\n| --- | --- | --- |\n| a | b | c |\n|  | d | e |",
