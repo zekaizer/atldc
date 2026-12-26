@@ -936,6 +936,12 @@
     "lost": "relative link"
   },
   {
+    "name": "link-definition-after-text-that-looks-like-one",
+    "markdown": "[a] [b] [c]\n\n[none]: ./x.md\n[a]: https://example.com/a\n[INFO]: 완료\n[b]: https://example.com/b\n\n> [WARN]: 디스크\n> [c]: https://example.com/c",
+    "storage": "<p><a href=\"https://example.com/a\">a</a> <a href=\"https://example.com/b\">b</a> <a href=\"https://example.com/c\">c</a></p><p>[none]: ./x.md</p><p>[INFO]: 완료</p><blockquote><p>[WARN]: 디스크</p></blockquote>",
+    "lost": ""
+  },
+  {
     "name": "image-width",
     "markdown": "![설명|300](https://example.invalid/a.png) ![설명|300x200](https://example.invalid/a.png \"제목\") ![300](https://example.invalid/a.png) ![300x200](https://example.invalid/a.png) ![|300](https://example.invalid/a.png) ![a|b|300](https://example.invalid/a.png)",
     "storage": "<p><ac:image ac:alt=\"설명\" ac:width=\"300\"><ri:url ri:value=\"https://example.invalid/a.png\" /></ac:image> <ac:image ac:alt=\"설명\" ac:title=\"제목\" ac:width=\"300\"><ri:url ri:value=\"https://example.invalid/a.png\" /></ac:image> <ac:image ac:width=\"300\"><ri:url ri:value=\"https://example.invalid/a.png\" /></ac:image> <ac:image ac:width=\"300\"><ri:url ri:value=\"https://example.invalid/a.png\" /></ac:image> <ac:image ac:width=\"300\"><ri:url ri:value=\"https://example.invalid/a.png\" /></ac:image> <ac:image ac:alt=\"a|b\" ac:width=\"300\"><ri:url ri:value=\"https://example.invalid/a.png\" /></ac:image></p>",

@@ -161,17 +161,24 @@ fn keep_text(source: &str, mark: &str) -> String {
     let used = references(root);
     let lines: Vec<usize> = std::iter::once(0).chain(source.match_indices('\n').map(|(end, _)| end + 1)).collect();
     let (mut text, mut done) = (String::new(), 0);
-    for node in root.descendants() {
-        let node = node.data();
+    let mut kept: Option<Node<'_>> = None;
+    for item in root.descendants() {
+        let node = item.data();
         let NodeValue::LinkReferenceDefinition(definition) = &node.value else { continue };
         let is_unused = !used.contains(&definition.normalized_label)
             && !matches!(definition.url.as_str(), "" | "#")
             && scheme(&definition.url).is_none_or(|scheme| scheme == "svg");
         let has_mark = definition.title.contains(mark) || definition.url.find(mark).is_some_and(|place| place > 0);
+        let start = lines[node.sourcepos.start.line - 1];
+        let place = start + node.sourcepos.start.column - 1;
         if is_unused || has_mark {
-            let place = lines[node.sourcepos.start.line - 1] + node.sourcepos.start.column - 1;
             text.extend([&source[done..place], "\\"]);
             done = place;
+            kept = Some(item);
+        } else if kept.zip(item.previous_sibling()).is_some_and(|(kept, before)| before.same_node(kept)) {
+            // A definition cannot start inside a paragraph, so a blank line in the same quotes ends the text before it.
+            text.extend([&source[done..start], source[start..place].trim_end(), "\n"]);
+            done = start;
         }
     }
     text + &source[done..]
