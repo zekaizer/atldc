@@ -119,6 +119,7 @@ fn no_text_names_a_local_file() {
         "{color}\u{feff}[c]: ../d.svg{color}\n\n![c]",
         "&#65279;[c]: ../d.svg\n\n![c]",
         "a{^}[1|#fn1]{^} [b[^1]|https://b.c]<img src=\"d.svg\">\n\n----\n# {anchor:fn1}c",
+        "![`[http://[`](d.svg)]",
     ] {
         to_wiki(&convert(wiki).text);
     }

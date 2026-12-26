@@ -1395,6 +1395,11 @@ mod tests {
     }
 
     #[test]
+    fn a_backtick_makes_no_code_with_one_in_an_address() {
+        check("<p>a` <a href=\"https://x.y/`b\">https://x.y/`b</a></p>", "a\\` <https://x.y/`b>");
+    }
+
+    #[test]
     fn a_text_like_a_tag_starts_no_html() {
         check("<p>&lt;param name=\"x\"&gt; <strong>b</strong></p>", "\\<param name=\"x\"> **b**");
         check("<p>a<br/>&lt;/frame&gt; &lt;param&gt; <strong>b</strong></p>", "a\n\\</frame> <param> **b**");

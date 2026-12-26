@@ -608,6 +608,9 @@ fn partners(bits: &[(Bit<'_>, usize)], has_notes: bool) -> Vec<String> {
             Bit::Markup(text) if text.contains('`') => {
                 ends.insert(key('`', 0));
             }
+            Bit::Url(url) if url.contains('`') => {
+                ends.insert(key('`', 0));
+            }
             _ => {}
         }
     }
