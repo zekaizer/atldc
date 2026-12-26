@@ -325,7 +325,7 @@ impl Writer<'_> {
     }
 
     fn end_paragraph(&mut self, parts: &mut Vec<Part>, line: Line) {
-        let pieces = line.finish();
+        let pieces = finish(line);
         if !pieces.is_empty() {
             let role = if parts.is_empty() { self.role } else { Role::Paragraph };
             parts.push(Part { shape: Shape::Paragraph, text: self.written(&pieces, role) });
@@ -410,7 +410,7 @@ impl Writer<'_> {
     }
 
     fn end_heading(&mut self, parts: &mut Vec<Part>, line: Line, level: usize) {
-        let pieces = line.finish();
+        let pieces = finish(line);
         if !pieces.is_empty() {
             self.headings.push(plain(&pieces));
             let text = format!("{} {}", "#".repeat(level), self.written(&pieces, Role::Heading));
@@ -591,7 +591,7 @@ impl Writer<'_> {
         self.flat(&mut line, &cell.children);
         (self.place, self.alignment) = ("", None);
         self.around = around;
-        (self.written(&line.finish(), Role::Cell), align)
+        (self.written(&finish(line), Role::Cell), align)
     }
 
     /// Writes blocks where Markdown has only a line. Without a place of its own, a block here is text.
@@ -732,7 +732,16 @@ impl Writer<'_> {
     fn inline(&mut self, line: &mut Line, node: &Node) {
         let element = match node {
             Node::Text(text) if self.in_code => return line.code(text),
-            Node::Text(text) => return line.text(text),
+            Node::Text(text) => {
+                // `Line` takes all white space for that of HTML. U+3000 is a letter wide, and some paragraphs start with it.
+                for (i, text) in text.split('\u{3000}').enumerate() {
+                    if i > 0 {
+                        line.exactly("\u{3000}");
+                    }
+                    line.text(text);
+                }
+                return;
+            }
             Node::Element(element) => element,
         };
         if is_block(node) {
@@ -965,7 +974,7 @@ impl Writer<'_> {
         let mut line = Line::default();
         style.into_iter().for_each(|style| line.start(style));
         self.flat(&mut line, &element.parameter("title")?.children);
-        let pieces = line.finish();
+        let pieces = finish(line);
         let role = if style.is_some() { Role::Paragraph } else { Role::Title };
         (!pieces.is_empty()).then(|| self.written(&pieces, role))
     }
@@ -1083,6 +1092,21 @@ fn code_lines(line: &mut Line, code: &str) {
         line.code(code);
         line.line_break();
     }
+}
+
+/// The pieces of a line without U+3000 at its end, which `item` and `note` would cut off after the escapes are made.
+fn finish(line: Line) -> Vec<Piece> {
+    let mut pieces = line.finish();
+    while let Some(Piece::Text(_) | Piece::Break) = pieces.last() {
+        if let Some(Piece::Text(text)) = pieces.last_mut() {
+            text.truncate(text.trim_end().len());
+            if !text.is_empty() {
+                break;
+            }
+        }
+        pieces.pop();
+    }
+    pieces
 }
 
 /// What a line says without its marks, as `plain` of the model.
@@ -1241,6 +1265,10 @@ mod tests {
         check("<h1>A</h1><h3>B <br/>b</h3><p>c</p><hr/><p></p><p>d</p>", "# A\n\n### B<br>b\n\nc\n\n---\n\nd");
         check("<p>a\n  b&nbsp;&eacute;&amp;&#54620;&#x41;&lt;T&gt;</p>", "a b é&한A<T>");
         check("<p>a<strong> b </strong>c<em></em> <strong> </strong>d</p>", "a **b** c d");
+        check("<p>a&nbsp;&nbsp;b</p>", "a b");
+        check("<p>\u{3000}a\u{3000}b \u{3000} c</p>", "\u{3000}a\u{3000}b \u{3000} c");
+        // At the end it does not show, and without it `-` can start a list.
+        check("<ul><li>-\u{3000}<br/>\u{3000}</li></ul><p>\u{3000}</p>", "- \\-");
         check("<p>a<br/> b</p>", "a\nb");
         check("<p><br/>a<br/><br/>b<strong>c<br/></strong><br/></p>", "a<br><br>b**c**");
         check("<p>x<sup> 2 </sup>y<a href=\"https://x.y/\"> z </a>w</p>", "x <sup>2</sup> y [z](https://x.y/) w");

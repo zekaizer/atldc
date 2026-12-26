@@ -104,6 +104,7 @@ fn a_body_that_is_read_and_written_again_stays_the_same() {
 
 const BLOCKS: &[&str] = &[
     "<p>가</p>",
+    "<p>\u{3000}가\u{3000}<strong>\u{3000}나</strong> \u{3000}다</p>",
     "<h2>나</h2>",
     "<ul><li>다</li><li>라</li></ul>",
     "<ol><li>마</li><li>바</li></ol>",
@@ -587,6 +588,7 @@ const FRAGMENTS: &[&str] = &[
     "“",
     "😀",
     "\u{301}",
+    "\u{3000}",
     "1",
     " ",
     " ",
