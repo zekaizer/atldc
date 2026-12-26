@@ -43,7 +43,14 @@ impl Writer {
             Block::Quote(blocks) => self.element("blockquote", |w| w.blocks(blocks)),
             Block::List { ordered, items } => self.element(if *ordered { "ol" } else { "ul" }, |w| {
                 for item in items {
-                    w.element("li", |w| w.blocks(item));
+                    w.element("li", |w| {
+                        let start = w.text.len();
+                        w.blocks(item);
+                        // The server removes an empty item, and the numbers after it would change.
+                        if w.text.len() == start {
+                            w.text += "<br />";
+                        }
+                    });
                 }
             }),
             Block::Tasks(tasks) => self.element("ac:task-list", |w| {

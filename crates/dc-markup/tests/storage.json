@@ -380,7 +380,7 @@
   {
     "name": "list-item-without-text",
     "markdown": "-\n- a",
-    "storage": "<ul><li></li><li>a</li></ul>",
+    "storage": "<ul><li><br /></li><li>a</li></ul>",
     "lost": ""
   },
   {
@@ -932,7 +932,7 @@
   {
     "name": "text-that-looks-like-a-link-definition",
     "markdown": "[INFO]: **완료**\n[WARN]: 디스크\n\n- [시험 항목]: [결과]\n- [b 가]: c\n\n> [가 나]: 다\n\n[글][b 가]",
-    "storage": "<p>[INFO]: <strong>완료</strong><br />[WARN]: 디스크</p><ul><li>[시험 항목]: [결과]</li><li></li></ul><blockquote><p>[가 나]: 다</p></blockquote><p>글</p>",
+    "storage": "<p>[INFO]: <strong>완료</strong><br />[WARN]: 디스크</p><ul><li>[시험 항목]: [결과]</li><li><br /></li></ul><blockquote><p>[가 나]: 다</p></blockquote><p>글</p>",
     "lost": "relative link"
   }
 ]
