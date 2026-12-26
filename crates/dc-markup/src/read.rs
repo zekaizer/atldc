@@ -243,6 +243,13 @@ fn has_code(name: &str) -> bool {
     matches!(name, "code" | "samp" | "kbd" | "tt")
 }
 
+fn styles(element: &Element) -> Vec<Style> {
+    let decoration = property(element, "text-decoration").unwrap_or_default();
+    let lines = [("line-through", Style::Deleted), ("underline", Style::Underlined)];
+    let lines = lines.into_iter().filter(|(line, _)| decoration.split_whitespace().any(|word| word == *line));
+    style(&element.name).into_iter().chain(lines.map(|(_, style)| style)).collect()
+}
+
 fn style(name: &str) -> Option<Style> {
     match name {
         "strong" | "b" => Some(Style::Strong),
@@ -405,14 +412,12 @@ impl Writer<'_> {
             }
             "table" => self.table(parts, element),
             name => {
-                let (style, in_code) = (style(name), self.in_code);
-                self.around.extend(style);
+                let (around, in_code) = (self.around.len(), self.in_code);
+                self.around.extend(styles(element));
                 self.in_code |= has_code(name);
                 self.add(parts, children);
                 self.in_code = in_code;
-                if style.is_some() {
-                    self.around.pop();
-                }
+                self.around.truncate(around);
             }
         }
     }
@@ -448,20 +453,16 @@ impl Writer<'_> {
                     self.block(parts, element);
                 }
                 name => {
-                    let (style, in_code) = (style(name), self.in_code);
+                    let (styles, around, in_code) = (styles(element), self.around.len(), self.in_code);
                     self.note(element);
                     line.apart();
-                    if let Some(style) = style {
-                        self.around.push(style);
-                        line.start(style);
-                    }
+                    styles.iter().for_each(|style| line.start(*style));
+                    self.around.extend(&styles);
                     self.in_code |= has_code(name);
                     self.heading(parts, line, level, &element.children);
                     self.in_code = in_code;
-                    if style.is_some() {
-                        self.around.pop();
-                        line.end();
-                    }
+                    self.around.truncate(around);
+                    styles.iter().for_each(|_| line.end());
                     line.apart();
                 }
             }
@@ -871,16 +872,12 @@ impl Writer<'_> {
 
     /// Writes what is in an element with the format that the element gives it.
     fn formatted(&mut self, line: &mut Line, element: &Element) {
-        let (style, in_code) = (style(&element.name), self.in_code);
-        if let Some(style) = style {
-            line.start(style);
-        }
+        let (styles, in_code) = (styles(element), self.in_code);
+        styles.iter().for_each(|style| line.start(*style));
         self.in_code |= has_code(&element.name);
         self.flat(line, &element.children);
         self.in_code = in_code;
-        if style.is_some() {
-            line.end();
-        }
+        styles.iter().for_each(|_| line.end());
     }
 
     /// The text of code that is no macro. Confluence stores elements in it.
@@ -1390,6 +1387,25 @@ mod tests {
         check("<div><p>a</p><div>b</div></div><span><p>c</p></span>", "a\n\nb\n\nc");
         check("<p># snake_case *kept* 1. as | is</p>", "\\# snake_case \\*kept* 1. as | is");
         check("", "");
+    }
+
+    /// The editor of Confluence stores a line through a text as a style.
+    #[test]
+    fn a_line_through_or_under_a_text_can_be_a_style() {
+        let line = |name: &str, line: &str, text: &str| {
+            format!("<{name} style=\"color: inherit; text-decoration: {line};\">{text}</{name}>")
+        };
+        for (body, expected) in [
+            (line("span", "line-through", "a"), "~~a~~"),
+            (line("span", " underline line-through solid", "a"), "~~<u>a</u>~~"),
+            (line("p", "line-through", "a <del>b</del>"), "~~a b~~"),
+            (line("strong", "line-through", "a"), "**~~a~~**"),
+            (format!("<h2>{}</h2>", line("div", "underline", "a")), "## <u>a</u>"),
+            (line("span", "none", "a"), "a"),
+        ] {
+            let text = convert(&body).expect("Markdown").text;
+            assert_eq!(text, expected, "from {body}");
+        }
     }
 
     #[test]
