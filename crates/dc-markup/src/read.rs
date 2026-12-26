@@ -1181,7 +1181,7 @@ fn names(headings: &[String], anchors: &HashMap<String, usize>, targets: &HashSe
         let count: &mut usize = earlier.entry(anchor.clone()).or_default();
         let anchor = if *count == 0 { anchor } else { format!("{anchor}.{count}") };
         *count += 1;
-        if !anchors.contains_key(&anchor) {
+        if !anchor.is_empty() && !anchors.contains_key(&anchor) {
             names.entry(anchor).or_insert(name);
         }
     }
@@ -1635,6 +1635,15 @@ mod tests {
             &format!("<h2>Part A</h2>{heading}{}", link_to("PartA.1")),
             "## Part A\n\n## {#p-1}Part A\n\n[x](<#{#p-1}Part A>)",
             lost,
+        );
+    }
+
+    #[test]
+    fn a_link_without_a_name_goes_to_no_heading() {
+        check_lost(
+            &format!("<h2>{}</h2><p><a href=\"#\">b</a></p>", anchor("a")),
+            "## {#a}\n\n[b](#)",
+            &[("anchor", 1)],
         );
     }
 
