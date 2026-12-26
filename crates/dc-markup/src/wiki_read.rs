@@ -1395,9 +1395,10 @@ fn references(line: &[Inline], is_raised: bool, found: &mut Vec<Option<usize>>) 
     for inline in line {
         match inline {
             Inline::Styled(style, line) => references(line, is_raised || matches!(style, Style::Superscript), found),
-            Inline::Link { content, .. } => {
+            Inline::Link { content, title, .. } => {
                 if let Some(number) = note(inline) {
-                    found.push(Some(number).filter(|number| is_raised && plain(content) == number.to_string()));
+                    let is_own = is_raised && title.is_empty() && plain(content) == number.to_string();
+                    found.push(is_own.then_some(number));
                 }
             }
             _ => {}
@@ -1511,20 +1512,21 @@ fn resolve(
             Inline::Link { to: Target::Anchor(name), title, content } => {
                 let key = key(&name);
                 let to = match (anchors.get(&key), headings.get(&key)) {
-                    (Some(name), _) => Target::Anchor(name.clone()),
-                    (_, Some((text, _))) if text.len() > LONGEST => {
-                        lost.add("link to a long heading");
-                        resolved.extend(content);
-                        continue;
-                    }
-                    (_, Some((text, earlier))) => Target::Heading { text: text.clone(), earlier: *earlier },
-                    _ => {
-                        lost.add("link to a missing heading");
-                        resolved.extend(content);
-                        continue;
-                    }
+                    (Some(name), _) => Ok(Target::Anchor(name.clone())),
+                    (_, Some((text, _))) if text.len() > LONGEST => Err("link to a long heading"),
+                    (_, Some((text, earlier))) => Ok(Target::Heading { text: text.clone(), earlier: *earlier }),
+                    _ => Err("link to a missing heading"),
                 };
-                resolved.push(Inline::Link { to, title, content });
+                match to {
+                    Ok(to) => resolved.push(Inline::Link { to, title, content }),
+                    Err(what) => {
+                        lost.add(what);
+                        if !title.is_empty() {
+                            lost.add("link title");
+                        }
+                        resolved.extend(content);
+                    }
+                }
             }
             Inline::Styled(style, line) => {
                 resolved.push(Inline::Styled(style, resolve(line, anchors, headings, lost)));

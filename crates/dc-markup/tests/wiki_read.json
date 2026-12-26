@@ -516,6 +516,12 @@
     "lost": "issue link, link title (3), user link"
   },
   {
+    "name": "titles-of-links-into-the-text",
+    "wiki": "[글|#none|제목] ^[1|#fn1|제목]^\n\n----\n# {anchor:fn1}note",
+    "markdown": "글 <sup>[1](#fn1 \"제목\")</sup>\n\n---\n\n1. {#fn1}note",
+    "lost": "link title, link to a missing heading"
+  },
+  {
     "name": "no-links",
     "wiki": "[INFO] [a|b] [ c|https://x.y] [글|../b] [x *y* z]",
     "markdown": "[INFO] [a|b] [ c|https\\://x.y] [글|../b] [x \\*y* z]",
