@@ -16,6 +16,9 @@ use common::{Reply, Server, TOKEN, done, failed, lab, ok, run, run_with, status}
 const UNSURE: &str = "may have been created";
 const PAGE: [&str; 7] = ["page", "create", "--space", "DEV", "--title", "Notes", "--body-file"];
 const PAGE_COMMENT: [&str; 4] = ["page", "comment", "123", "--body-file"];
+const ISSUE: [&str; 9] =
+    ["issue", "create", "--project", "OPS", "--type", "Bug", "--title", "Login fails", "--body-file"];
+const ISSUE_COMMENT: [&str; 4] = ["issue", "comment", "PROJ-1", "--body-file"];
 
 /// A file for --body-file. `name` must be unique per test.
 fn file(name: &str, content: impl AsRef<[u8]>) -> String {
@@ -32,6 +35,14 @@ fn made(kind: &str) -> Value {
     json!({"id": "456", "type": kind, "title": title, "_links": {"base": "https://wiki.lab.example.com", "webui": webui}})
 }
 
+fn made_issue() -> Reply {
+    status(201, json!({"id": "10023", "key": "OPS-24", "self": "https://jira.lab.example.com/rest/api/2/issue/10023"}))
+}
+
+fn made_issue_comment() -> Reply {
+    status(201, json!({"id": "10100", "author": {"name": "kim"}, "body": "Done in build 7"}))
+}
+
 fn parent(space: &str) -> Value {
     json!({"id": "11", "type": "page", "title": "Home", "space": {"key": space, "name": "Development"}})
 }
@@ -40,6 +51,7 @@ fn parent(space: &str) -> Value {
 fn answering(reply: impl Fn() -> Reply + Send + 'static) -> Server {
     Server::start(move |path, _| match path {
         "/rest/api/user/current" => ok(json!({"type": "known", "username": "kim"})),
+        "/rest/api/2/myself" => ok(json!({"name": "kim"})),
         path if path.starts_with("/rest/api/content?") => ok(json!({"results": [parent("DEV")], "size": 1})),
         path if path.contains("?expand=") => ok(parent("DEV")),
         _ => reply(),
@@ -127,26 +139,88 @@ fn a_preview_of_a_page_shows_all_and_sends_nothing() {
 }
 
 #[test]
+fn a_new_issue_is_sent_and_named() {
+    let body = file("issue", "Done in build 7\n");
+    let mut fields = json!({"project": {"key": "OPS"}, "issuetype": {"name": "Bug"}, "summary": "Login fails"});
+    for with_body in [false, true] {
+        let server = answering(made_issue);
+        let mut args = [&["write"], &ISSUE[..8]].concat();
+        if with_body {
+            args.extend(["--body-file", &body]);
+            fields["description"] = json!("Done in build 7");
+        }
+        let out = run("issue", &lab(&server), &args);
+        done(&out);
+        assert_eq!(sent(&server), json!({"fields": fields}));
+        assert_eq!(server.lines(), ["GET /rest/api/2/myself", "POST /rest/api/2/issue"]);
+        let expected = format!("Created issue OPS-24 Login fails\n{}/browse/OPS-24 (server lab)\n", server.url);
+        assert_eq!(out.stdout, expected);
+    }
+}
+
+#[test]
+fn a_comment_on_an_issue_is_sent_and_named() {
+    let body = file("issue-comment", "Done in build 7\n");
+    for by_url in [false, true] {
+        let server = answering(made_issue_comment);
+        let url = format!("{}/browse/PROJ-1?focusedCommentId=5", server.url);
+        let issue = if by_url { &url } else { "PROJ-1" };
+        let out = run("issue-comment", &lab(&server), &["write", "issue", "comment", issue, "--body-file", &body]);
+        done(&out);
+        assert_eq!(sent(&server), json!({"body": "Done in build 7"}));
+        assert_eq!(server.lines(), ["GET /rest/api/2/myself", "POST /rest/api/2/issue/PROJ-1/comment"]);
+        let url = format!("{}/browse/PROJ-1?focusedCommentId=10100", server.url);
+        assert_eq!(out.stdout, format!("Created comment 10100 on PROJ-1\n{url} (server lab)\n"));
+    }
+}
+
+#[test]
+fn a_preview_of_an_issue_shows_all_and_sends_nothing() {
+    let server = answering(made_issue);
+    let body = file("preview-issue", "Done in build 7\n");
+    let head =
+        format!("Preview: nothing was sent. The same command with write sends this to server lab at {}/\n", server.url);
+    let fields = "New issue\nProject: OPS\nType: Bug\nTitle: Login fails\n";
+    for (args, shown) in [
+        ([&ISSUE[..], &[&body]].concat(), format!("{fields}\nDescription (Jira wiki markup):\nDone in build 7\n")),
+        (ISSUE[..8].to_vec(), fields.to_owned()),
+        (
+            [&ISSUE_COMMENT[..], &[&body]].concat(),
+            "New comment\nIssue: PROJ-1\n\nBody (Jira wiki markup):\nDone in build 7\n".to_owned(),
+        ),
+    ] {
+        let out = run("preview-issue", &lab(&server), &[&["preview"], &args[..]].concat());
+        done(&out);
+        assert_eq!(out.stdout, format!("{head}\n{shown}"));
+    }
+    assert_eq!(server.lines(), [""; 0]);
+}
+
+#[test]
 fn json_has_the_request_that_write_sends_and_the_answer() {
-    let body = file("same", "Done in [build 7](7.md)\n");
+    let plain = file("same-plain", "Done in build 7\n");
+    let link = file("same-link", "Done in [build 7](7.md)\n");
     let with_parent = [&PAGE[..6], &["--parent", "11", "--body-file"]].concat();
-    for (args, path, answer) in [
-        (&PAGE[..], "/rest/api/content", ok(made("page"))),
-        (&with_parent, "/rest/api/content", ok(made("page"))),
-        (&PAGE_COMMENT, "/rest/api/content", ok(made("comment"))),
+    let (none, lost) = (Value::Null, json!("relative link"));
+    for (args, body, path, answer, simplified) in [
+        (&PAGE[..], &link, "/rest/api/content", ok(made("page")), &lost),
+        (&with_parent, &plain, "/rest/api/content", ok(made("page")), &none),
+        (&PAGE_COMMENT, &link, "/rest/api/content", ok(made("comment")), &lost),
+        (&ISSUE, &plain, "/rest/api/2/issue", made_issue(), &none),
+        (&ISSUE_COMMENT, &plain, "/rest/api/2/issue/PROJ-1/comment", made_issue_comment(), &none),
     ] {
         let response: Value = serde_json::from_str(&answer.body).expect("JSON");
         let server = answering(move || status(answer.status, serde_json::from_str(&answer.body).expect("JSON")));
-        let call = |grade| json_of(&run("same", &lab(&server), &[&[grade], args, &[&body, "--json"]].concat()));
+        let call = |grade| json_of(&run("same", &lab(&server), &[&[grade], args, &[body, "--json"]].concat()));
 
         let preview = call("preview");
         assert_eq!(server.lines(), [""; 0]);
         let written = call("write");
         let url = format!("{}{path}", server.url);
         let request = json!({"method": "POST", "url": url, "body": sent(&server)});
-        assert_eq!(preview, json!({"server": "lab", "request": request, "simplified": "relative link"}));
+        assert_eq!(preview, json!({"server": "lab", "request": request, "simplified": simplified}));
         assert_eq!(server.lines().last(), Some(&format!("POST {path}")));
-        assert_eq!(written, json!({"server": "lab", "response": response, "simplified": "relative link"}));
+        assert_eq!(written, json!({"server": "lab", "response": response, "simplified": simplified}));
     }
 }
 
@@ -194,7 +268,7 @@ fn a_body_that_cannot_be_used_is_refused_unsent() {
         (file("deep", deep), ["write-deep.md", "nested"]),
     ] {
         for grade in ["preview", "write"] {
-            for command in [&PAGE[..], &PAGE_COMMENT] {
+            for command in [&PAGE[..], &PAGE_COMMENT, &ISSUE, &ISSUE_COMMENT] {
                 failed(&run("bad-body", &lab(&server), &[&[grade], command, &[&body]].concat()), 2, &words);
             }
         }
@@ -203,7 +277,7 @@ fn a_body_that_cannot_be_used_is_refused_unsent() {
 }
 
 #[test]
-fn a_target_that_names_no_page_is_refused_unsent() {
+fn a_target_that_names_no_page_or_issue_is_refused_unsent() {
     let server = answering(|| ok(made("page")));
     let body = file("bad-target", "Done in build 7");
     for grade in ["preview", "write"] {
@@ -211,6 +285,8 @@ fn a_target_that_names_no_page_is_refused_unsent() {
         failed(&run("bad-target", &lab(&server), &comment), 2, &["Notes", "page id"]);
         let create = [&[grade], &PAGE[..], &[&body, "--parent", "Home"]].concat();
         failed(&run("bad-target", &lab(&server), &create), 2, &["Home", "page id"]);
+        let comment = [grade, "issue", "comment", "PROJ-1/../..", "--body-file", &body];
+        failed(&run("bad-target", &lab(&server), &comment), 2, &["PROJ-1/../..", "issue key"]);
     }
     assert_eq!(server.lines(), [""; 0]);
 }
@@ -294,6 +370,8 @@ fn nothing_is_sent_without_a_login() {
         let server = Server::start(move |_, _| reply());
         let words = ["server lab does not accept the token ATLDC_LAB_CONFLUENCE_TOKEN"];
         failed(&write("login", &server), 3, &words);
+        let out = run("login", &lab(&server), &[&["write"], &ISSUE[..8]].concat());
+        failed(&out, 3, &["server lab does not accept the token ATLDC_LAB_JIRA_TOKEN"]);
         assert_eq!(posts(&server), 0);
     }
     let server = answering(|| status(401, json!({})));
@@ -354,6 +432,11 @@ fn a_refusal_of_the_server_has_its_code_and_reason() {
         assert!(!out.stderr.contains(UNSURE), "{}", out.stderr);
         assert_eq!(posts(&server), 1);
     }
+
+    let errors = json!({"errorMessages": [], "errors": {"issuetype": "The issue type selected is invalid."}});
+    let server = answering(move || status(400, errors.clone()));
+    let out = run("refusal", &lab(&server), &[&["write"], &ISSUE[..8]].concat());
+    failed(&out, 1, &["server lab answered 400: issuetype: The issue type selected is invalid."]);
 }
 
 #[test]

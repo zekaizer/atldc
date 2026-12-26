@@ -1,7 +1,7 @@
-use serde_json::Value;
+use serde_json::{Value, json};
 use url::Url;
 
-use crate::http::{Client, Failure};
+use crate::http::{Client, Failure, Post, below};
 use crate::parts::Long;
 
 /// The key in `target`, which is a key or the URL of an issue.
@@ -129,6 +129,32 @@ pub fn show_text(client: &Client<'_>, issue: &Value) -> Long {
         out += &format!("\n[{id}] {author}, {created}\n{body}\n");
     }
     Long { what: "issue", head, body: out, markdown: false }
+}
+
+pub fn create(base: &Url, project: &str, kind: &str, title: &str, description: Option<&str>) -> Post {
+    let mut fields = json!({"project": {"key": project}, "issuetype": {"name": kind}, "summary": title});
+    if let Some(description) = description {
+        fields["description"] = json!(description);
+    }
+    Post { url: below(base, &["rest", "api", "2", "issue"]), body: json!({"fields": fields}) }
+}
+
+pub fn comment(base: &Url, key: &str, body: &str) -> Post {
+    Post { url: below(base, &["rest", "api", "2", "issue", key, "comment"]), body: json!({"body": body}) }
+}
+
+/// The new issue and its URL. The answer does not have the title.
+pub fn made_issue_text(base: &Url, title: &str, made: &Value) -> String {
+    let key = made["key"].as_str().unwrap_or("-");
+    format!("issue {key} {title}\n{}", below(base, &["browse", key]))
+}
+
+/// The new comment on the issue `key` and its URL.
+pub fn made_comment_text(base: &Url, key: &str, made: &Value) -> String {
+    let id = made["id"].as_str().unwrap_or("-");
+    let mut url = below(base, &["browse", key]);
+    url.query_pairs_mut().append_pair("focusedCommentId", id);
+    format!("comment {id} on {key}\n{url}")
 }
 
 /// A field value as one would read it. `None` if the field is empty.

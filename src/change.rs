@@ -2,20 +2,35 @@
 
 use std::path::Path;
 
-use dc_markup::{Converted, Lost, markdown_to_storage};
+use dc_markup::{Converted, Lost, markdown_to_storage, markdown_to_wiki};
 use serde_json::{Value, json};
 
-use crate::cli::{Change, ChangePage};
-use crate::confluence;
+use crate::cli::{Change, ChangeIssue, ChangePage};
 use crate::http::{Client, Failure, Post};
 use crate::parts::Output;
 use crate::servers::Selected;
+use crate::{confluence, jira};
 
 /// Sends the change. Without a client, shows what would be sent.
 pub fn run(change: &Change, server: &Selected<'_>, client: Option<&Client<'_>>, json: bool) -> Result<Output, Failure> {
     let base = server.base;
     let printer = Printer { server, client, json };
     match change {
+        Change::Issue(ChangeIssue::Create { project, kind, title, body_file, .. }) => {
+            let body = body_file.as_ref().map(|file| read(file, markdown_to_wiki)).transpose()?;
+            let post = jira::create(base, project, kind, title, body.as_ref().map(|body| body.text.as_str()));
+            let description = body.as_ref().map_or(String::new(), |body| shown("Description", WIKI, body));
+            let about = format!("New issue\nProject: {project}\nType: {kind}\nTitle: {title}\n{description}");
+            let lost = body.map(|body| body.lost).unwrap_or_default();
+            printer.finish(&post, &lost, &about, |made| jira::made_issue_text(base, title, made))
+        }
+        Change::Issue(ChangeIssue::Comment { issue, body, .. }) => {
+            let key = jira::key(issue).map_err(Failure::refused)?;
+            let body = read(&body.body_file, markdown_to_wiki)?;
+            let post = jira::comment(base, &key, &body.text);
+            let about = format!("New comment\nIssue: {key}\n{}", shown("Body", WIKI, &body));
+            printer.finish(&post, &body.lost, &about, |made| jira::made_comment_text(base, &key, made))
+        }
         Change::Page(ChangePage::Create { space, title, parent, body, .. }) => {
             let parent = parent.as_ref().map(|parent| confluence::page(parent, base)).transpose();
             let parent = parent.map_err(Failure::refused)?;
@@ -33,10 +48,6 @@ pub fn run(change: &Change, server: &Selected<'_>, client: Option<&Client<'_>>, 
             let post = confluence::comment(base, &page, &body.text);
             let about = format!("New comment\nPage: {page}\n{}", shown("Body", STORAGE, &body));
             printer.finish(&post, &body.lost, &about, |made| confluence::made_text("comment", made))
-        }
-        Change::Issue(_) => {
-            let message = format!("this command is not implemented yet (server {}, {base})", server.name);
-            Err(Failure::new(Failure::OTHER, message))
         }
     }
 }
@@ -56,6 +67,7 @@ fn read(file: &Path, convert: fn(&str) -> Result<Converted, String>) -> Result<C
     Ok(body)
 }
 
+const WIKI: &str = "Jira wiki markup";
 const STORAGE: &str = "Confluence storage format";
 
 fn shown(what: &str, format: &str, body: &Converted) -> String {

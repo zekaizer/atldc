@@ -66,15 +66,10 @@ fn atldc(name: &str, config: Option<&str>, args: &[&str]) -> Out {
     }
 }
 
-/// The call was accepted and would go to `server`: it stops there for want of a token, or of an implementation, or it
-/// is a preview.
+/// The call was accepted and would go to `server`: it stops there for want of a token, or it is a preview.
 #[track_caller]
 fn reaches(out: &Out, server: &str) {
-    let (text, stop) = match out.code {
-        Some(0) => (&out.stdout, "nothing was sent"),
-        Some(2) => (&out.stderr, "no token"),
-        _ => (&out.stderr, "not implemented yet"),
-    };
+    let (text, stop) = if out.code == Some(2) { (&out.stderr, "no token") } else { (&out.stdout, "nothing was sent") };
     assert!(text.contains(stop), "code {:?}, stderr: {}", out.code, out.stderr);
     let named = text.split_once("server ").and_then(|(_, rest)| rest.split([' ', ',', ';']).next());
     assert_eq!(named, Some(server), "{text}");
@@ -324,9 +319,11 @@ fn a_missing_env_file_is_named() {
 
 #[test]
 fn a_preview_needs_no_token() {
-    let args = ["preview", "page", "comment", "123456", "--body-file", "note.md", "--server", "lab"];
-    let out = atldc("preview", Some(TWO), &args);
-    assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""));
+    for target in [["page", "comment", "123456"], ["issue", "comment", "PROJ-1"]] {
+        let args = [&["preview"], &target[..], &["--body-file", "note.md", "--server", "lab"]].concat();
+        let out = atldc("preview", Some(TWO), &args);
+        assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""));
+    }
 }
 
 #[test]
