@@ -224,6 +224,13 @@ fn is_block(node: &Node) -> bool {
     }
 }
 
+/// Whether the server makes the text of an element that is a part of a line.
+fn is_drawn(node: &Node) -> bool {
+    let Node::Element(element) = node else { return false };
+    let is_macro = element.macro_name().is_some() && !is_block(node);
+    is_macro || matches!(element.name.as_str(), "ac:link" | "ac:emoticon" | "time")
+}
+
 /// A page, a file, a user or another thing that a link, an image or a parameter names.
 fn is_resource(node: &Node) -> bool {
     matches!(node, Node::Element(element) if element.name.starts_with("ri:"))
@@ -889,6 +896,14 @@ impl Writer<'_> {
             match node {
                 Node::Text(text) => code.push_str(text),
                 Node::Element(element) if element.name == "br" => code.push('\n'),
+                Node::Element(element) if is_drawn(node) => {
+                    let mut line = Line::default();
+                    self.inline(&mut line, node);
+                    if element.name == "ac:link" && line.has_target() {
+                        self.lost.add("link in code");
+                    }
+                    code.push_str(&line.shown());
+                }
                 Node::Element(element) => {
                     let is_line = is_block(node) || matches!(element.name.as_str(), "li" | "tr");
                     let end_line = |code: &mut String| {
@@ -901,7 +916,7 @@ impl Writer<'_> {
                     if element.attribute("href").is_some_and(|target| target != element.text()) {
                         self.lost.add("link in code");
                     }
-                    if element.name == "img" {
+                    if matches!(element.name.as_str(), "img" | "ac:image") {
                         self.lost.add("image in code");
                     }
                     self.code_text(code, &element.children);
@@ -1613,6 +1628,30 @@ mod tests {
         let unnamed = "<ac:parameter ac:name=\"\">java</ac:parameter><ac:plain-text-body>a</ac:plain-text-body>";
         check(&macro_of("code", unnamed), "```java\na\n```");
         check(&macro_of("noformat", unnamed), "```\na\n```");
+    }
+
+    /// The style "preformatted" of the editor takes a mention, a link to a page, a date or a status.
+    #[test]
+    fn what_the_server_draws_in_preformatted_text_is_text() {
+        let page = "<ri:page ri:content-title=\"A *b*\"/>";
+        let body = "<ac:plain-text-link-body><![CDATA[c]]></ac:plain-text-link-body>";
+        let status =
+            "<ac:parameter ac:name=\"colour\">Red</ac:parameter><ac:parameter ac:name=\"title\">DONE</ac:parameter>";
+        for (inside, expected, lost) in [
+            (format!("<ac:link>{page}</ac:link>"), "A *b*", "link in code"),
+            (format!("<ac:link>{page}{body}</ac:link>"), "c", "link in code"),
+            ("<ac:link><ri:user ri:username=\"kim\"/></ac:link>".to_owned(), "@kim", "user link"),
+            ("<time datetime=\"2026-12-27\"/>".to_owned(), "2026-12-27", "date"),
+            (macro_of("status", status), "[DONE]", "status"),
+            (
+                macro_of("jira", "<ac:parameter ac:name=\"key\">A-1</ac:parameter>"),
+                "[macro jira: key=A-1]",
+                "macro jira",
+            ),
+            ("<ac:emoticon ac:name=\"tick\"/>".to_owned(), ":tick:", "emoticon"),
+        ] {
+            check_lost(&format!("<pre>a  {inside}\nb</pre>"), &format!("```\na  {expected}\nb\n```"), &[(lost, 1)]);
+        }
     }
 
     /// An editor keeps the element that a pasted line of code has.

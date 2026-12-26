@@ -185,6 +185,22 @@ impl Line {
         self.open.push((!target.is_empty()).then(|| Mark::Link(self.added, target.to_owned(), title.to_owned())));
     }
 
+    pub fn has_target(&self) -> bool {
+        self.pieces.iter().any(|piece| matches!(piece, Piece::LinkStart))
+    }
+
+    /// The text without a mark, for code.
+    pub fn shown(&self) -> String {
+        let shown = |piece: &Piece| match piece {
+            Piece::Text(text) | Piece::Code(text) | Piece::Url(text) => text.clone(),
+            Piece::Break => " ".to_owned(),
+            Piece::Image { alt, .. } => alt.clone(),
+            Piece::Note(number) => format!("[{number}]"),
+            Piece::Start(_) | Piece::End(_) | Piece::LinkStart | Piece::LinkEnd { .. } => String::new(),
+        };
+        self.pieces.iter().map(shown).collect()
+    }
+
     pub fn in_link(&self) -> bool {
         self.open.iter().flatten().any(|open| matches!(open, Mark::Link(..)))
     }
