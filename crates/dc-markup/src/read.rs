@@ -654,14 +654,14 @@ impl Writer<'_> {
             nodes.next().filter(|first| nodes.all(|align| align == *first)).flatten()
         };
         let align = alignment(cell).or_else(of_paragraphs);
+        let around = self.around.len();
         self.around.extend(is_bold.then_some(Style::Strong));
+        self.around.extend(styles(cell));
         let mut line = self.new_line();
         (self.place, self.alignment) = ("a table cell", align);
         self.flat(&mut line, &cell.children);
         (self.place, self.alignment) = ("", None);
-        if is_bold {
-            self.around.pop();
-        }
+        self.around.truncate(around);
         (self.written(&finish(line), Role::Cell), align)
     }
 
@@ -2039,6 +2039,24 @@ mod tests {
         check(
             "<em><table><tbody><tr><th>A</th><td>1</td></tr></tbody></table></em>",
             "|  |  |\n| --- | --- |\n| _**A**_ | *1* |",
+        );
+    }
+
+    /// A cell of Excel has the line through its text as a style of its own.
+    #[test]
+    fn a_line_through_a_cell_is_kept() {
+        let cell =
+            |name: &str, line: &str, text: &str| format!("<{name} style=\"text-decoration: {line};\">{text}</{name}>");
+        let row = [
+            cell("td", "line-through", "<p>a</p><p>b</p>"),
+            cell("td", "underline", "c"),
+            cell("th", "line-through", "d"),
+            cell("td", "line-through", ""),
+            "<td>e</td>".to_owned(),
+        ];
+        check(
+            &format!("<table><tbody><tr>{}</tr></tbody></table>", row.concat()),
+            "|  |  |  |  |  |\n| --- | --- | --- | --- | --- |\n| ~~a<br>b~~ | <u>c</u> | **~~d~~** |  | e |",
         );
     }
 
