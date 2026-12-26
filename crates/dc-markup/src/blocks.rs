@@ -573,7 +573,14 @@ mod tests {
         let heading = || Block::Heading(1, vec![text("a #")]);
         let callout =
             || Block::Callout { kind: Kind::Note, title: vec![text("[a]: *b*")], body: vec![paragraph("[a]")] };
+        let nested =
+            |line| vec![Block::List { ordered: false, items: vec![vec![Block::Paragraph(line), list(false)]] }];
         for (blocks, markdown) in [
+            (nested(vec![text("<name>")]), "- \\<name>\n  - a"),
+            (nested(vec![text("<T a=\">\">")]), "- \\<T a=\">\">\n  - a"),
+            (nested(vec![text("<a> b")]), "- \\<a> b\n  - a"),
+            (nested(vec![text("a <name>")]), "- a <name>\n  - a"),
+            (nested(vec![image("300", None)]), "- <img src=\"attachment:a.png\" alt=\"300\">\n\n  - a"),
             (vec![list(false), list(false), list(false)], "- a\n\n* a\n\n- a"),
             (vec![list(true), list(true)], "1. a\n\n1) a"),
             (vec![task()], "- [ ]\n  - a"),

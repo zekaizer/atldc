@@ -1093,23 +1093,37 @@ pub(crate) fn join(parts: &[Part], is_tight: bool) -> String {
                     Shape::List { interrupts: false, .. }
                 )
         );
-        let is_changed = before.is_some_and(|before| {
-            // Alone in its line a tag makes the lines after it HTML.
-            let tag: Vec<char> = before.text.strip_prefix('<').unwrap_or_default().chars().collect();
-            let is_tag = name(&tag).is_some_and(|(_, rest)| matches!(rest.first(), Some(' ' | '/' | '>')));
-            is_tag && before.text.find('>') == Some(before.text.len() - 1)
-                // The parser takes the backslash out of a `\|` in the line before a table.
-                || matches!(part.shape, Shape::Table) && before.text.contains("\\|")
-        });
+        // The parser takes the backslash out of a `\|` in the line before a table.
+        let mut is_apart = !is_tight
+            || runs_on
+            || matches!(part.shape, Shape::Table) && before.is_some_and(|before| before.text.contains("\\|"));
+        if let Some(before) = before.filter(|_| !is_apart)
+            && let Some(tag) = lone_tag(&before.text)
+        {
+            // It would make the lines after it HTML.
+            if is_known(&tag) {
+                is_apart = true;
+            } else {
+                text.insert(text.len() - before.text.len(), '\\');
+            }
+        }
         text += match before {
             None => "",
-            Some(_) if is_tight && !runs_on && !is_changed => "\n",
-            Some(_) => "\n\n",
+            Some(_) if is_apart => "\n\n",
+            Some(_) => "\n",
         };
         text += &part.text;
         before = Some(part);
     }
     text
+}
+
+/// The name of the tag that a block of text consists of. With an unknown one, more of them can be there.
+fn lone_tag(text: &str) -> Option<String> {
+    let inside: Vec<char> = text.strip_prefix('<')?.strip_suffix('>')?.chars().collect();
+    let (name, rest) = name(&inside)?;
+    let is_one = !rest.contains(&'>') || !is_known(&name);
+    (is_one && matches!(rest.first(), None | Some(' ' | '/' | '>'))).then_some(name)
 }
 
 /// The sign of a list right after one with the sign `before`, with which it would be one list.
