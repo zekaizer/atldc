@@ -53,7 +53,7 @@ pub fn parse(markdown: &str, svg: &dyn Fn(&str) -> Option<String>) -> Result<(Ve
             break;
         }
     }
-    let source = keep_text(&source);
+    let source = keep_text(&source, &mark);
     let arena = Arena::new();
     let root = parse_document(&arena, &source, &options());
     if depth(root) > LEVELS {
@@ -154,8 +154,8 @@ fn options() -> Options<'static> {
 }
 
 /// Escapes what is the definition of a link by the rules of Markdown but reads as text, like `[INFO]: done`. It has no
-/// URL, and no link uses it. A mark of `cut` is no URL.
-fn keep_text(source: &str) -> String {
+/// URL, and no link uses it. A mark of `cut` is no URL, and what has one in it became a definition only by the cut.
+fn keep_text(source: &str, mark: &str) -> String {
     let arena = Arena::new();
     let root = parse_document(&arena, source, &options());
     let used = references(root);
@@ -163,11 +163,12 @@ fn keep_text(source: &str) -> String {
     let (mut text, mut done) = (String::new(), 0);
     for node in root.descendants() {
         let node = node.data();
-        if let NodeValue::LinkReferenceDefinition(definition) = &node.value
-            && !used.contains(&definition.normalized_label)
+        let NodeValue::LinkReferenceDefinition(definition) = &node.value else { continue };
+        let is_unused = !used.contains(&definition.normalized_label)
             && !matches!(definition.url.as_str(), "" | "#")
-            && scheme(&definition.url).is_none_or(|scheme| scheme == "svg")
-        {
+            && scheme(&definition.url).is_none_or(|scheme| scheme == "svg");
+        let has_mark = definition.title.contains(mark) || definition.url.find(mark).is_some_and(|place| place > 0);
+        if is_unused || has_mark {
             let place = lines[node.sourcepos.start.line - 1] + node.sourcepos.start.column - 1;
             text.extend([&source[done..place], "\\"]);
             done = place;

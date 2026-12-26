@@ -1576,5 +1576,21 @@
     "markdown": "| a |\n|---|\n| b\\\\| c |",
     "storage": "<table><thead><tr><th>a</th></tr></thead><tbody><tr><td>b\\</td></tr></tbody></table>",
     "lost": "table cell"
+  },
+  {
+    "name": "svg-that-makes-a-link-definition",
+    "markdown": "[a]: https://x.y/<svg a='b'></svg>\n\n[c]: https://x.y/d.png \"<svg a=\"b\"></svg>\"\n\n[a] [a] ![e][c]",
+    "storage": "<p>[a]: <a href=\"https://x.y/\">https://x.y/</a><ac:image ac:width=\"300\"><ri:attachment ri:filename=\"image-9b4fa0bce84a1772.svg\" /></ac:image></p><p>[c]: <a href=\"https://x.y/d.png\">https://x.y/d.png</a> &quot;<ac:image ac:width=\"300\"><ri:attachment ri:filename=\"image-e9c7681108c0b566.svg\" /></ac:image>&quot;</p><p>[a] [a] ![e][c]</p>",
+    "lost": "",
+    "images": [
+      [
+        "image-9b4fa0bce84a1772.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" a='b'></svg>"
+      ],
+      [
+        "image-e9c7681108c0b566.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" a=\"b\"></svg>"
+      ]
+    ]
   }
 ]
