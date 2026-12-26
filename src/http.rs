@@ -132,11 +132,15 @@ impl<'a> Client<'a> {
 
     /// Creates what `post` has.
     pub fn post(&self, post: &Post) -> Result<Value, Failure> {
-        self.change(|| self.agent.post(post.url.as_str()).content_type("application/json"), &post.body.to_string())
+        self.change(
+            || self.agent.post(post.url.as_str()).content_type("application/json"),
+            &post.body.to_string(),
+            has_id,
+        )
     }
 
     pub fn put(&self, url: &Url, body: &Value) -> Result<Value, Failure> {
-        self.change(|| self.agent.put(url.as_str()).content_type("application/json"), &body.to_string())
+        self.change(|| self.agent.put(url.as_str()).content_type("application/json"), &body.to_string(), has_id)
     }
 
     /// Attaches `image` to what has its attachments at `url`.
@@ -155,12 +159,18 @@ impl<'a> Client<'a> {
             let request = self.agent.post(url.as_str()).header("X-Atlassian-Token", "no-check");
             request.content_type(format!("multipart/form-data; boundary={boundary}"))
         };
-        self.change(request, &body)
+        // Jira gives a list, and Confluence one in `results`.
+        self.change(request, &body, |made| made.is_array() || made["results"].is_array())
     }
 
     /// Asks who the user is before the first change: a server that ignores the token could let anyone write. Nothing is
-    /// asked after a change, as a failure would then hide that it worked. The answer names what was made.
-    fn change(&self, request: impl Fn() -> RequestBuilder<WithBody>, body: &str) -> Result<Value, Failure> {
+    /// asked after a change, as a failure would then hide that it worked. `names` says if an answer names what was made.
+    fn change(
+        &self,
+        request: impl Fn() -> RequestBuilder<WithBody>,
+        body: &str,
+        names: fn(&Value) -> bool,
+    ) -> Result<Value, Failure> {
         if !self.known.get() {
             self.ask(&self.me())?;
             self.known.set(true);
@@ -177,8 +187,7 @@ impl<'a> Client<'a> {
         // A 5xx can come from a proxy that did not wait for the server, or from a step after the change.
         let unsure = matches!(response.status().as_u16(), 200..300 | 500..);
         let made = self.answer(response).map_err(|failure| Failure { unsure, ..failure })?;
-        // For attachments Jira gives a list, and Confluence one in `results`.
-        if !made["id"].is_string() && !made.is_array() && !made["results"].is_array() {
+        if !names(&made) {
             let message = format!("the answer of server {} does not name what was created", self.server);
             return Err(Failure { unsure: true, ..Failure::new(Failure::OTHER, message) });
         }
@@ -300,6 +309,11 @@ pub fn below(base: &Url, path: &[&str]) -> Url {
     let path = path.iter().map(|segment| format!("/{}", utf8_percent_encode(segment, PLAIN)));
     url.set_path(&(start.to_owned() + &path.collect::<String>()));
     url
+}
+
+/// Each issue, page and comment that is made or changed comes back with its id.
+fn has_id(made: &Value) -> bool {
+    made["id"].is_string()
 }
 
 /// Whether the error came before there was a connection, so that the server cannot have seen the request.
