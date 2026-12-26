@@ -80,7 +80,7 @@ type Mark = Option<Style>;
 
 /// The tag of a macro.
 struct Tag {
-    /// In lower case.
+    /// As it is written: an end tag in other letters ends nothing.
     name: String,
     parameters: Option<String>,
     /// The place behind it.
@@ -135,7 +135,7 @@ fn tag(text: &[char], curls: &[usize], start: usize, end: usize) -> Option<Tag> 
     let inside: String = text[start + 1..close].iter().collect();
     let (name, parameters) = inside.split_once(':').map_or((inside.as_str(), None), |(name, rest)| (name, Some(rest)));
     // One line break can be in a name, a blank line cannot.
-    let name = if name.contains("\n\n") { name.to_owned() } else { name.replace('\n', "") }.to_lowercase();
+    let name = if name.contains("\n\n") { name.to_owned() } else { name.replace('\n', "") };
     Some(Tag { name, parameters: parameters.map(str::to_owned), end: close + 1 })
 }
 
@@ -177,6 +177,7 @@ impl Reader<'_> {
         let ends = self.ends.get(&name).map_or(&[][..], Vec::as_slice);
         let close = ends[ends.partition_point(|(place, _)| *place < open)..].first().copied();
         let close = close.filter(|(_, end)| *end <= limit);
+        let name = name.to_lowercase();
         let (body, end) = close.unwrap_or((open, open));
         let options = &one_line(parameters.as_deref().unwrap_or_default());
         if name == "anchor" {

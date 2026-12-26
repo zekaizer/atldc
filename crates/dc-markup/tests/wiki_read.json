@@ -229,8 +229,14 @@
   },
   {
     "name": "code",
-    "wiki": "{code}\na\n\n  b\n{code}\n{code:java}x{code}\n{CODE:c#}\ny\n{Code}",
+    "wiki": "{code}\na\n\n  b\n{code}\n{code:java}x{code}\n{CODE:c#}\ny\n{CODE}",
     "markdown": "```\na\n\n  b\n```\n\n```java\nx\n```\n\n```c#\ny\n```",
+    "lost": ""
+  },
+  {
+    "name": "code-end-in-other-letters",
+    "wiki": "{code}\na\n{CODE}\nb\n{code}\n{CODE:c#}\ny\n{Code}",
+    "markdown": "```\na\n{CODE}\nb\n```\n\n```c#\n\n```\n\ny\n\n```\n\n```",
     "lost": ""
   },
   {
