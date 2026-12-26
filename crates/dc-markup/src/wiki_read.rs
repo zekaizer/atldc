@@ -628,6 +628,9 @@ impl Reader<'_> {
         trim(&mut line);
         let text = |text: &str| Piece::Done(Part::Inline(Inline::Text(text.to_owned())));
         let inline = |inline| Piece::Done(Part::Inline(inline));
+        if !title.is_empty() && !matches!(to, To::Target(..)) {
+            self.lost.add("link title");
+        }
         let mut pieces = match to {
             // The server shows the name of the user in place of the text.
             To::User(name) => {

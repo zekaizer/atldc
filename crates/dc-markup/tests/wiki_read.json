@@ -504,6 +504,12 @@
     "lost": "issue link"
   },
   {
+    "name": "title-of-an-issue-link",
+    "wiki": "[글|ABC-1|제목] [ABC-1|ABC-1|제목] [글|~kim|제목] [ABC-1|ABC-1|smart-link]",
+    "markdown": "글 (ABC-1) ABC-1 @kim ABC-1",
+    "lost": "issue link, link title (3), user link"
+  },
+  {
     "name": "no-links",
     "wiki": "[INFO] [a|b] [ c|https://x.y] [글|../b] [x *y* z]",
     "markdown": "[INFO] [a|b] [ c|https\\://x.y] [글|../b] [x \\*y* z]",
