@@ -1,0 +1,398 @@
+[
+  {
+    "name": "headings",
+    "markdown": "# 하나\n\n## 둘 `c` *e*\n\n### 셋\n\n#### 넷\n\n##### 다섯\n\n###### 여섯",
+    "storage": "<h1>하나</h1><h2>둘 <code>c</code> <em>e</em></h2><h3>셋</h3><h4>넷</h4><h5>다섯</h5><h6>여섯</h6>",
+    "lost": ""
+  },
+  {
+    "name": "heading-setext",
+    "markdown": "제목\n===\n\n작은 제목\n---",
+    "storage": "<h1>제목</h1><h2>작은 제목</h2>",
+    "lost": ""
+  },
+  {
+    "name": "paragraphs",
+    "markdown": "첫 문단\n\n둘째 문단",
+    "storage": "<p>첫 문단</p><p>둘째 문단</p>",
+    "lost": ""
+  },
+  {
+    "name": "break-soft",
+    "markdown": "a\nb",
+    "storage": "<p>a<br />b</p>",
+    "lost": ""
+  },
+  {
+    "name": "break-hard",
+    "markdown": "a  \nb\\\nc",
+    "storage": "<p>a<br />b<br />c</p>",
+    "lost": ""
+  },
+  {
+    "name": "emphasis",
+    "markdown": "*a* **b** ***c*** ~~d~~ 가**나**다",
+    "storage": "<p><em>a</em> <strong>b</strong> <em><strong>c</strong></em> <del>d</del> 가<strong>나</strong>다</p>",
+    "lost": ""
+  },
+  {
+    "name": "escapes",
+    "markdown": "\\*a\\* a_b_c 2 * 3 * 4 A & B < C \"q\"",
+    "storage": "<p>*a* a_b_c 2 * 3 * 4 A &amp; B &lt; C &quot;q&quot;</p>",
+    "lost": ""
+  },
+  {
+    "name": "code-inline",
+    "markdown": "`a < b && c` `` a`b `` `x]]>y` `&amp;` `a  b`",
+    "storage": "<p><code>a &lt; b &amp;&amp; c</code> <code>a`b</code> <code>x]]&gt;y</code> <code>&amp;amp;</code> <code>a  b</code></p>",
+    "lost": ""
+  },
+  {
+    "name": "code-block-language",
+    "markdown": "```rust\nlet v: Vec<u8> = a && b;\n\n\tx\n```",
+    "storage": "<ac:structured-macro ac:name=\"code\"><ac:parameter ac:name=\"language\">rust</ac:parameter><ac:plain-text-body><![CDATA[let v: Vec<u8> = a && b;\n\n\tx]]></ac:plain-text-body></ac:structured-macro>",
+    "lost": ""
+  },
+  {
+    "name": "code-block-plain",
+    "markdown": "```\nplain <b> & \n```",
+    "storage": "<ac:structured-macro ac:name=\"code\"><ac:parameter ac:name=\"language\">text</ac:parameter><ac:plain-text-body><![CDATA[plain <b> & ]]></ac:plain-text-body></ac:structured-macro>",
+    "lost": ""
+  },
+  {
+    "name": "code-block-indented",
+    "markdown": "    a\n      b",
+    "storage": "<ac:structured-macro ac:name=\"code\"><ac:parameter ac:name=\"language\">text</ac:parameter><ac:plain-text-body><![CDATA[a\n  b]]></ac:plain-text-body></ac:structured-macro>",
+    "lost": ""
+  },
+  {
+    "name": "code-block-unknown",
+    "markdown": "```no-such-lang\na\n```",
+    "storage": "<ac:structured-macro ac:name=\"code\"><ac:parameter ac:name=\"language\">no-such-lang</ac:parameter><ac:plain-text-body><![CDATA[a]]></ac:plain-text-body></ac:structured-macro>",
+    "lost": ""
+  },
+  {
+    "name": "code-block-info-rest",
+    "markdown": "```js title=\"a.js\" {1,3}\na\n```",
+    "storage": "<ac:structured-macro ac:name=\"code\"><ac:parameter ac:name=\"language\">js</ac:parameter><ac:plain-text-body><![CDATA[a]]></ac:plain-text-body></ac:structured-macro>",
+    "lost": "code block option"
+  },
+  {
+    "name": "code-block-cdata-end",
+    "markdown": "```xml\n<![CDATA[a]]>\n```",
+    "storage": "<ac:structured-macro ac:name=\"code\"><ac:parameter ac:name=\"language\">xml</ac:parameter><ac:plain-text-body><![CDATA[<![CDATA[a]]]]><![CDATA[>]]></ac:plain-text-body></ac:structured-macro>",
+    "lost": ""
+  },
+  {
+    "name": "code-block-empty",
+    "markdown": "```sh\n```",
+    "storage": "<ac:structured-macro ac:name=\"code\"><ac:parameter ac:name=\"language\">sh</ac:parameter><ac:plain-text-body><![CDATA[]]></ac:plain-text-body></ac:structured-macro>",
+    "lost": ""
+  },
+  {
+    "name": "list-nested",
+    "markdown": "- a\n  - b\n    1. c\n- d",
+    "storage": "<ul><li>a<ul><li>b<ol><li>c</li></ol></li></ul></li><li>d</li></ul>",
+    "lost": ""
+  },
+  {
+    "name": "list-start",
+    "markdown": "3. a\n4. b",
+    "storage": "<ol><li>a</li><li>b</li></ol>",
+    "lost": "list start number"
+  },
+  {
+    "name": "list-loose",
+    "markdown": "- a\n\n- b\n\n  c",
+    "storage": "<ul><li><p>a</p></li><li><p>b</p><p>c</p></li></ul>",
+    "lost": ""
+  },
+  {
+    "name": "list-with-blocks",
+    "markdown": "1. a\n\n   ```sh\n   ls\n   ```\n\n   > q\n\n2. b",
+    "storage": "<ol><li><p>a</p><ac:structured-macro ac:name=\"code\"><ac:parameter ac:name=\"language\">sh</ac:parameter><ac:plain-text-body><![CDATA[ls]]></ac:plain-text-body></ac:structured-macro><blockquote><p>q</p></blockquote></li><li><p>b</p></li></ol>",
+    "lost": ""
+  },
+  {
+    "name": "tasks",
+    "markdown": "- [x] a\n- [ ] b\n  - [ ] c",
+    "storage": "<ac:task-list><ac:task><ac:task-id>1</ac:task-id><ac:task-status>complete</ac:task-status><ac:task-body>a</ac:task-body></ac:task><ac:task><ac:task-id>2</ac:task-id><ac:task-status>incomplete</ac:task-status><ac:task-body>b<ac:task-list><ac:task><ac:task-id>3</ac:task-id><ac:task-status>incomplete</ac:task-status><ac:task-body>c</ac:task-body></ac:task></ac:task-list></ac:task-body></ac:task></ac:task-list>",
+    "lost": ""
+  },
+  {
+    "name": "tasks-loose",
+    "markdown": "- [ ] a\n\n- [x] b\n\n  c",
+    "storage": "<ac:task-list><ac:task><ac:task-id>1</ac:task-id><ac:task-status>incomplete</ac:task-status><ac:task-body><p>a</p></ac:task-body></ac:task><ac:task><ac:task-id>2</ac:task-id><ac:task-status>complete</ac:task-status><ac:task-body><p>b</p><p>c</p></ac:task-body></ac:task></ac:task-list>",
+    "lost": ""
+  },
+  {
+    "name": "tasks-with-list",
+    "markdown": "- [ ] a\n  - b `c`",
+    "storage": "<ac:task-list><ac:task><ac:task-id>1</ac:task-id><ac:task-status>incomplete</ac:task-status><ac:task-body>a<ul><li>b <code>c</code></li></ul></ac:task-body></ac:task></ac:task-list>",
+    "lost": ""
+  },
+  {
+    "name": "tasks-in-list",
+    "markdown": "- a\n  - [x] b",
+    "storage": "<ul><li>a<ac:task-list><ac:task><ac:task-id>1</ac:task-id><ac:task-status>complete</ac:task-status><ac:task-body>b</ac:task-body></ac:task></ac:task-list></li></ul>",
+    "lost": ""
+  },
+  {
+    "name": "tasks-mixed",
+    "markdown": "- [x] a\n- [ ] b\n- c",
+    "storage": "<ul><li>☑ a</li><li>☐ b</li><li>c</li></ul>",
+    "lost": "checkbox (2)"
+  },
+  {
+    "name": "tasks-ordered",
+    "markdown": "1. [ ] a",
+    "storage": "<ol><li>☐ a</li></ol>",
+    "lost": "checkbox"
+  },
+  {
+    "name": "quote",
+    "markdown": "> a\n>\n> > b\n>\n> - c",
+    "storage": "<blockquote><p>a</p><blockquote><p>b</p></blockquote><ul><li>c</li></ul></blockquote>",
+    "lost": ""
+  },
+  {
+    "name": "quote-with-code",
+    "markdown": "> a\n>\n> ```sh\n> ls\n> ```",
+    "storage": "<blockquote><p>a</p><ac:structured-macro ac:name=\"code\"><ac:parameter ac:name=\"language\">sh</ac:parameter><ac:plain-text-body><![CDATA[ls]]></ac:plain-text-body></ac:structured-macro></blockquote>",
+    "lost": ""
+  },
+  {
+    "name": "table",
+    "markdown": "| a | b | c |\n| --- | :-: | --: |\n| 1 | `x\\|y` | p<br>q |\n|  | **z** | A \\| B |",
+    "storage": "<table><thead><tr><th>a</th><th style=\"text-align: center;\">b</th><th style=\"text-align: right;\">c</th></tr></thead><tbody><tr><td>1</td><td style=\"text-align: center;\"><code>x|y</code></td><td style=\"text-align: right;\">p<br />q</td></tr><tr><td></td><td style=\"text-align: center;\"><strong>z</strong></td><td style=\"text-align: right;\">A | B</td></tr></tbody></table>",
+    "lost": ""
+  },
+  {
+    "name": "table-left",
+    "markdown": "| a |\n| :-- |\n| 1 |",
+    "storage": "<table><thead><tr><th style=\"text-align: left;\">a</th></tr></thead><tbody><tr><td style=\"text-align: left;\">1</td></tr></tbody></table>",
+    "lost": ""
+  },
+  {
+    "name": "link-web",
+    "markdown": "[글 *기울임*](https://example.invalid/?a=1&b=2 \"제목 \\\"q\\\"\")",
+    "storage": "<p><a href=\"https://example.invalid/?a=1&amp;b=2\">글 <em>기울임</em></a></p>",
+    "lost": "link title"
+  },
+  {
+    "name": "link-autolink",
+    "markdown": "<https://example.invalid/a_b> https://example.invalid/c?d=1&e=2. www.example.invalid",
+    "storage": "<p><a href=\"https://example.invalid/a_b\">https://example.invalid/a_b</a> <a href=\"https://example.invalid/c?d=1&amp;e=2\">https://example.invalid/c?d=1&amp;e=2</a>. <a href=\"http://www.example.invalid\">www.example.invalid</a></p>",
+    "lost": ""
+  },
+  {
+    "name": "link-mail",
+    "markdown": "<user@example.invalid> [글](mailto:user@example.invalid)",
+    "storage": "<p><a href=\"mailto:user@example.invalid\">user@example.invalid</a> <a href=\"mailto:user@example.invalid\">글</a></p>",
+    "lost": ""
+  },
+  {
+    "name": "link-dropped-scheme",
+    "markdown": "[전화](tel:+82) [x](javascript:x)",
+    "storage": "<p>전화 x</p>",
+    "lost": "link javascript:, link tel:"
+  },
+  {
+    "name": "link-reference",
+    "markdown": "[글][r]\n\n[r]: https://example.invalid/",
+    "storage": "<p><a href=\"https://example.invalid/\">글</a></p>",
+    "lost": ""
+  },
+  {
+    "name": "link-relative",
+    "markdown": "[설계](docs/design.md) [위](../a.md#b)",
+    "storage": "<p>설계 위</p>",
+    "lost": "relative link (2)"
+  },
+  {
+    "name": "rule",
+    "markdown": "a\n\n---\n\nb",
+    "storage": "<p>a</p><hr /><p>b</p>",
+    "lost": ""
+  },
+  {
+    "name": "html-unbalanced",
+    "markdown": "a <b>c",
+    "storage": "<p>a &lt;b&gt;c</p>",
+    "lost": ""
+  },
+  {
+    "name": "html-unknown",
+    "markdown": "Vec<String> 와 <foo>a</foo>",
+    "storage": "<p>Vec&lt;String&gt; 와 &lt;foo&gt;a&lt;/foo&gt;</p>",
+    "lost": ""
+  },
+  {
+    "name": "html-storage-macro",
+    "markdown": "<ac:structured-macro ac:name=\"toc\" /> <ac:link>",
+    "storage": "<p>&lt;ac:structured-macro ac:name=&quot;toc&quot; /&gt; &lt;ac:link&gt;</p>",
+    "lost": ""
+  },
+  {
+    "name": "entities",
+    "markdown": "&copy; &eacute; &mdash; &#x41; &nbsp;a &amp;lt; &nosuch;",
+    "storage": "<p>© é — A  a &amp;lt; &amp;nosuch;</p>",
+    "lost": ""
+  },
+  {
+    "name": "control-characters",
+    "markdown": "a\bb\u001b[0m\fc",
+    "storage": "<p>ab[0mc</p>",
+    "lost": "control character (3)"
+  },
+  {
+    "name": "emoji",
+    "markdown": "완료 ✅ 🚀 👩‍💻 🇰🇷",
+    "storage": "<p>완료 ✅ 🚀 👩‍💻 🇰🇷</p>",
+    "lost": ""
+  },
+  {
+    "name": "read-status",
+    "markdown": "상태 [DONE]",
+    "storage": "<p>상태 [DONE]</p>",
+    "lost": ""
+  },
+  {
+    "name": "read-user",
+    "markdown": "@admin 과 @Override",
+    "storage": "<p>@admin 과 @Override</p>",
+    "lost": ""
+  },
+  {
+    "name": "read-user-key",
+    "markdown": "@2c928083a2ab217401a2ab2318780000 @관리자|2c928083a2ab217401a2ab2318780000",
+    "storage": "<p>@2c928083a2ab217401a2ab2318780000 @관리자|2c928083a2ab217401a2ab2318780000</p>",
+    "lost": ""
+  },
+  {
+    "name": "read-emoticon",
+    "markdown": ":tick: :rocket: 10:30:45",
+    "storage": "<p>:tick: :rocket: 10:30:45</p>",
+    "lost": ""
+  },
+  {
+    "name": "emphasis-before-a-particle",
+    "markdown": "**설정(config)**은 **`code`**는 *기울임(a)*도 ~~취소(b)~~는",
+    "storage": "<p><strong>설정(config)</strong>은 <strong><code>code</code></strong>는 <em>기울임(a)</em>도 <del>취소(b)</del>는</p>",
+    "lost": ""
+  },
+  {
+    "name": "single-tildes",
+    "markdown": "10~20개, 30~40개 ~a~ H~2~O",
+    "storage": "<p>10~20개, 30~40개 ~a~ H~2~O</p>",
+    "lost": ""
+  },
+  {
+    "name": "angle-brackets-that-look-like-a-link",
+    "markdown": "<std::string> std::vector<int> <항상 / 일부> <tel:1>",
+    "storage": "<p>&lt;std::string&gt; std::vector&lt;int&gt; &lt;항상 / 일부&gt; &lt;tel:1&gt;</p>",
+    "lost": ""
+  },
+  {
+    "name": "windows-lines",
+    "markdown": "﻿a\r\nb\r\n\r\n```sh\r\nx\r\ny\r\n```\r\n",
+    "storage": "<p>a<br />b</p><ac:structured-macro ac:name=\"code\"><ac:parameter ac:name=\"language\">sh</ac:parameter><ac:plain-text-body><![CDATA[x\ny]]></ac:plain-text-body></ac:structured-macro>",
+    "lost": ""
+  },
+  {
+    "name": "windows-path-link",
+    "markdown": "[a](C:/x/y.txt)",
+    "storage": "<p>a</p>",
+    "lost": "relative link"
+  },
+  {
+    "name": "link-with-a-space",
+    "markdown": "[a](<https://example.invalid/a b>)",
+    "storage": "<p><a href=\"https://example.invalid/a%20b\">a</a></p>",
+    "lost": ""
+  },
+  {
+    "name": "code-block-options-after-a-comma",
+    "markdown": "```rust,ignore\na\n```",
+    "storage": "<ac:structured-macro ac:name=\"code\"><ac:parameter ac:name=\"language\">rust</ac:parameter><ac:plain-text-body><![CDATA[a]]></ac:plain-text-body></ac:structured-macro>",
+    "lost": "code block option"
+  },
+  {
+    "name": "table-without-a-header",
+    "markdown": "|  |  |\n|---|---|\n| a | b |",
+    "storage": "<table><tbody><tr><td>a</td><td>b</td></tr></tbody></table>",
+    "lost": ""
+  },
+  {
+    "name": "table-with-too-many-cells",
+    "markdown": "| a | b |\n|---|---|\n| 1 | 2 | 3 | 4 |\n| 1 |\n| x \\| y | `p\\|q` |",
+    "storage": "<table><thead><tr><th>a</th><th>b</th></tr></thead><tbody><tr><td>1</td><td>2</td></tr><tr><td>1</td><td></td></tr><tr><td>x | y</td><td><code>p|q</code></td></tr></tbody></table>",
+    "lost": "table cell (2)"
+  },
+  {
+    "name": "tasks-mixed-loose",
+    "markdown": "- [x] a\n\n- b",
+    "storage": "<ul><li><p>☑ a</p></li><li><p>b</p></li></ul>",
+    "lost": "checkbox"
+  },
+  {
+    "name": "link-definition-that-nothing-uses",
+    "markdown": "[INFO]: 완료\n\na",
+    "storage": "<p>a</p>",
+    "lost": "unused link definition"
+  },
+  {
+    "name": "link-reference-by-another-spelling",
+    "markdown": "[글][Ref  A] [ref a]\n\n[REF A]: HTTPS://example.invalid/",
+    "storage": "<p><a href=\"HTTPS://example.invalid/\">글</a> <a href=\"HTTPS://example.invalid/\">ref a</a></p>",
+    "lost": ""
+  },
+  {
+    "name": "link-without-text",
+    "markdown": "[](https://example.invalid/a)",
+    "storage": "<p><a href=\"https://example.invalid/a\">https://example.invalid/a</a></p>",
+    "lost": ""
+  },
+  {
+    "name": "link-without-a-scheme",
+    "markdown": "[a]() [b](//example.invalid/) [tel:1](tel:1)",
+    "storage": "<p>a b tel:1</p>",
+    "lost": "link tel:, relative link (2)"
+  },
+  {
+    "name": "tasks-without-text",
+    "markdown": "- [ ]\n- [x] a",
+    "storage": "<ac:task-list><ac:task><ac:task-id>1</ac:task-id><ac:task-status>incomplete</ac:task-status><ac:task-body></ac:task-body></ac:task><ac:task><ac:task-id>2</ac:task-id><ac:task-status>complete</ac:task-status><ac:task-body>a</ac:task-body></ac:task></ac:task-list>",
+    "lost": ""
+  },
+  {
+    "name": "control-character-as-an-entity",
+    "markdown": "a&#8;b&#10;c&#xFFFE;",
+    "storage": "<p>ab c</p>",
+    "lost": "control character (2)"
+  },
+  {
+    "name": "break-in-other-spellings",
+    "markdown": "a<br/>b<BR />c",
+    "storage": "<p>a<br />b<br />c</p>",
+    "lost": ""
+  },
+  {
+    "name": "list-item-without-text",
+    "markdown": "-\n- a",
+    "storage": "<ul><li></li><li>a</li></ul>",
+    "lost": ""
+  },
+  {
+    "name": "heading-without-text",
+    "markdown": "#\n\na",
+    "storage": "<p>a</p>",
+    "lost": ""
+  },
+  {
+    "name": "empty",
+    "markdown": " \n\n",
+    "storage": "",
+    "lost": ""
+  }
+]
