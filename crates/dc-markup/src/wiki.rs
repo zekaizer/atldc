@@ -393,7 +393,7 @@ impl Writer {
                 Inline::Break => pieces.push(Piece { what: What::Break, within }),
                 Inline::Styled(style, line) => self.styled(*style, line, within, pieces),
                 Inline::Link { to, title, content } => self.link(to, title, content, within, pieces),
-                Inline::Image { from, alt, title } => self.image(from, alt, title, within, pieces),
+                Inline::Image { from, alt, title, width } => self.image(from, alt, title, *width, within, pieces),
                 Inline::Anchor(name) => {
                     pieces.push(Piece { what: What::Anchor(format!("{{anchor:{}}}", anchor(name))), within });
                 }
@@ -489,7 +489,15 @@ impl Writer {
         pieces.extend(after);
     }
 
-    fn image(&mut self, from: &Source, alt: &str, title: &str, within: u8, pieces: &mut Vec<Piece>) {
+    fn image(
+        &mut self,
+        from: &Source,
+        alt: &str,
+        title: &str,
+        width: Option<u32>,
+        within: u8,
+        pieces: &mut Vec<Piece>,
+    ) {
         let (target, name) = match from {
             Source::Url(url) => (encode(url), url),
             Source::Attachment(name) => (name.clone(), name),
@@ -504,7 +512,8 @@ impl Writer {
             let alt = if alt.trim().is_empty() { name } else { alt };
             return self.link(&to, title, &[Inline::Text(alt.to_owned())], within, pieces);
         }
-        let options = [("alt", option(alt)), ("title", option(title))];
+        let width = width.map(|width| width.to_string()).unwrap_or_default();
+        let options = [("width", width), ("alt", option(alt)), ("title", option(title))];
         let options =
             options.iter().filter(|(_, value)| !value.is_empty()).map(|(name, value)| format!("{name}={value}"));
         let options = options.collect::<Vec<_>>().join(",");
@@ -1120,12 +1129,12 @@ mod tests {
         Target::Url(url.to_owned())
     }
 
-    fn image(from: Source, alt: &str, title: &str) -> Inline {
-        Inline::Image { from, alt: alt.to_owned(), title: title.to_owned() }
+    fn image(from: Source, alt: &str, title: &str, width: Option<u32>) -> Inline {
+        Inline::Image { from, alt: alt.to_owned(), title: title.to_owned(), width }
     }
 
     fn picture(alt: &str) -> Inline {
-        image(Source::Url("https://example.com/a.png".to_owned()), alt, "")
+        image(Source::Url("https://example.com/a.png".to_owned()), alt, "", None)
     }
 
     fn attached(name: &str) -> Source {
@@ -1210,7 +1219,7 @@ mod tests {
     #[test]
     fn an_image_has_options() {
         let source = || Source::Url("https://example.com/a.png".to_owned());
-        check_line(vec![image(source(), "설명", "제목")], "!https://example.com/a.png|alt=설명,title=제목!", "");
+        check_line(vec![image(source(), "설명", "제목", None)], "!https://example.com/a.png|alt=설명,title=제목!", "");
         check_line(vec![picture("")], "!https://example.com/a.png!", "");
         check_line(
             vec![picture("a, b! {c}\n|d\\")],
@@ -1230,21 +1239,30 @@ mod tests {
     }
 
     #[test]
+    fn an_image_has_a_width() {
+        let svg = "구조-0123456789abcdef.svg";
+        check_line(vec![image(attached(svg), "", "", Some(300))], &format!("!{svg}|width=300!"), "");
+        check_line(vec![image(attached(svg), "구조", "", Some(300))], &format!("!{svg}|width=300,alt=구조!"), "");
+        let source = Source::Url("https://example.com/a.png".to_owned());
+        check_line(vec![image(source, "", "제목", Some(20))], "!https://example.com/a.png|width=20,title=제목!", "");
+    }
+
+    #[test]
     fn an_attachment_has_a_safe_name() {
         check_line(vec![link(Target::Attachment("보고서 1.pdf".to_owned()), "글")], "[글|^보고서 1.pdf]", "");
-        check_line(vec![image(attached("보고서.pdf"), "", "")], "[보고서.pdf|^보고서.pdf]", "");
+        check_line(vec![image(attached("보고서.pdf"), "", "", None)], "[보고서.pdf|^보고서.pdf]", "");
         for name in
             ["a|b.png", "a!b.png", "a]b.png", "a}b.png", "a{b.png", "a#b.png", "a^b.png", "a&amp;b.png", "a\nb.png"]
         {
             check_line(vec![link(Target::Attachment(name.to_owned()), "글")], "글", "");
-            check_line(vec![image(attached(name), "그림", "")], "그림", "");
+            check_line(vec![image(attached(name), "그림", "", None)], "그림", "");
         }
     }
 
     #[test]
     fn an_image_of_another_type_is_a_link() {
         let from = Source::Url("https://example.com/a.pdf".to_owned());
-        check_line(vec![image(from, "그림", "")], "[그림|https://example.com/a.pdf]", "image");
+        check_line(vec![image(from, "그림", "", None)], "[그림|https://example.com/a.pdf]", "image");
     }
 
     #[test]

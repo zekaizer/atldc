@@ -9,9 +9,10 @@ use comrak::nodes::{
 };
 use comrak::{Anchorizer, Arena, Options, parse_document};
 use quick_xml::escape::{resolve_html5_entity, unescape_with};
+use quick_xml::events::attributes::Attributes;
 
 use crate::Lost;
-use crate::model::{Align, Block, Cell, Inline, Kind, Source, Style, Target, Task, plain};
+use crate::model::{Align, Block, Cell, Inline, Kind, Source, Style, Target, Task, pixels, plain};
 
 const LEVELS: usize = 200;
 
@@ -126,7 +127,8 @@ fn depth(root: Node<'_>) -> usize {
 enum Piece<'a> {
     Node(Node<'a>),
     Text(String),
-    Comment,
+    /// Names what is lost here.
+    Lost(&'static str),
     /// A tag of `EMPTY`.
     Single(Tag),
     /// With the number of pieces before its end tag.
@@ -168,7 +170,7 @@ fn take_apart(html: &str, pieces: &mut Vec<Piece<'_>>) {
         let found = if comments && rest.starts_with("<!--") {
             let end = rest[2..].find("-->");
             comments = end.is_some();
-            end.map(|end| (2 + end + 3, Piece::Comment))
+            end.map(|end| (2 + end + 3, Piece::Lost("HTML comment")))
         } else {
             tag(rest)
         };
@@ -178,6 +180,8 @@ fn take_apart(html: &str, pieces: &mut Vec<Piece<'_>>) {
             pieces.push(piece);
             start = open + length;
             at = start;
+        } else if starts_with_tag(rest, "<img") {
+            pieces.push(Piece::Lost("<img>"));
         }
     }
     pieces.push(Piece::Text(decode(&html[start..])));
@@ -213,6 +217,11 @@ fn tag<'a>(html: &str) -> Option<(usize, Piece<'a>)> {
         (false, true) => Some((length, Piece::Single(tag))),
         (false, false) => Some((length, Piece::Start(tag, 0))),
     }
+}
+
+/// Whether `html` starts with the tag `start`, whole or not.
+fn starts_with_tag(html: &str, start: &str) -> bool {
+    html.strip_prefix(start).is_some_and(|rest| rest.starts_with(['>', '/', ' ', '\t', '\n']))
 }
 
 fn is_one_of(names: &str, name: &str) -> bool {
@@ -393,11 +402,12 @@ impl Parser<'_> {
                     self.block(node, place, content);
                 }
                 Piece::Text(text) => self.html_text(text, content),
-                Piece::Comment => self.lost.add("HTML comment"),
+                Piece::Lost(what) => self.lost.add(what),
                 Piece::Single(tag) if tag.name == "br" => {
                     self.attributes(tag);
                     content.push(Inline::Break);
                 }
+                Piece::Single(tag) if tag.name == "img" => self.html_image(tag, content),
                 Piece::Single(tag) => self.lost.add(&format!("<{}>", tag.name)),
                 Piece::Start(tag, length) => {
                     if self.element(tag, &after[..*length], place, content) {
@@ -486,6 +496,37 @@ impl Parser<'_> {
         if tag.attributes {
             self.lost.add("HTML attribute");
         }
+    }
+
+    /// The same image as `![alt](src "title")`. Without a source the tag is text.
+    fn html_image(&mut self, tag: &Tag, content: &mut Content) {
+        let source = tag.source.strip_suffix('>').unwrap_or(&tag.source);
+        let mut known: HashMap<String, String> = HashMap::new();
+        let mut other = false;
+        for attribute in Attributes::html(source, "<img".len()).with_checks(false) {
+            let Ok(attribute) = attribute else {
+                known.clear();
+                break;
+            };
+            let name = attribute.key.as_ref().to_ascii_lowercase();
+            if is_one_of("src alt title width height", &name) {
+                known.entry(name).or_insert_with(|| self.clean(&decode(&attribute.value)).replace('\n', " "));
+            } else {
+                other |= name != "/";
+            }
+        }
+        let mut value = |name| known.remove(name).unwrap_or_default();
+        let (url, alt, title) = (value("src"), value("alt"), value("title"));
+        if url.trim().is_empty() {
+            self.lost.add("<img>");
+            return self.html_text(&tag.source, content);
+        }
+        let width = known.get("width").and_then(|width| pixels(width));
+        // The servers keep the proportions of an image, so a height adds nothing to a width.
+        if other || (width.is_none() && !known.is_empty()) {
+            self.lost.add("HTML attribute");
+        }
+        self.picture(url.trim(), alt, title, width, content);
     }
 
     fn html_text(&mut self, text: &str, content: &mut Content) {
@@ -749,8 +790,13 @@ impl Parser<'_> {
 
     fn image(&mut self, node: Node<'_>, link: &NodeLink, content: &mut Content) {
         let alt = self.alt(node);
-        let url = self.clean(&link.url);
-        let from = match (self.attachment(&url), scheme(&url).as_deref()) {
+        let (alt, width) = size(&alt);
+        let (url, title) = (self.clean(&link.url), self.clean(&link.title));
+        self.picture(&url, alt.to_owned(), title, width, content);
+    }
+
+    fn picture(&mut self, url: &str, alt: String, title: String, width: Option<u32>, content: &mut Content) {
+        let from = match (self.attachment(url), scheme(url).as_deref()) {
             (Some(name), _) => Source::Attachment(name),
             (_, Some("http" | "https")) => Source::Url(url.replace(char::is_whitespace, "%20")),
             (_, scheme) => {
@@ -765,7 +811,7 @@ impl Parser<'_> {
                 return;
             }
         };
-        content.push(Inline::Image { from, alt, title: self.clean(&link.title) });
+        content.push(Inline::Image { from, alt, title, width });
     }
 
     /// The text that stands for an image, where footnotes and tags are no more than text.
@@ -835,6 +881,17 @@ impl Parser<'_> {
             self.lost.add("control character");
         }
         text.replace(bad, "")
+    }
+}
+
+/// Splits off the size that Obsidian has in the text of an image: `text|300`, `text|300x200` or only `300`.
+fn size(alt: &str) -> (&str, Option<u32>) {
+    let (text, size) = alt.rsplit_once('|').unwrap_or(("", alt));
+    let (width, height) = size.split_once('x').unwrap_or((size, "0"));
+    let is_number = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    match pixels(width).filter(|_| is_number(width) && is_number(height)) {
+        Some(width) => (text, Some(width)),
+        None => (alt, None),
     }
 }
 

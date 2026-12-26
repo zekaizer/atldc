@@ -74,6 +74,8 @@ pub enum Inline {
         alt: String,
         /// Empty if there is none.
         title: String,
+        /// In pixels.
+        width: Option<u32>,
     },
     /// A place that a link of the same text can go to.
     Anchor(String),
@@ -113,6 +115,13 @@ pub enum Style {
     Subscript,
     Superscript,
     Small,
+}
+
+/// A length of HTML in whole pixels. `None` is one in other units, or one that is not above zero.
+pub fn pixels(length: &str) -> Option<u32> {
+    let number = length.trim();
+    let width: f64 = number.strip_suffix("px").unwrap_or(number).parse().ok()?;
+    (width > 0.0 && width <= f64::from(i32::MAX)).then(|| width.ceil() as u32)
 }
 
 /// What a line says without its marks. A line break is a space, and an image is its `alt` text.

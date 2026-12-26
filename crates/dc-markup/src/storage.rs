@@ -206,12 +206,15 @@ impl Writer {
                         }),
                     }
                 }
-                Inline::Image { from, alt, title } => {
+                Inline::Image { from, alt, title, width } => {
                     let mut tag = "ac:image".to_owned();
                     for (name, value) in [("alt", alt), ("title", title)] {
                         if !value.is_empty() {
                             tag += &format!(" ac:{name}=\"{}\"", escape(value));
                         }
+                    }
+                    if let Some(width) = width {
+                        tag += &format!(" ac:width=\"{width}\"");
                     }
                     self.element(&tag, |w| match from {
                         Source::Url(url) => w.text += &format!("<ri:url ri:value=\"{}\" />", escape(url)),

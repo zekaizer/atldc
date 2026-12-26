@@ -842,8 +842,8 @@
   {
     "name": "html-structure",
     "markdown": "<h2>a</h2>\n<p align=\"center\">\n  <a href=\"https://x.y/\">b</a>\n  <img src=\"c.png\" alt=\"d\">\n</p>\n<hr>\n<p>e",
-    "storage": "<p>a<br />b<br />&lt;p&gt;e</p>",
-    "lost": "<a>, <h2>, <hr>, <img>, <p>"
+    "storage": "<p>a<br />b<br />d<br />&lt;p&gt;e</p>",
+    "lost": "<a>, <h2>, <hr>, <p>, relative image"
   },
   {
     "name": "html-blocks",
@@ -934,5 +934,77 @@
     "markdown": "[INFO]: **완료**\n[WARN]: 디스크\n\n- [시험 항목]: [결과]\n- [b 가]: c\n\n> [가 나]: 다\n\n[글][b 가]",
     "storage": "<p>[INFO]: <strong>완료</strong><br />[WARN]: 디스크</p><ul><li>[시험 항목]: [결과]</li><li><br /></li></ul><blockquote><p>[가 나]: 다</p></blockquote><p>글</p>",
     "lost": "relative link"
+  },
+  {
+    "name": "image-width",
+    "markdown": "![설명|300](https://example.invalid/a.png) ![설명|300x200](https://example.invalid/a.png \"제목\") ![300](https://example.invalid/a.png) ![300x200](https://example.invalid/a.png) ![|300](https://example.invalid/a.png) ![a|b|300](https://example.invalid/a.png)",
+    "storage": "<p><ac:image ac:alt=\"설명\" ac:width=\"300\"><ri:url ri:value=\"https://example.invalid/a.png\" /></ac:image> <ac:image ac:alt=\"설명\" ac:title=\"제목\" ac:width=\"300\"><ri:url ri:value=\"https://example.invalid/a.png\" /></ac:image> <ac:image ac:width=\"300\"><ri:url ri:value=\"https://example.invalid/a.png\" /></ac:image> <ac:image ac:width=\"300\"><ri:url ri:value=\"https://example.invalid/a.png\" /></ac:image> <ac:image ac:width=\"300\"><ri:url ri:value=\"https://example.invalid/a.png\" /></ac:image> <ac:image ac:alt=\"a|b\" ac:width=\"300\"><ri:url ri:value=\"https://example.invalid/a.png\" /></ac:image></p>",
+    "lost": ""
+  },
+  {
+    "name": "image-width-that-is-none",
+    "markdown": "![a|0](https://example.invalid/a.png) ![a|-5](https://example.invalid/a.png) ![a|+5](https://example.invalid/a.png) ![a|300x](https://example.invalid/a.png) ![a|x200](https://example.invalid/a.png) ![a|30%](https://example.invalid/a.png) ![a|99999999999](https://example.invalid/a.png) ![a|](https://example.invalid/a.png) ![|](https://example.invalid/a.png) ![a300](https://example.invalid/a.png)",
+    "storage": "<p><ac:image ac:alt=\"a|0\"><ri:url ri:value=\"https://example.invalid/a.png\" /></ac:image> <ac:image ac:alt=\"a|-5\"><ri:url ri:value=\"https://example.invalid/a.png\" /></ac:image> <ac:image ac:alt=\"a|+5\"><ri:url ri:value=\"https://example.invalid/a.png\" /></ac:image> <ac:image ac:alt=\"a|300x\"><ri:url ri:value=\"https://example.invalid/a.png\" /></ac:image> <ac:image ac:alt=\"a|x200\"><ri:url ri:value=\"https://example.invalid/a.png\" /></ac:image> <ac:image ac:alt=\"a|30%\"><ri:url ri:value=\"https://example.invalid/a.png\" /></ac:image> <ac:image ac:alt=\"a|99999999999\"><ri:url ri:value=\"https://example.invalid/a.png\" /></ac:image> <ac:image ac:alt=\"a|\"><ri:url ri:value=\"https://example.invalid/a.png\" /></ac:image> <ac:image ac:alt=\"|\"><ri:url ri:value=\"https://example.invalid/a.png\" /></ac:image> <ac:image ac:alt=\"a300\"><ri:url ri:value=\"https://example.invalid/a.png\" /></ac:image></p>",
+    "lost": ""
+  },
+  {
+    "name": "image-width-in-other-places",
+    "markdown": "| a |\n|---|\n| ![b\\|300](https://example.invalid/a.png) |\n\n![c|300](d.png) ![300](d.png) ![e|300](attachment:f.png)",
+    "storage": "<table><thead><tr><th>a</th></tr></thead><tbody><tr><td><ac:image ac:alt=\"b\" ac:width=\"300\"><ri:url ri:value=\"https://example.invalid/a.png\" /></ac:image></td></tr></tbody></table><p>c  <ac:image ac:alt=\"e\" ac:width=\"300\"><ri:attachment ri:filename=\"f.png\" /></ac:image></p>",
+    "lost": "attachment f.png, relative image (2)"
+  },
+  {
+    "name": "html-image",
+    "markdown": "a <img src=\"https://example.invalid/a.png\"> <img src='https://example.invalid/a.png' alt=\"설명\" title=\"제목\" width=\"300\"/> <IMG WIDTH=300px SRC=https://example.invalid/a.png />",
+    "storage": "<p>a <ac:image><ri:url ri:value=\"https://example.invalid/a.png\" /></ac:image> <ac:image ac:alt=\"설명\" ac:title=\"제목\" ac:width=\"300\"><ri:url ri:value=\"https://example.invalid/a.png\" /></ac:image> <ac:image ac:width=\"300\"><ri:url ri:value=\"https://example.invalid/a.png\" /></ac:image></p>",
+    "lost": ""
+  },
+  {
+    "name": "html-image-entities",
+    "markdown": "<img src=\"https://example.invalid/a.png?b&amp;c&d\" alt=\"&lt;b&gt; &quot;가&quot;\n&nosuch; |300\" title=\"a &amp; b\">",
+    "storage": "<p><ac:image ac:alt=\"&lt;b&gt; &quot;가&quot; &amp;nosuch; |300\" ac:title=\"a &amp; b\"><ri:url ri:value=\"https://example.invalid/a.png?b&amp;c&amp;d\" /></ac:image></p>",
+    "lost": ""
+  },
+  {
+    "name": "html-image-other-sources",
+    "markdown": "<img src=\"a.png\" alt=\"가\"> <img src=\"data:image/png;base64,iVBORw0KGgo=\" alt=\"나\"> <img src=\"file:///x.png\" alt=\"다\"> <img src=\"attachment:a b.png\" alt=\"라\" width=\"30\">",
+    "storage": "<p>가 나 다 <ac:image ac:alt=\"라\" ac:width=\"30\"><ri:attachment ri:filename=\"a b.png\" /></ac:image></p>",
+    "lost": "attachment a b.png, data image, image file:, relative image"
+  },
+  {
+    "name": "html-image-sizes",
+    "markdown": "<img src=\"https://example.invalid/a.png\" width=\"299.5px\"> <img src=\"https://example.invalid/a.png\" width=\"300\" height=\"200\"> <img src=\"https://example.invalid/a.png\" height=\"200\"> <img src=\"https://example.invalid/a.png\" width=\"50%\"> <img src=\"https://example.invalid/a.png\" width=\"10em\" height=\"1\"> <img src=\"https://example.invalid/a.png\" width=\"0\"> <img src=\"https://example.invalid/a.png\" width=\"-3\"> <img src=\"https://example.invalid/a.png\" width=\"\"> <img src=\"https://example.invalid/a.png\" width>",
+    "storage": "<p><ac:image ac:width=\"300\"><ri:url ri:value=\"https://example.invalid/a.png\" /></ac:image> <ac:image ac:width=\"300\"><ri:url ri:value=\"https://example.invalid/a.png\" /></ac:image> <ac:image><ri:url ri:value=\"https://example.invalid/a.png\" /></ac:image> <ac:image><ri:url ri:value=\"https://example.invalid/a.png\" /></ac:image> <ac:image><ri:url ri:value=\"https://example.invalid/a.png\" /></ac:image> <ac:image><ri:url ri:value=\"https://example.invalid/a.png\" /></ac:image> <ac:image><ri:url ri:value=\"https://example.invalid/a.png\" /></ac:image> <ac:image><ri:url ri:value=\"https://example.invalid/a.png\" /></ac:image> <ac:image><ri:url ri:value=\"https://example.invalid/a.png\" /></ac:image></p>",
+    "lost": "HTML attribute (7)"
+  },
+  {
+    "name": "html-image-other-attributes",
+    "markdown": "<img class=\"a\" style=\"width: 3px\" src=\"https://example.invalid/a.png\" align=left> <img src=\"https://example.invalid/a.png\" src=\"b.png\" alt=\"c\" ALT=\"d\" loading>",
+    "storage": "<p><ac:image><ri:url ri:value=\"https://example.invalid/a.png\" /></ac:image> <ac:image ac:alt=\"c\"><ri:url ri:value=\"https://example.invalid/a.png\" /></ac:image></p>",
+    "lost": "HTML attribute (2)"
+  },
+  {
+    "name": "html-image-without-source",
+    "markdown": "a <img alt=\"b\"> <img src=\"\" alt=\"c\"> <img src=\" \"> <img> <img/> Vec<Img>\n\n<div>\n<img src=\"d\n</div>",
+    "storage": "<p>a &lt;img alt=&quot;b&quot;&gt; &lt;img src=&quot;&quot; alt=&quot;c&quot;&gt; &lt;img src=&quot; &quot;&gt; &lt;img&gt; &lt;img/&gt; Vec&lt;Img&gt;</p><p>&lt;img src=&quot;d</p>",
+    "lost": "<div>, <img> (6)"
+  },
+  {
+    "name": "html-image-places",
+    "markdown": "<p align=\"center\"><img src=\"https://example.invalid/a.png\" alt=\"a\"></p>\n\n<div>\n  <img src=\"https://example.invalid/a.png\"\n    alt=\"b\">\n</div>\n\n<a href=\"https://x.y/\"><img src=\"https://example.invalid/a.png\" alt=\"c\"></a>\n\n| <img src=\"https://example.invalid/a.png\" alt=\"d\"> |\n|---|\n\n- <img src=\"https://example.invalid/a.png\" alt=\"e\">\n\n> <img src=\"https://example.invalid/a.png\"\n> alt=\"f\">\n\n## <img src=\"https://example.invalid/a.png\" alt=\"g\">",
+    "storage": "<p><ac:image ac:alt=\"a\"><ri:url ri:value=\"https://example.invalid/a.png\" /></ac:image></p><p><ac:image ac:alt=\"b\"><ri:url ri:value=\"https://example.invalid/a.png\" /></ac:image></p><p><ac:image ac:alt=\"c\"><ri:url ri:value=\"https://example.invalid/a.png\" /></ac:image></p><table><thead><tr><th><ac:image ac:alt=\"d\"><ri:url ri:value=\"https://example.invalid/a.png\" /></ac:image></th></tr></thead><tbody></tbody></table><ul><li><ac:image ac:alt=\"e\"><ri:url ri:value=\"https://example.invalid/a.png\" /></ac:image></li></ul><blockquote><p><ac:image ac:alt=\"f\"><ri:url ri:value=\"https://example.invalid/a.png\" /></ac:image></p></blockquote><h2><ac:image ac:alt=\"g\"><ri:url ri:value=\"https://example.invalid/a.png\" /></ac:image></h2>",
+    "lost": "<a>, <div>, <p>"
+  },
+  {
+    "name": "html-image-that-is-text",
+    "markdown": "`<img src=\"https://example.invalid/a.png\">` \\<img src=\"a\"> <!-- <img src=\"https://example.invalid/a.png\"> --> b\n\n```\n<img src=\"https://example.invalid/a.png\">\n```",
+    "storage": "<p><code>&lt;img src=&quot;https://example.invalid/a.png&quot;&gt;</code> &lt;img src=&quot;a&quot;&gt;  b</p><ac:structured-macro ac:name=\"code\"><ac:parameter ac:name=\"language\">text</ac:parameter><ac:plain-text-body><![CDATA[<img src=\"https://example.invalid/a.png\">]]></ac:plain-text-body></ac:structured-macro>",
+    "lost": "HTML comment"
+  },
+  {
+    "name": "html-image-in-a-summary",
+    "markdown": "<details><summary><img src=\"https://example.invalid/a.png\" alt=\"a\"> b</summary>c</details>",
+    "storage": "<ac:structured-macro ac:name=\"expand\"><ac:parameter ac:name=\"title\">a b</ac:parameter><ac:rich-text-body><p>c</p></ac:rich-text-body></ac:structured-macro>",
+    "lost": "title formatting"
   }
 ]

@@ -126,12 +126,17 @@ const PIECES: &[&str] = &[
     "-->",
     "<script>",
     "</script>",
+    "<img src=\"https://x.y/\" width=\"3\" alt=\"",
+    "<img src=a>",
+    "\">",
+    "|3](",
 ];
 
 /// Whatever the text, the body is well-formed, only what the converter knows becomes an element or a macro, and a
 /// text that is not in the body is not lost in silence.
-#[test]
-fn no_text_becomes_markup() {
+///
+/// This checks a `PARTS`th of the texts, so that the parts run side by side.
+fn no_text_becomes_markup(part: usize) {
     let base = Url::parse("https://wiki.example.com").expect("URL");
     let check = |markdown: String| {
         let got = markdown_to_storage(&markdown).expect("storage format");
@@ -157,7 +162,7 @@ fn no_text_becomes_markup() {
             rest = after;
         }
     };
-    for a in PIECES {
+    for a in PIECES.iter().skip(part).step_by(PARTS) {
         for b in PIECES {
             check(["끝\n\n", *a, *b, *a, "끝", *b].concat());
             for c in PIECES {
@@ -165,6 +170,28 @@ fn no_text_becomes_markup() {
             }
         }
     }
+}
+
+const PARTS: usize = 8;
+
+macro_rules! parts {
+    ($($name:ident $part:literal)*) => {
+        $(#[test]
+        fn $name() {
+            no_text_becomes_markup($part);
+        })*
+    };
+}
+
+parts! {
+    no_text_becomes_markup_0 0
+    no_text_becomes_markup_1 1
+    no_text_becomes_markup_2 2
+    no_text_becomes_markup_3 3
+    no_text_becomes_markup_4 4
+    no_text_becomes_markup_5 5
+    no_text_becomes_markup_6 6
+    no_text_becomes_markup_7 7
 }
 
 #[test]
