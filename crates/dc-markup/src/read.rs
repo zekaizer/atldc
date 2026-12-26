@@ -897,6 +897,19 @@ impl Writer<'_> {
                 Node::Text(text) => code.push_str(text),
                 Node::Element(element) if element.name == "br" => code.push('\n'),
                 Node::Element(element) if is_drawn(node) => {
+                    let is_text = |child: &&Element| {
+                        matches!(child.name.as_str(), "ac:link-body" | "ac:plain-text-link-body")
+                            && !child.text().is_empty()
+                    };
+                    // `Line` does not keep the white space.
+                    if let Some(text) = element.elements().find(is_text) {
+                        let (_, target) = self.resource(element);
+                        if !target.is_empty() || element.attribute("ac:anchor").is_some() {
+                            self.lost.add("link in code");
+                        }
+                        self.code_text(code, &text.children);
+                        continue;
+                    }
                     let mut line = Line::default();
                     self.inline(&mut line, node);
                     if element.name == "ac:link" && line.has_target() {
@@ -1651,6 +1664,21 @@ mod tests {
             ("<ac:emoticon ac:name=\"tick\"/>".to_owned(), ":tick:", "emoticon"),
         ] {
             check_lost(&format!("<pre>a  {inside}\nb</pre>"), &format!("```\na  {expected}\nb\n```"), &[(lost, 1)]);
+        }
+    }
+
+    /// The editor makes a link of what is selected, often with the space behind a word.
+    #[test]
+    fn the_text_of_a_link_in_preformatted_text_keeps_its_white_space() {
+        let page = "<ri:page ri:content-title=\"P\"/>";
+        for (body, expected) in [
+            ("<ac:link-body>b </ac:link-body>", "ab c"),
+            ("<ac:link-body>  b  =  1\n  d<br/></ac:link-body>", "a  b  =  1\n  d\nc"),
+            ("<ac:plain-text-link-body><![CDATA[ b\n\td ]]></ac:plain-text-link-body>", "a b\n\td c"),
+            ("<ac:link-body></ac:link-body>", "aPc"),
+        ] {
+            let page = format!("<pre>a<ac:link>{page}{body}</ac:link>c</pre>");
+            check_lost(&page, &format!("```\n{expected}\n```"), &[("link in code", 1)]);
         }
     }
 
