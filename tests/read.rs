@@ -301,7 +301,7 @@ ID | TYPE | SPACE | MODIFIED | TITLE
 const PAGE_QUERY: &str = "expand=body.storage%2Cversion%2Cspace%2Cancestors";
 
 #[test]
-fn page_show_prints_the_version_and_the_stored_body() {
+fn page_show_prints_the_version_and_the_body_as_markdown() {
     let server = Server::start(|_, _| ok(page("123")));
     let out = run("page-show", &lab(&server), &["read", "page", "show", "123"]);
     done(&out);
@@ -315,12 +315,36 @@ Space: DEV (Development)
 Parent: 11 Releases
 Version: 7, 2026-12-25T02:59:51.436Z, Kim (kim)
 
-Body (Confluence storage format):
-<p>Hello <ac:emoticon ac:name=\"tick\" /></p>
+Body (Markdown):
+Hello :tick:
 ",
         server.url
     );
     assert_eq!(out.stdout, expected);
+}
+
+#[test]
+fn page_show_says_what_the_markdown_does_not_show() {
+    let with = |body: &'static str| {
+        Server::start(move |_, _| {
+            let mut page = page("123");
+            page["body"]["storage"]["value"] = json!(body);
+            ok(page)
+        })
+    };
+    let server = with(
+        "<p><span style=\"color: red\">a</span><span style=\"color: red\">b</span></p><ac:structured-macro ac:name=\"toc\" />",
+    );
+    let out = run("simplified", &lab(&server), &["read", "page", "show", "123"]);
+    done(&out);
+    let body = "Body (Markdown; simplified: colour (2), macro toc; --json has the original):\nab\n\n[macro toc]\n";
+    assert!(out.stdout.ends_with(body), "{}", out.stdout);
+
+    let server = with("<p>a & b");
+    let out = run("simplified", &lab(&server), &["read", "page", "show", "123"]);
+    done(&out);
+    assert!(out.stdout.contains("\nBody (Confluence storage format; not converted: "), "{}", out.stdout);
+    assert!(out.stdout.ends_with("):\n<p>a & b\n"), "{}", out.stdout);
 }
 
 #[test]

@@ -112,6 +112,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "percent-encoding",
+ "quick-xml",
  "rcgen",
  "rustls",
  "serde",
@@ -744,6 +745,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1963008aae6e8f70ab88410a96388f7c8b11b0e49e6bc8f346fbb2fb4f25985c"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "quick-xml"
+version = "0.43.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d2163a4eb88ec81db00536d33b0a98bc395555c95c6df9da1e5e12b9733b40d7"
+dependencies = [
+ "memchr",
 ]
 
 [[package]]

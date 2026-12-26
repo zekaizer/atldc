@@ -98,11 +98,7 @@ impl<'a> Client<'a> {
 
     /// A URL below the base URL of the server.
     pub fn url(&self, path: &[&str]) -> Url {
-        let mut url = self.base.clone();
-        if let Ok(mut segments) = url.path_segments_mut() {
-            segments.pop_if_empty().extend(path);
-        }
-        url
+        below(self.base, path)
     }
 
     /// Confluence before 9 answers a wrong token as if there were none: a page looks missing and a search finds less.
@@ -145,6 +141,14 @@ impl<'a> Client<'a> {
         let reasons = body.map_or(String::new(), |body| reasons(&body));
         Err(Failure::new(code, format!("server {server} answered {status}{reasons}")))
     }
+}
+
+pub fn below(base: &Url, path: &[&str]) -> Url {
+    let mut url = base.clone();
+    if let Ok(mut segments) = url.path_segments_mut() {
+        segments.pop_if_empty().extend(path);
+    }
+    url
 }
 
 fn header(response: &Response<Body>, name: &str) -> Option<String> {

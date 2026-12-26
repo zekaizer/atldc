@@ -3,6 +3,7 @@ use serde_json::Value;
 use url::Url;
 
 use crate::http::{Client, Failure};
+use crate::storage::{Markdown, to_markdown};
 
 #[derive(Debug, PartialEq)]
 pub enum Page {
@@ -129,7 +130,21 @@ pub fn show_text(client: &Client<'_>, page: &Value) -> String {
         text(&by["displayName"]),
         text(&by["username"])
     );
-    out + &format!("\nBody (Confluence storage format):\n{}\n", page["body"]["storage"]["value"].as_str().unwrap_or(""))
+    let stored = page["body"]["storage"]["value"].as_str().unwrap_or("");
+    let (format, body) = match to_markdown(stored, client.base, space["key"].as_str().unwrap_or("")) {
+        Ok(markdown) => (format!("Markdown{}", simplified(&markdown)), markdown.text),
+        Err(e) => (format!("Confluence storage format; not converted: {e}"), stored.to_owned()),
+    };
+    out + &format!("\nBody ({format}):\n{body}\n")
+}
+
+fn simplified(markdown: &Markdown) -> String {
+    if markdown.simplified.is_empty() {
+        return String::new();
+    }
+    let what = |(what, count): (&String, &usize)| if *count == 1 { what.clone() } else { format!("{what} ({count})") };
+    let all: Vec<String> = markdown.simplified.iter().map(what).collect();
+    format!("; simplified: {}; --json has the original", all.join(", "))
 }
 
 #[cfg(test)]

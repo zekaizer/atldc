@@ -18,7 +18,7 @@ Usage: atldc <read|preview|write> <issue|page> <COMMAND> [OPTIONS]
 Commands:
   atldc read issue show <ISSUE>      Fields, description and comments
   atldc read issue search <JQL>
-  atldc read page show <PAGE>
+  atldc read page show <PAGE>        Version, and body as Markdown
   atldc read page search <CQL>
   atldc <preview|write> issue create --project <KEY> --type <TYPE> --title <TEXT> [--body-file <FILE>]
   atldc <preview|write> issue comment <ISSUE> --body-file <FILE>
@@ -101,7 +101,7 @@ pub enum ReadIssue {
 
 #[derive(Subcommand)]
 pub enum ReadPage {
-    /// Body and version
+    /// Version, and body as Markdown
     Show {
         /// Page id or URL
         page: String,

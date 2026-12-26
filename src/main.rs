@@ -3,6 +3,7 @@ mod confluence;
 mod http;
 mod jira;
 mod servers;
+mod storage;
 mod token;
 
 use std::io::{ErrorKind, Write};
