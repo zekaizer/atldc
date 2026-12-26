@@ -887,6 +887,13 @@ impl Writer<'_> {
                 Node::Text(text) => code.push_str(text),
                 Node::Element(element) if element.name == "br" => code.push('\n'),
                 Node::Element(element) => {
+                    let is_line = is_block(node) || matches!(element.name.as_str(), "li" | "tr");
+                    let end_line = |code: &mut String| {
+                        if is_line && !code.is_empty() && !code.ends_with('\n') {
+                            code.push('\n');
+                        }
+                    };
+                    end_line(code);
                     self.note(element);
                     if element.attribute("href").is_some_and(|target| target != element.text()) {
                         self.lost.add("link in code");
@@ -895,6 +902,7 @@ impl Writer<'_> {
                         self.lost.add("image in code");
                     }
                     self.code_text(code, &element.children);
+                    end_line(code);
                 }
             }
         }
@@ -1596,6 +1604,24 @@ mod tests {
         let unnamed = "<ac:parameter ac:name=\"\">java</ac:parameter><ac:plain-text-body>a</ac:plain-text-body>";
         check(&macro_of("code", unnamed), "```java\na\n```");
         check(&macro_of("noformat", unnamed), "```\na\n```");
+    }
+
+    /// An editor keeps the element that a pasted line of code has.
+    #[test]
+    fn a_block_in_code_is_a_line() {
+        for (body, expected) in [
+            ("<div>a</div><div>b</div>", "a\nb"),
+            ("<div><div><span>a</span> 1</div><br/><div>  b</div></div>", "a 1\n\n  b"),
+            ("<div>a</div><div><br/></div><div></div><div>b</div>c", "a\n\nb\nc"),
+            ("<div>a\n</div>\n<div>b</div>", "a\n\nb"),
+            ("a<p>b</p><p>c</p>", "a\nb\nc"),
+            ("<ol><li><b>a</b></li><li>b</li></ol>", "a\nb"),
+            ("<table><tbody><tr><td>a</td></tr><tr><td>b</td></tr></tbody></table>", "a\nb"),
+        ] {
+            let text = convert(&format!("<pre>{body}</pre>")).expect("Markdown").text;
+            assert_eq!(text, format!("```\n{expected}\n```"), "from {body}");
+        }
+        check("<pre>a<span>b</span>c</pre>", "```\nabc\n```");
     }
 
     #[test]
