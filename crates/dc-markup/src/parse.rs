@@ -815,9 +815,15 @@ impl Parser<'_> {
         let place = row.data().sourcepos;
         let line = self.lines.get(place.start.line - 1).map_or("", |line| line.trim_end()).as_bytes();
         let line = line.get(place.start.column - 1..).unwrap_or_default();
-        let ends = |i: usize| line[i] == b'|' && (i == 0 || line[i - 1] != b'\\');
-        let pipes = (1..line.len()).filter(|i| ends(*i)).count();
-        if line.len() > 1 && ends(line.len() - 1) { pipes } else { pipes + 1 }
+        // A backslash escapes the next character only, so the `|` in `\\|` ends a cell.
+        let (mut pipes, mut is_pipe, mut is_escaped) = (0, false, false);
+        for byte in line {
+            is_pipe = *byte == b'|' && !is_escaped;
+            is_escaped = *byte == b'\\' && !is_escaped;
+            pipes += usize::from(is_pipe);
+        }
+        let first = usize::from(line.starts_with(b"|"));
+        if line.len() > 1 && is_pipe { pipes - first } else { pipes - first + 1 }
     }
 
     fn inline(&mut self, node: Node<'_>, content: &mut Content) {

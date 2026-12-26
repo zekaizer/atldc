@@ -1540,5 +1540,11 @@
         "<svg xmlns=\"http://www.w3.org/2000/svg\"/>"
       ]
     ]
+  },
+  {
+    "name": "table-backslash-before-the-end-of-a-cell",
+    "markdown": "| a |\n|---|\n| b\\\\| c |",
+    "storage": "<table><thead><tr><th>a</th></tr></thead><tbody><tr><td>b\\</td></tr></tbody></table>",
+    "lost": "table cell"
   }
 ]
