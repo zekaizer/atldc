@@ -475,11 +475,13 @@ impl Writer<'_> {
                 }
             }
             number += 1;
-            if let Some(first) = body.children.iter().find(|node| !is_blank(node)) {
-                paragraphs.push(matches!(first, Node::Element(first) if first.name == "p"));
-            }
             let role = if child.name == "li" { Role::Item } else { Role::Task };
-            items.push((marker, self.blocks(&body.children, role)));
+            let inside = self.blocks(&body.children, role);
+            if !inside.is_empty() {
+                let first = body.children.iter().find(|node| !is_blank(node));
+                paragraphs.push(matches!(first, Some(Node::Element(first)) if first.name == "p"));
+            }
+            items.push((marker, inside));
         }
         if items.is_empty() {
             return;
@@ -492,7 +494,8 @@ impl Writer<'_> {
             let without: usize = parts.iter().map(|part| part.text.len() + 1).sum();
             join(parts, true).len() > without.saturating_sub(1)
         };
-        let is_tight = !paragraphs.iter().all(|is_paragraph| *is_paragraph) && !items.iter().any(has_blank_line);
+        let has_paragraphs = !paragraphs.is_empty() && paragraphs.iter().all(|is_paragraph| *is_paragraph);
+        let is_tight = !has_paragraphs && !items.iter().any(has_blank_line);
         let starts_with_text =
             matches!(items[0].1.first(), Some(Part { shape: Shape::Paragraph | Shape::Heading, .. }));
         let shape = Shape::List {
@@ -1325,7 +1328,10 @@ mod tests {
         check("<ul><li>a<table/></li><li>b <ul> c</ul></li></ul>", "- a\n\n- b\n\n  c");
         check("<ol><li>a</li><li>b<ul><li>c<p>d</p></li></ul></li></ol>", "1. a\n2. b\n   - c\n\n     d");
         check("<ul><li>a<pre>b\n\nc</pre></li><li>d</li></ul>", "- a\n  ```\n  b\n\n  c\n  ```\n- d");
+        // An item without text says nothing about the others.
         check("<ul><li></li><li>a</li></ul>", "-\n- a");
+        check("<ul><li></li><li><p></p></li></ul>", "-\n-");
+        check("<ul><li><br/></li><li><p>a</p></li><li><p>b</p></li></ul>", "-\n\n- a\n\n- b");
     }
 
     /// Without a blank line or a marker of another kind, the parser takes them for one block.
