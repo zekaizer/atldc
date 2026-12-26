@@ -1598,5 +1598,11 @@
     "markdown": "[a <https://x.y/> *<b@x.y>*](https://z.y) [<https://x.y/>](c.md)",
     "storage": "<p><a href=\"https://z.y\">a https://x.y/ <em>b@x.y</em></a> <a href=\"https://x.y/\">https://x.y/</a></p>",
     "lost": "link in a link (2), relative link"
+  },
+  {
+    "name": "footnote-in-the-title-of-expand",
+    "markdown": "> [!expand] a[^1]\n> b\n\n> [!expand] c **d[^2]**\n> e[^2]\n\n[^1]: f\n\n[^2]: g",
+    "storage": "<ac:structured-macro ac:name=\"expand\"><ac:parameter ac:name=\"title\">a</ac:parameter><ac:rich-text-body><p>b</p></ac:rich-text-body></ac:structured-macro><ac:structured-macro ac:name=\"expand\"><ac:parameter ac:name=\"title\">c d</ac:parameter><ac:rich-text-body><p>e<ac:structured-macro ac:name=\"anchor\"><ac:parameter ac:name=\"\">fnref-2</ac:parameter></ac:structured-macro><ac:link ac:anchor=\"fn-2\"><ac:link-body><sup>[2]</sup></ac:link-body></ac:link></p></ac:rich-text-body></ac:structured-macro><hr /><ol><li><p>f</p></li><li><p><ac:structured-macro ac:name=\"anchor\"><ac:parameter ac:name=\"\">fn-2</ac:parameter></ac:structured-macro>g <ac:link ac:anchor=\"fnref-2\"><ac:link-body>↩</ac:link-body></ac:link></p></li></ol>",
+    "lost": "title formatting (2)"
   }
 ]

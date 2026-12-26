@@ -13,7 +13,8 @@ use crate::{Body, Lost};
 /// `svg` gives the text of an SVG file that the Markdown shows by a relative path, if there is such a file.
 pub fn markdown_to_storage(markdown: &str, svg: &dyn Fn(&str) -> Option<String>) -> Result<Body, String> {
     let (blocks, lost, mut images) = parse(markdown, svg)?;
-    let mut writer = Writer { text: String::new(), tasks: 0, attachments: HashSet::new(), lost };
+    let mut writer =
+        Writer { text: String::new(), tasks: 0, attachments: HashSet::new(), unplaced: HashSet::new(), lost };
     writer.blocks(&blocks);
     // The title of `expand` has only the text of an image.
     images.retain(|image| writer.attachments.contains(&image.name));
@@ -26,6 +27,8 @@ struct Writer {
     tasks: usize,
     /// The names that `text` has.
     attachments: HashSet<String>,
+    /// The footnotes that so far only a title of `expand` refers to, which has no links.
+    unplaced: HashSet<usize>,
     lost: Lost,
 }
 
@@ -110,6 +113,7 @@ impl Writer {
         let in_body = formatted && kind != Kind::Expand;
         if formatted && !in_body {
             self.lost.add("title formatting");
+            add_notes(title, &mut self.unplaced);
         }
         self.element(&format!("ac:structured-macro ac:name=\"{name}\""), |w| {
             if !in_body && !text.trim().is_empty() {
@@ -128,12 +132,15 @@ impl Writer {
         });
     }
 
-    /// The way back is at the end of the text.
+    /// The way back is at the end of the text. There is none if no link goes to the note.
     fn note(&mut self, note: &[Block], number: usize) {
         let (first, rest) = match note {
             [Block::Paragraph(line), rest @ ..] => (&line[..], rest),
             _ => (&[][..], note),
         };
+        if self.unplaced.contains(&number) {
+            return self.blocks(note);
+        }
         let back = |w: &mut Self| w.link_to(&format!("fnref-{number}"), |w| w.text += "↩");
         self.element("p", |w| {
             w.anchor(&format!("fn-{number}"));
@@ -231,7 +238,7 @@ impl Writer {
                 }
                 Inline::Anchor(name) => self.anchor(name),
                 Inline::Footnote { number, first } => {
-                    if *first {
+                    if *first || self.unplaced.remove(number) {
                         self.anchor(&format!("fnref-{number}"));
                     }
                     self.link_to(&format!("fn-{number}"), |w| w.element("sup", |w| w.text += &format!("[{number}]")));
@@ -265,6 +272,19 @@ impl Writer {
 
     fn escaped(&mut self, text: &str) {
         self.text += &escape(text);
+    }
+}
+
+/// Adds the footnotes that a line is the first to refer to.
+fn add_notes(line: &[Inline], notes: &mut HashSet<usize>) {
+    for inline in line {
+        match inline {
+            Inline::Footnote { number, first: true } => {
+                notes.insert(*number);
+            }
+            Inline::Styled(_, line) | Inline::Link { content: line, .. } => add_notes(line, notes),
+            _ => {}
+        }
     }
 }
 
