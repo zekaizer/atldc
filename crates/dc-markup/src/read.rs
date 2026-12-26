@@ -888,6 +888,12 @@ impl Writer<'_> {
                 Node::Element(element) if element.name == "br" => code.push('\n'),
                 Node::Element(element) => {
                     self.note(element);
+                    if element.attribute("href").is_some_and(|target| target != element.text()) {
+                        self.lost.add("link in code");
+                    }
+                    if element.name == "img" {
+                        self.lost.add("image in code");
+                    }
                     self.code_text(code, &element.children);
                 }
             }
@@ -1567,6 +1573,9 @@ mod tests {
         let titled = format!("<ac:parameter ac:name=\"title\">a.sh</ac:parameter>{}", body("<![CDATA[ls]]>"));
         check_lost(&macro_of("code", &titled), "**a.sh**\n\n```\nls\n```", &[("code title", 1)]);
         check("<pre>a  b\n<strong>c</strong><br/>d</pre>", "```\na  b\nc\nd\n```");
+        let same = "<a href=\"https://x.y/\">https://x.y/</a>";
+        let links = format!("<pre>{same} <a href=\"https://x.y/\">a</a><img src=\"https://x.y/a.png\"/></pre>");
+        check_lost(&links, "```\nhttps://x.y/ a\n```", &[("image in code", 1), ("link in code", 1)]);
     }
 
     #[test]
