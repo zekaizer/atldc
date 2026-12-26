@@ -612,6 +612,12 @@
     "lost": ""
   },
   {
+    "name": "link-heading-with-escapes",
+    "markdown": "- [보기](#%EC%84%A4%EC%B9%98-%EB%B0%A9%EB%B2%95)\n- [없음](#%EC%84)\n\n## 설치 방법",
+    "storage": "<ul><li><ac:link ac:anchor=\"설치 방법\"><ac:link-body>보기</ac:link-body></ac:link></li><li>없음</li></ul><h2>설치 방법</h2>",
+    "lost": "link to a missing heading"
+  },
+  {
     "name": "link-heading-without-text",
     "markdown": "# 하나\n\n[](#하나)",
     "storage": "<h1>하나</h1><p><ac:link ac:anchor=\"하나\"><ac:link-body>하나</ac:link-body></ac:link></p>",

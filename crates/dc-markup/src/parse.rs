@@ -927,6 +927,9 @@ impl Parser<'_> {
     /// With what a link shows that has no text of its own. An error is what is lost with the link.
     fn target(&mut self, url: &str) -> Result<(Target, String), String> {
         if let Some(name) = url.strip_prefix('#') {
+            // Browsers and tools for tables of contents write a heading of other letters than ASCII as `#%EC%84%A4`.
+            let decoded = String::from_utf8(percent_decoded(name)).unwrap_or_default();
+            let name = if self.targets.contains_key(name) { name } else { &decoded };
             return match self.targets.get(name) {
                 Some(Some((text, earlier))) => {
                     Ok((Target::Heading { text: text.clone(), earlier: *earlier }, text.clone()))
