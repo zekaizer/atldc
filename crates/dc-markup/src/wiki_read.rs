@@ -37,9 +37,6 @@ pub fn wiki_to_markdown(wiki: &str, attachments: &[&str], file: &dyn Fn(&str) ->
 const MACRO_LEVELS: usize = 6;
 const LIST_LEVELS: usize = 10;
 
-/// The macros of other servers whose names stand for a macro wherever they are.
-const MACROS: &[&str] = &["info", "tip", "note", "warning", "expand", "status", "section", "column", "excerpt"];
-
 /// The bytes in the name of a heading or an anchor. Each link has the name, so many links to a long one would be too much.
 const LONGEST: usize = 200;
 
@@ -233,13 +230,13 @@ impl Reader<'_> {
         end
     }
 
-    /// Whether a macro that the server does not have is meant as one: `/users/{id}/posts/{id}` has none.
+    /// Whether a macro that the server does not have is meant as one: `/orders/{status}` and `/items/{status}` have none.
     fn is_macro(&self, name: &str, options: &str, start: usize, end: usize) -> bool {
         let ends_line = |c: Option<&char>| c.is_none_or(|c| *c == '\n');
         let is_alone = ends_line(self.text[..start].iter().rev().find(|c| !is_blank(c)))
             && ends_line(self.text[end..].iter().find(|c| !is_blank(c)));
         let is_name = name.starts_with(char::is_alphabetic) && !name.contains(char::is_whitespace);
-        is_name && (is_alone || options.contains('=') || MACROS.contains(&name))
+        is_name && (is_alone || options.contains('='))
     }
 
     fn code(&mut self, name: &str, options: &str, body: &str) -> Vec<Block> {

@@ -300,6 +300,18 @@
     "lost": "macro info, macro status"
   },
   {
+    "name": "names-in-braces",
+    "wiki": "GET /orders/{status} and /items/{status}, {info}a{info}",
+    "markdown": "GET /orders/{status} and /items/{status}, {info}a{info}",
+    "lost": ""
+  },
+  {
+    "name": "a-macro-on-lines-of-its-own",
+    "wiki": "{expand}\na {info}\n {expand} \nb",
+    "markdown": "[macro expand]\n\na {info}\n\nb",
+    "lost": "macro expand"
+  },
+  {
     "name": "braces",
     "wiki": "/users/{id}/posts/{id} ${x} {a: 1} {} {toc} {{ {*}",
     "markdown": "/users/{id}/posts/{id} ${x} {a: 1} {} {toc} {{ {*}",
