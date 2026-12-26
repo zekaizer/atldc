@@ -568,8 +568,8 @@ impl Reader<'_> {
             Some(url) if is_web(&url) => Source::Url(url),
             Some(_) => {
                 self.lost.add("image address");
-                let source = pieces[start..=end].iter().filter_map(char_of).collect();
-                return Some((end + 1 - start, Inline::Text(source)));
+                let source: String = pieces[start..=end].iter().filter_map(char_of).collect();
+                return Some((end + 1 - start, Inline::Text(one_line(&source))));
             }
             None => Source::Attachment(name),
         };

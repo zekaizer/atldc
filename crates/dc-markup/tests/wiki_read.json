@@ -462,6 +462,12 @@
     "lost": "image address (3)"
   },
   {
+    "name": "image-of-another-scheme-on-two-lines",
+    "wiki": "|!file:///a.png|width\n# x!|",
+    "markdown": "|  |\n| --- |\n| !file:///a.png\\|width # x! |",
+    "lost": "image address"
+  },
+  {
     "name": "attachments",
     "wiki": "[^a b.pdf] [c|^d.txt] [^../e.svg]",
     "markdown": "[a b.pdf](<attachment:a b.pdf>) [c](attachment:d.txt) [../e.svg](attachment:../e.svg)",
