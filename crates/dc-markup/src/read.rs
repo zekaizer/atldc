@@ -14,7 +14,7 @@ use crate::markdown::{
 use crate::model::{Align, Style};
 use crate::{Converted, Lost};
 
-/// The Markdown of a Confluence page. An error is a body that is not well-formed or nested too deep.
+/// The Markdown of a Confluence page. An error is a body that is not well-formed, nested too deep or with too large tables.
 ///
 /// `markdown_to_storage` gives the same text and formats again: a character of the text has a backslash only where it would
 /// be a part of Markdown. What this cannot keep is in `lost`.
@@ -43,6 +43,8 @@ pub fn storage_to_markdown(
         role: Role::Paragraph,
         place: "",
         alignment: None,
+        free_cells: MOST_CELLS,
+        has_too_many_cells: false,
         lost: Lost::default(),
     };
     let mut writer = new();
@@ -51,6 +53,9 @@ pub fn storage_to_markdown(
     if !writer.targets.is_empty() && !writer.headings.is_empty() {
         writer = Writer { names: names(&writer.headings, &writer.anchors), ..new() };
         text = writer.page(&nodes);
+    }
+    if writer.has_too_many_cells {
+        return Err(format!("the tables have more than {MOST_CELLS} cells"));
     }
     for _ in writer.like_anchors.iter().filter(|name| writer.targets.contains(*name)) {
         writer.lost.add("text like an anchor");
@@ -125,6 +130,10 @@ impl Element {
 
 /// Far more than an editor makes, and few enough for the stack.
 const DEEPEST: usize = 200;
+
+/// Of all tables of a page, with the empty cells that spans and short rows make. Far more than a page has text for, and
+/// few enough for the memory.
+const MOST_CELLS: usize = 1_000_000;
 
 fn parse(storage: &str) -> Result<Vec<Node>, String> {
     let mut reader = Reader::from_str(storage);
@@ -260,6 +269,10 @@ struct Writer<'a> {
     place: &'static str,
     /// The alignment of the table cell.
     alignment: Option<Align>,
+    /// How many cells more the tables can have.
+    free_cells: usize,
+    /// If so, what was written is not complete.
+    has_too_many_cells: bool,
     lost: Lost,
 }
 
@@ -470,6 +483,8 @@ impl Writer<'_> {
         for node in outside {
             self.add(parts, std::slice::from_ref(node));
         }
+        // All rows get as wide as the widest one.
+        let (count, widest) = (trs.len(), self.free_cells / trs.len().max(1));
         let mut rows: Vec<Vec<String>> = Vec::new();
         let mut has_header = false;
         // For each column, how many more rows a cell from above covers.
@@ -493,6 +508,10 @@ impl Writer<'_> {
                 if wide > 1 || high > 1 {
                     self.lost.add("merged cell");
                 }
+                if cells.len() + wide > widest {
+                    self.has_too_many_cells = true;
+                    return;
+                }
                 let (mut text, align) = self.cell(cell, cell.name == "th" && !is_header);
                 alignments.resize_with(alignments.len().max(cells.len() + wide), Vec::new);
                 alignments[cells.len()].push((align, !text.is_empty()));
@@ -511,6 +530,7 @@ impl Writer<'_> {
         if width == 0 {
             return;
         }
+        self.free_cells -= count * width;
         if !has_header {
             rows.insert(0, Vec::new());
         }
@@ -1499,6 +1519,23 @@ mod tests {
             "| A | B |  |\n| --- | --- | --- |\n| a | b | c |\n|  | d | e |",
             &[("merged cell", 2)],
         );
+    }
+
+    /// A short body can have spans and short rows that make a table of any size.
+    #[test]
+    fn tables_with_too_many_cells_are_an_error() {
+        let table = |first: &str, rows: &str| format!("<table><tbody><tr>{first}</tr>{rows}</tbody></table>");
+        let (cells, rows) = ("<td/>".repeat(1_000), "<tr><td/></tr>".repeat(999));
+        assert!(convert(&table(&cells, &rows)).is_ok());
+        for storage in [
+            table(&(cells + "<td/>"), &rows),
+            table(&"<td colspan=\"1000\"/>".repeat(20), &"<tr><td/></tr>".repeat(50)),
+            table("", &"<tr><td rowspan=\"1000\"/></tr>".repeat(1_001)),
+            table(&"<td/>".repeat(100), &"<tr><td/></tr>".repeat(99)).repeat(101),
+        ] {
+            let error = convert(&storage).err();
+            assert_eq!(error.as_deref(), Some("the tables have more than 1000000 cells"), "{}", &storage[..80]);
+        }
     }
 
     #[test]
