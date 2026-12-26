@@ -1,6 +1,7 @@
 //! Writes the storage format of Confluence.
 
 use std::collections::HashSet;
+use std::mem::take;
 
 use crate::model::{Align, Block, Cell, Inline, Kind, Source, Style, Target, plain};
 use crate::parse::parse;
@@ -89,9 +90,17 @@ impl Writer {
             Block::Callout { kind, title, body } => self.callout(*kind, title, body),
             Block::Footnotes(notes) => {
                 self.text += "<hr />";
+                // Any note can be the first to refer to another, also to one before it.
+                let before = take(&mut self.text);
+                let mut texts = Vec::new();
+                for note in notes {
+                    self.blocks(note);
+                    texts.push(take(&mut self.text));
+                }
+                self.text = before;
                 self.element("ol", |w| {
-                    for (note, number) in notes.iter().zip(1..) {
-                        w.element("li", |w| w.note(note, number));
+                    for (text, number) in texts.iter().zip(1..) {
+                        w.element("li", |w| w.note(text, number));
                     }
                 });
             }
@@ -133,40 +142,25 @@ impl Writer {
     }
 
     /// The way back is at the end of the text. There is none if no link goes to the note.
-    fn note(&mut self, note: &[Block], number: usize) {
-        let (first, rest) = match note {
-            [Block::Paragraph(line), rest @ ..] => (&line[..], rest),
-            _ => (&[][..], note),
-        };
+    fn note(&mut self, text: &str, number: usize) {
         if self.unplaced.contains(&number) {
-            return self.blocks(note);
+            self.text += text;
+            return;
         }
-        let back = |w: &mut Self| w.link_to(&format!("fnref-{number}"), |w| w.text += "↩");
-        self.element("p", |w| {
-            w.anchor(&format!("fn-{number}"));
-            w.line(first);
-            if rest.is_empty() {
-                if !first.is_empty() {
-                    w.text.push(' ');
-                }
-                back(w);
-            }
+        let text = if text.is_empty() { "<p></p>" } else { text };
+        self.text += "<p>";
+        self.anchor(&format!("fn-{number}"));
+        let text = text.strip_prefix("<p>").unwrap_or_else(|| {
+            self.text += "</p>";
+            text
         });
-        match rest {
-            [] => {}
-            [middle @ .., Block::Paragraph(line)] => {
-                self.blocks(middle);
-                self.element("p", |w| {
-                    w.line(line);
-                    w.text.push(' ');
-                    back(w);
-                });
-            }
-            _ => {
-                self.blocks(rest);
-                self.element("p", back);
-            }
+        match text.strip_suffix("</p>") {
+            Some("") => {}
+            Some(text) => self.text.extend([text, " "]),
+            None => self.text.extend([text, "<p>"]),
         }
+        self.link_to(&format!("fnref-{number}"), |w| w.text += "↩");
+        self.text += "</p>";
     }
 
     fn row(&mut self, tag: &str, columns: &[Option<Align>], row: &[Cell]) {
