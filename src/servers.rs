@@ -26,6 +26,7 @@ pub struct Call {
     /// The issue or page the call names, as typed: an id or a URL.
     pub target: Option<String>,
     pub server: Option<String>,
+    pub writes: bool,
 }
 
 pub struct Selected<'a> {
@@ -50,6 +51,8 @@ struct File {
 struct Server {
     jira: Option<Url>,
     confluence: Option<Url>,
+    #[serde(default)]
+    read_only: bool,
 }
 
 impl Server {
@@ -111,7 +114,12 @@ impl Config {
             return Err(format!("several servers have {product}; name one with --server: {}", names(&left)));
         }
 
-        Ok(left.remove(0))
+        let selected = left.remove(0);
+        if call.writes && self.servers[selected.name].read_only {
+            let path = self.path.display();
+            return Err(format!("server {} is read_only in {path}; read and preview still work", selected.name));
+        }
+        Ok(selected)
     }
 
     /// The servers whose base URL holds `url`. More than one only if they have the same base URL.

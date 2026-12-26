@@ -205,11 +205,12 @@ struct Body {
 
 impl Cli {
     pub fn call(self) -> Call {
-        let (product, target, common) = match self.grade {
-            Grade::Read(read) => read.parts(),
-            Grade::Preview(change) | Grade::Write(change) => change.parts(),
+        let (writes, (product, target, common)) = match self.grade {
+            Grade::Read(read) => (false, read.parts()),
+            Grade::Preview(change) => (false, change.parts()),
+            Grade::Write(change) => (true, change.parts()),
         };
-        Call { product, target, server: common.server }
+        Call { product, target, server: common.server, writes }
     }
 }
 

@@ -42,14 +42,16 @@ right one.
 5. **atldc refuses instead of choosing.** It sends nothing if the server is open and several have the
    product, if a URL is on no registered server, or if a URL and `--server` disagree. The refusal
    lists the servers. There is no default server.
-6. **The help lists every command in full.** A test compares it with the parser.
+6. **A server can be marked `read_only`.** atldc then refuses every `write` to it.
+7. **The help lists every command in full.** A test compares it with the parser.
 
 ## Consequences
 
 - Three rules cover the tool: allow `read` and `preview`, ask for `write`. A new command needs none.
 - Each command carries one word more than `atldc issue show`.
-- The model still sent a write to a guessed server now and then. The approval of `write` is
-  what stops it.
+- The model still sent a write to a guessed server now and then. The approval of `write` and
+  `read_only` are what stops it.
+- `read_only` is a guard against mistakes. An agent that can edit the config can remove it.
 - The comparison covers one model and at most twelve tasks with the whole help in view. Nearly every
   shape was at the top of the scale, so it shows no order between them for harder conditions.
 

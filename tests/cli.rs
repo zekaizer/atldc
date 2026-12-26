@@ -8,6 +8,7 @@ const TWO: &str = r#"
 [servers.corp]
 jira = "https://jira.corp.example.com"
 confluence = "https://wiki.corp.example.com/confluence"
+read_only = true
 
 [servers.lab]
 jira = "https://jira.lab.example.com"
@@ -193,6 +194,22 @@ fn a_parent_url_names_the_server_of_a_new_page() {
 }
 
 #[test]
+fn a_read_only_server_takes_reads_and_previews_but_no_write() {
+    let comment = |grade| {
+        atldc("ro", Some(TWO), &[grade, "issue", "comment", "PROJ-1", "--body-file", "n.md", "--server", "corp"])
+    };
+    refused(&comment("write"), &["corp", "read_only"]);
+    reaches(&comment("preview"), "corp");
+    reaches(&atldc("ro", Some(TWO), &["read", "issue", "show", "PROJ-1", "--server", "corp"]), "corp");
+    reaches(
+        &atldc("ro", Some(TWO), &["write", "issue", "comment", "PROJ-1", "--body-file", "n.md", "--server", "lab"]),
+        "lab",
+    );
+    let url = "https://wiki.corp.example.com/confluence/pages/viewpage.action?pageId=1";
+    refused(&atldc("ro", Some(TWO), &["write", "page", "comment", url, "--body-file", "n.md"]), &["corp", "read_only"]);
+}
+
+#[test]
 fn a_bad_config_is_refused_with_its_path() {
     let show = ["read", "issue", "show", "PROJ-1"];
     refused(&atldc("missing", None, &show), &["missing/atldc/config.toml"]);
@@ -207,8 +224,7 @@ fn a_bad_config_is_refused_with_its_path() {
 
 #[test]
 fn two_names_for_one_url_need_a_server() {
-    let config =
-        "[servers.main]\njira = \"https://j.example.com\"\n[servers.safe]\njira = \"https://j.example.com/\"\n";
+    let config = "[servers.main]\njira = \"https://j.example.com\"\n[servers.safe]\njira = \"https://j.example.com/\"\nread_only = true\n";
     let show = ["read", "issue", "show", "https://j.example.com/browse/PROJ-1"];
     refused(&atldc("twins", Some(config), &show), &["--server", "main", "safe"]);
     reaches(&atldc("twins", Some(config), &[&show[..], &["--server", "safe"]].concat()), "safe");
