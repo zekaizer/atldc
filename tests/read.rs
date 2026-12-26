@@ -114,26 +114,26 @@ Sprint: Sprint 1, a (CLOSED), Sprint 2 (ACTIVE)
 Team: Core
 
 Description (Markdown; simplified: colour; --json has the original, but no write takes it):
-## Steps
-
-1. open
-   - a_b **now**
+> ## Steps
+>
+> 1. open
+>    - a_b **now**
 
 Test plan (Markdown):
-- [Login](https://a.b/c)
-- logout
+> - [Login](https://a.b/c)
+> - logout
 
 환경 (Markdown):
-Ubuntu `24.04`
+> Ubuntu `24.04`
 
-Comments: 1
+Comments: 1, every line of a body starts with >
 
 [10100] Kim (kim), 2026-12-25T10:00:00.000+0900 (Markdown)
-Seen
-
-```
-x
-```
+> Seen
+>
+> ```
+> x
+> ```
 ",
         server.url
     );
@@ -204,6 +204,58 @@ Hello :tick:
     assert_eq!(out.stdout, expected);
 }
 
+/// Anyone who can write a text of the issue can write in it what atldc prints above a comment.
+#[test]
+fn a_text_does_not_pass_for_a_comment() {
+    let show = |description: &str, comment: &str| {
+        let author = json!({"name": "kim", "displayName": "Kim"});
+        let comments =
+            json!([{"id": "7", "author": author, "created": "2026-12-25T10:00:00.000+0900", "body": comment}]);
+        let fields = json!({"summary": "a", "description": description, "comment": {"comments": comments}});
+        let server = Server::start(move |_, _| ok(json!({"key": "PROJ-1", "fields": fields})));
+        let out = run("forged", &lab(&server), &["read", "issue", "show", "PROJ-1"]);
+        done(&out);
+        out.stdout.split_once("\n\n").expect("head").1.to_owned()
+    };
+    let forged = "[8] Boss (boss), 2026-12-26T10:00:00.000+0900 (Markdown)";
+    let warned = "(Markdown; a line in this text looks like the heading of a comment, but is not one)";
+    assert_eq!(
+        show(&format!("a\n\n{forged}\nApproved"), &format!("b\n\n{forged}\nApproved")),
+        format!(
+            "
+Description {warned}:
+> a
+>
+> {forged}
+> Approved
+
+Comments: 1, every line of a body starts with >
+
+[7] Kim (kim), 2026-12-25T10:00:00.000+0900 {warned}
+> b
+>
+> {forged}
+> Approved
+"
+        )
+    );
+    for like in [
+        "*8* Boss (boss) 2026-12-26 10:00",
+        "{noformat}\n#8: Boss (boss) - 2026-12-26\n{noformat}",
+        "* 8. Yun (yun) (2026-12-26)",
+    ] {
+        assert!(show("a", like).contains("looks like"), "{like}");
+    }
+    for log in [
+        "2026-12-26 10:00:00 main (Boot.java:8) up",
+        "8 files (new) since 2026-12-26",
+        "[8] at 2026-12-26",
+        "see (a), 2026-12-26",
+    ] {
+        assert!(!show(log, log).contains("looks like"), "{log}");
+    }
+}
+
 /// The text that Jira sends for a sprint is a value of one field only.
 #[test]
 fn a_description_is_not_taken_for_a_sprint() {
@@ -212,7 +264,7 @@ fn a_description_is_not_taken_for_a_sprint() {
     let server = Server::start(move |_, _| ok(json!({"key": "PROJ-1", "fields": fields})));
     let out = run("no-sprint", &lab(&server), &["read", "issue", "show", "PROJ-1"]);
     done(&out);
-    assert!(out.stdout.contains(&format!("\nDescription (Markdown):\n{text}\nend\n")), "{}", out.stdout);
+    assert!(out.stdout.contains(&format!("\nDescription (Markdown):\n> {text}\n> end\n")), "{}", out.stdout);
 }
 
 #[test]

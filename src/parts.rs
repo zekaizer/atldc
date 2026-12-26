@@ -70,6 +70,7 @@ fn sections(parts: &[&str]) -> String {
     let mut fence: Option<&str> = None;
     for (index, part) in parts.iter().enumerate() {
         for line in part.lines() {
+            let line = line.strip_prefix("> ").unwrap_or(line);
             let ticks = &line.trim_start()[..line.trim_start().bytes().take_while(|b| *b == b'`').count()];
             match fence {
                 Some(open) if ticks.len() >= open.len() && line.trim() == ticks => fence = None,
@@ -98,7 +99,7 @@ fn split(text: &str, size: usize) -> Vec<&str> {
     while let Some((limit, _)) = rest.char_indices().nth(size) {
         let window = &rest[..limit];
         let after = |end: &str| window.rfind(end).map(|at| at + end.len()).filter(|at| *at > limit / 2);
-        let cut = after("\n\n").or_else(|| after("\n")).unwrap_or(limit);
+        let cut = after("\n\n").or_else(|| after("\n>\n")).or_else(|| after("\n")).unwrap_or(limit);
         let (part, next) = rest.split_at(before_headings(&window[..cut]).unwrap_or(limit));
         parts.push(part);
         rest = next;
@@ -111,9 +112,9 @@ fn split(text: &str, size: usize) -> Vec<&str> {
 fn before_headings(part: &str) -> Option<usize> {
     let mut end = part.len();
     loop {
-        let text = part[..end].trim_end_matches('\n');
+        let text = part[..end].trim_end_matches(['\n', '>', ' ']);
         let line = text.rfind('\n').map_or(0, |at| at + 1);
-        if !text[line..].starts_with('#') {
+        if !text[line..].trim_start_matches("> ").starts_with('#') {
             return Some(end);
         }
         end = line;
@@ -148,6 +149,16 @@ mod tests {
         check("a\n\nbbbbb\nbbbbb\nbb", 12, &["a\n\nbbbbb\n", "bbbbb\nbb"]);
         check("a\n\nbbbbbbbbbbbbbbb", 8, &["a\n\nbbbbb", "bbbbbbbb", "bb"]);
         check("가나다\n\n라마바사아", 8, &["가나다\n\n", "라마바사아"]);
+    }
+
+    /// The bodies of an issue have `> ` before each line.
+    #[test]
+    fn a_body_in_a_quote_is_cut_like_another() {
+        check("> aaa\n>\n> bbb\n> c\n>\n> ddd", 24, &["> aaa\n>\n> bbb\n> c\n>\n", "> ddd"]);
+        check("> aaaaaa\n>\n> # B\n>\n> ccc", 22, &["> aaaaaa\n>\n", "> # B\n>\n> ccc"]);
+        check("> aaaaaa\n\n[1] b\n> c\n>\n> dd", 24, &["> aaaaaa\n\n[1] b\n> c\n>\n", "> dd"]);
+        let parts = ["> # A\n>\n> ```\n> # no\n> ```\n\n[1] b\n", "> ## C\n> > # D"];
+        assert_eq!(sections(&parts), ". Sections by part: 1 A, 2 C");
     }
 
     /// The list of sections would else lead to a part that has only the title.

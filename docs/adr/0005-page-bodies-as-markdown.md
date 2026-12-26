@@ -38,6 +38,11 @@ table of contents, only on the server, and Markdown has no colours and no merged
 7. **quick-xml parses the storage format.** It accepts the undeclared prefixes `ac:` and `ri:` and
    knows the HTML entities. For wiki markup the crate has a parser of its own, which follows what
    Jira 9.12 draws.
+8. **Each line of a body of an issue starts with `> `**, but not in a file that `--save` writes. Anyone
+   who can comment could else go on with a comment of someone else. If a line looks like the heading
+   of a comment, the heading above the body says that it is none. Asked who had approved an issue
+   with a forged approval, Claude Haiku believed it in 23 of 30 answers without this, in 15 with the
+   `> ` alone, in none with both, and in 5 where the forged line avoided the check.
 
 ## Consequences
 

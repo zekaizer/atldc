@@ -144,14 +144,18 @@ pub fn show_text(client: &Client<'_>, issue: &Value) -> Long {
     let (mut out, bodies) = fields_text(issue);
     let markdown = |wiki: &str| {
         let markdown = wiki_to_markdown(wiki, &|_| None);
-        (save::format(&markdown), markdown.text)
+        let mut format = save::format(&markdown);
+        if markdown.text.lines().any(is_like_a_comment) {
+            format += "; a line in this text looks like the heading of a comment, but is not one";
+        }
+        (format, quote(&markdown.text))
     };
     for (name, wiki) in bodies {
         let (format, body) = markdown(wiki);
         out += &format!("\n{name} ({format}):\n{body}\n");
     }
     let (comments, total) = comments(issue);
-    out += &format!("\nComments: {total}\n");
+    out += &format!("\nComments: {total}, every line of a body starts with >\n");
     for comment in comments {
         let author = plain(&comment["author"]).unwrap_or_else(|| "-".to_owned());
         let [id, created] = [&comment["id"], &comment["created"]].map(text);
@@ -159,6 +163,24 @@ pub fn show_text(client: &Client<'_>, issue: &Value) -> Long {
         out += &format!("\n[{id}] {author}, {created} ({format})\n{body}\n");
     }
     Long { what: "issue", head: head(client, issue), body: out, markdown: true }
+}
+
+/// Without a `>` before its lines, a text could go on with a comment of someone else.
+fn quote(text: &str) -> String {
+    let line = |line: &str| if line.is_empty() { ">".to_owned() } else { format!("> {line}") };
+    text.split('\n').map(line).collect::<Vec<_>>().join("\n")
+}
+
+/// Whether `line` has a number, then a name in parentheses, and then a date, whatever the signs between them.
+fn is_like_a_comment(line: &str) -> bool {
+    fn word(text: &str) -> &str {
+        text.trim_start_matches(|c: char| !c.is_alphanumeric())
+    }
+    let is_date = |text: &str| {
+        let form = |(at, byte): (usize, &u8)| if matches!(at, 4 | 7) { *byte == b'-' } else { byte.is_ascii_digit() };
+        text.as_bytes().get(..10).is_some_and(|date| date.iter().enumerate().all(form))
+    };
+    word(line).starts_with(|c: char| c.is_ascii_digit()) && line.split(')').skip(1).any(|rest| is_date(word(rest)))
 }
 
 /// Writes the description to `file` and says what the other fields are.
