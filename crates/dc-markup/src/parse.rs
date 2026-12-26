@@ -326,7 +326,7 @@ fn is_one_of(names: &str, name: &str) -> bool {
 }
 
 /// What HTML does not know as an entity stays as it is.
-fn decode(html: &str) -> String {
+pub fn decode(html: &str) -> String {
     let mut parts = html.split('&');
     let mut text = parts.next().unwrap_or_default().to_owned();
     for part in parts {

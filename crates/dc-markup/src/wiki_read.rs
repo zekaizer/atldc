@@ -6,10 +6,10 @@
 use std::collections::{HashMap, HashSet};
 use std::mem::{discriminant, take};
 
-use quick_xml::escape::{resolve_html5_entity, unescape_with};
-
 use crate::blocks;
+use crate::markdown::one_line;
 use crate::model::{Block, Cell, Inline, Kind, Source, Style, Target, Task, pixels, plain};
+use crate::parse::decode;
 use crate::svg::percent_decoded;
 use crate::{Converted, Lost};
 
@@ -19,7 +19,7 @@ use crate::{Converted, Lost};
 /// attachments. No text becomes a format or a link, so `markdown_to_wiki` makes the same text of it, without what is lost.
 pub fn wiki_to_markdown(wiki: &str, file: &dyn Fn(&str) -> Option<String>) -> Converted {
     let mut lost = Lost::default();
-    let is_bad = |c: char| (c.is_ascii_control() && !matches!(c, '\t' | '\n')) || matches!(c, '\u{fffe}' | '\u{ffff}');
+    let is_bad = |c: char| (c.is_control() && !matches!(c, '\t' | '\n')) || matches!(c, '\u{fffe}' | '\u{ffff}');
     let wiki = wiki.replace("\r\n", "\n").replace('\r', "\n");
     wiki.chars().filter(|c| is_bad(*c)).for_each(|_| lost.add("control character"));
     let text: Vec<char> = wiki.chars().filter(|c| !is_bad(*c)).collect();
@@ -158,7 +158,7 @@ impl Reader<'_> {
             Some(close) => (close, close + self.text[close..].iter().take_while(|c| **c != '}').count() + 1),
             None => (open, open),
         };
-        let options = parameters.as_deref().unwrap_or_default();
+        let options = &one_line(parameters.as_deref().unwrap_or_default());
         if name == "anchor" {
             let anchor = options.split('|').next().unwrap_or_default().trim().to_owned();
             pieces.push(Piece::Done(Part::Inline(Inline::Anchor(anchor))));
@@ -191,7 +191,7 @@ impl Reader<'_> {
             _ if close.is_some() && !is_deep && self.is_macro(&name, options, start, open) => {
                 self.lost.add(&format!("macro {name}"));
                 let parameters = options.split('|').map(str::trim).filter(|option| !option.is_empty());
-                let parameters = parameters.collect::<Vec<_>>().join(", ").replace('\n', " ");
+                let parameters = parameters.collect::<Vec<_>>().join(", ");
                 let colon = if parameters.is_empty() { "" } else { ": " };
                 let shown = Inline::Text(format!("[macro {name}{colon}{parameters}]"));
                 let mut blocks = vec![Block::Paragraph(vec![shown])];
@@ -531,7 +531,7 @@ impl Reader<'_> {
             return None;
         }
         let name = decode(name.trim().trim_start_matches('^'));
-        if name.is_empty() {
+        if name.is_empty() || name.contains(char::is_control) {
             return None;
         }
         let (mut alt, mut title, mut width, mut height) = (String::new(), String::new(), None, false);
@@ -539,8 +539,8 @@ impl Reader<'_> {
             let (key, value) = option.split_once('=').unwrap_or((option, ""));
             let value = value.trim().trim_matches('"');
             match key.trim() {
-                "alt" => alt = decode(value),
-                "title" => title = decode(value),
+                "alt" => alt = one_line(&decode(value)),
+                "title" => title = one_line(&decode(value)),
                 "width" if pixels(value).is_some() => width = pixels(value),
                 "height" => height = true,
                 "thumbnail" => self.lost.add("thumbnail"),
@@ -867,23 +867,6 @@ fn is_space(piece: Option<&Piece>) -> bool {
     matches!(piece, Some(Piece::Char(c)) if c.is_ascii_whitespace())
 }
 
-/// What HTML does not know as an entity stays as it is.
-fn decode(text: &str) -> String {
-    let mut parts = text.split('&');
-    let mut decoded = parts.next().unwrap_or_default().to_owned();
-    for part in parts {
-        match part.split_once(';').and_then(|(name, rest)| Some((entity(name)?, rest))) {
-            Some((character, rest)) => decoded.extend([&character, rest]),
-            None => decoded.extend(["&", part]),
-        }
-    }
-    decoded
-}
-
-fn entity(name: &str) -> Option<String> {
-    unescape_with(&format!("&{name};"), resolve_html5_entity).ok().map(|character| character.into_owned())
-}
-
 /// The URL that a link of this address has. The server shows an error for other schemes.
 fn url(address: &str) -> Option<String> {
     let (scheme, rest) = address.split_once(':')?;
@@ -948,13 +931,16 @@ fn link(inner: &[Piece]) -> Option<(To, String, usize)> {
     let (from, to) = (text.map_or(0, |bar| bar + 1), second.unwrap_or(inner.len()));
     let source = |from: usize, to: usize| inner[from..to].iter().map(char_of).collect::<Option<String>>();
     let mut address = String::new();
-    let mut chars = source(from, to)?.trim().to_owned();
-    chars = decode(&chars);
+    let chars = decode(source(from, to)?.trim());
+    // Without these the name would be that of another attachment.
+    if chars.contains(char::is_control) {
+        return None;
+    }
     let mut chars = chars.chars();
     while let Some(c) = chars.next() {
         address.extend(if c == '\\' { chars.next() } else { Some(c) });
     }
-    let title = decode(source(second.map_or(inner.len(), |bar| bar + 1), inner.len())?.trim());
+    let title = one_line(&decode(source(second.map_or(inner.len(), |bar| bar + 1), inner.len())?.trim()));
     // The editor of Jira keeps in the title how it shows the link.
     let title =
         if ["smart-link", "smart-card", "smart-embed"].contains(&title.as_str()) { String::new() } else { title };
@@ -1045,12 +1031,12 @@ fn escapes(pieces: Vec<Piece>) -> Vec<Piece> {
             (Piece::Char('&'), Some(_)) => {
                 // The longest name that HTML has is shorter.
                 let name: String =
-                    pieces[i + 1..].iter().take(40).map_while(char_of).take_while(|c| *c != ';').collect();
+                    pieces[i + 1..].iter().take(40).map_while(char_of).take_while(|c| !"&;".contains(*c)).collect();
                 let length = name.chars().count() + 2;
-                if has(&pieces, i + length - 1, ";")
-                    && let Some(character) = entity(&name)
-                {
-                    found.push((i, length, character.chars().map(Piece::Text).collect()));
+                let entity = format!("&{name};");
+                let character = decode(&entity);
+                if has(&pieces, i + length - 1, ";") && character != entity {
+                    found.push((i, length, one_line(&character).chars().map(Piece::Text).collect()));
                 }
             }
             _ => {}

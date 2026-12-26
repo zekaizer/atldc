@@ -94,11 +94,40 @@ fn no_text_names_a_local_file() {
         "{noformat}\n```\n![c](d.svg)\n{noformat}",
         "{{a` ![c](d.svg)}}",
         "{anchor:a\n![c](d.svg)}",
+        "a&#10;&#10;[c]: ../d.svg&#10;&#10;![c]",
+        "a&NewLine;&#13;[c]: d.svg&#133;&#8232;![c]",
+        "{panel:title=a\n\n[c]: d.svg\n\n![c]}\nb\n{panel}",
+        "{code:title=a\n\n[c]: d.svg\n\n![c]}\nb\n{code}",
+        "{a:b=c\n\n[c]: d.svg\n\n![c]}\nb\n{a}",
+        "!a.png|alt=b&#10;&#10;[c]: d.svg&#10;&#10;![c]!",
+        "!a&#10;&#10;[c]: d.svg&#10;&#10;![c].png!",
+        "[a|https://b.c|d&#10;&#10;[c]: d.svg&#10;&#10;![c]]",
+        "[~a&#10;&#10;[c]: d.svg&#10;&#10;![c]]",
+        "[^a&#10;&#10;[c]: d.svg&#10;&#10;![c]]",
+        "{{a&#10;&#10;[c]: d.svg&#10;&#10;![c]}}",
+        "h1. a&#10;&#10;[c]: d.svg&#10;&#10;![c]",
+        "|a&#10;&#10;[c]: d.svg&#10;&#10;![c]|",
         "<img src=\"d.svg\">",
         "&#33;[c](d.svg)",
         "\\!\\[c\\]\\(d.svg\\)",
     ] {
         to_wiki(&wiki_to_markdown(wiki, &|_| None).text);
+    }
+}
+
+#[test]
+fn no_control_character_comes_out() {
+    for (wiki, markdown, lost) in [
+        ("a&#10;# b&#13;&#10;c", "a # b  c", ""),
+        ("a&#27;[2Jb&#155;c&#0;", "a [2Jb c\\&#0;", ""),
+        ("a\u{1b}[2Jb\u{9b}c", "a[2Jbc", "control character (2)"),
+        ("{panel:title=a\n# b}\nc\n{panel}", "> [!panel] a # b\n> c", ""),
+        // Another attachment can have the name with a space.
+        ("[^a&#10;b.pdf]", "[^a\\&#10;b.pdf]", ""),
+        ("!a&#10;b.png!", "!a b.png!", ""),
+    ] {
+        let read = wiki_to_markdown(wiki, &|_| None);
+        assert_eq!((read.text.as_str(), read.lost.to_string().as_str()), (markdown, lost), "{wiki:?}");
     }
 }
 
@@ -118,13 +147,51 @@ fn the_markdown_is_not_much_longer() {
 
 const PIECES: &str = "{quote} {code} {code:java} {color:red} {color} {anchor:x} {noformat} {panel:title=t} {panel} {foo} \
     {foo:a=b} { } {{ }} {*} {_} {-} * ** _ - + ^ ~ ~~ ?? ` `` [ ] [w|https://a.b] [w|#x] [^f.txt] [~u] | || ! !a.png! \
-    !a.png|width=3! !https://a.b/c.png! !a.svg! ![w](a.svg) ]](a.svg) \\ \\\\ &#42; &amp; & ; : $ (x) :) --- ---- https://a.b https://a.b/c_d file: \
+    !a.png|width=3! !https://a.b/c.png! !a.svg! ![w](a.svg) ]](a.svg) ![c] &#10; &#27; \\ \\\\ &#42; &amp; & ; : $ (x) :) --- ---- https://a.b https://a.b/c_d file: \
     www.a.b a@b.c < > <b> </b> <T> <!-- = [^1] ]( ) ( 가 a 1 ① . , ' \" / % # @";
 
 const SPACED: &[&str] = &[
-    " ", " ", " ", " ", " ", "  ", "\t", "\u{a0}", " -- ", " \\\\ ", "\n", "\n", "\n", "\n\n", "\n\n", "\n* ", "\n** ",
-    "\n# ", "\n*# ", "\n- ", "\n|", "\n||", "\nh1. ", "\nbq. ", "\n----\n", "\n=", "\n-", "\n1. ", "\n2. ", "\n+ ",
-    "\n> ", "\n#", "\n~~~", "\n```", "[ ] ", "☐ ", "[a]: ",
+    " ",
+    " ",
+    " ",
+    " ",
+    " ",
+    "  ",
+    "\t",
+    "\u{a0}",
+    " -- ",
+    " \\\\ ",
+    "\n",
+    "\n",
+    "\n",
+    "\n\n",
+    "\n\n",
+    "\n* ",
+    "\n** ",
+    "\n# ",
+    "\n*# ",
+    "\n- ",
+    "\n|",
+    "\n||",
+    "\nh1. ",
+    "\nbq. ",
+    "\n----\n",
+    "\n=",
+    "\n-",
+    "\n1. ",
+    "\n2. ",
+    "\n+ ",
+    "\n> ",
+    "\n#",
+    "\n~~~",
+    "\n```",
+    "[ ] ",
+    "☐ ",
+    "[a]: ",
+    "\n[c]: d.svg\n",
+    "&#10;&#10;[c]: d.svg&#10;&#10;",
+    "{panel:title=a\n\n[c]: d.svg\n\n![c]}",
+    "{code:title=a\n# b}",
 ];
 
 /// Whatever the text, it is there in the Markdown, which gives markup that reads as the same again.
@@ -150,13 +217,14 @@ fn no_text_is_lost_or_becomes_markup(part: u64) {
         let wiki: String = (0..10).map(piece).collect();
         let read = wiki_to_markdown(&wiki, &|_| None);
         let is_same = wiki_to_markdown(&wiki, &|_| None).text == read.text;
+        let has_control = read.text.contains(|c: char| c.is_control() && !"\n\t".contains(c));
         let mut rest = read.text.as_str();
         let mut has_word = |word: &String| rest.split_once(word.as_str()).map(|(_, after)| rest = after).is_some();
         let has_words = words.iter().all(&mut has_word) || read.lost.to_string().contains("image option");
         let again = to_wiki(&read.text);
         // An anchor that no link goes to can stand between a sign and what the sign is for.
         let stays = wiki.contains("{anchor") || to_wiki(&wiki_to_markdown(&again, &|_| None).text) == again;
-        if !is_same || !has_words || !stays {
+        if !is_same || has_control || !has_words || !stays {
             wrong += &format!("\n  from {wiki:?}\n  over {:?}\n  to   {again:?}\n  lost {}\n", read.text, read.lost);
         }
     }

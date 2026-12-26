@@ -649,6 +649,7 @@ pub(crate) struct Place<'p> {
 ///
 /// The text is one line. In a table cell the caller still has to escape each `|`.
 pub(crate) fn escape(text: &str, place: Place<'_>) -> String {
+    debug_assert!(!text.contains(['\n', '\r']), "{text:?}");
     let line: Vec<char> = text.chars().collect();
     let mut escaped = vec![false; line.len()];
     let start = line.iter().take_while(|c| matches!(c, ' ' | '\t')).count();
@@ -974,8 +975,8 @@ fn is_mail_end(rest: &[char]) -> bool {
     host > 0 && rest.get(host) == Some(&'>')
 }
 
-/// A line break in a target would end it, so that the rest is Markdown that the page has chosen.
-fn one_line(text: &str) -> String {
+/// After a line break in a target, a title or a text, the rest would be Markdown that its author has chosen.
+pub(crate) fn one_line(text: &str) -> String {
     text.replace(char::is_control, " ")
 }
 
