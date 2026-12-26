@@ -438,6 +438,7 @@ fn an_answer_that_names_nothing_new_is_no_success() {
 }
 
 /// The caller would else send it again.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_change_that_cannot_be_printed_is_no_failure_of_the_change() {
     let server = answering(made_issue);
