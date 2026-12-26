@@ -846,7 +846,10 @@ impl Writer<'_> {
                     line.apart();
                 }
             }
-            "ac:emoticon" => line.text(&format!(":{}:", attribute("ac:name"))),
+            "ac:emoticon" => match emoji(attribute("ac:emoji-id")) {
+                Some(emoji) => line.text(&emoji),
+                None => line.text(&format!(":{}:", attribute("ac:name"))),
+            },
             "time" if !attribute("datetime").is_empty() => line.text(attribute("datetime")),
             "ac:placeholder" | "style" | "script" => {}
             _ => self.formatted(line, element),
@@ -1195,6 +1198,11 @@ fn first_number(list: &Element) -> u64 {
     let after = list.elements().count().saturating_sub(1) as u64;
     let start = list.attribute("start").and_then(|start| start.parse::<u64>().ok());
     start.filter(|start| start.saturating_add(after) < 1_000_000_000).unwrap_or(1)
+}
+
+/// The id has the code points of the emoji, as `1f468-200d-1f4bb`. One that is only of Atlassian has a name for an id.
+fn emoji(id: &str) -> Option<String> {
+    id.split('-').map(|code| u32::from_str_radix(code, 16).ok().and_then(char::from_u32)).collect()
 }
 
 fn checkbox(task: &Element) -> &'static str {
@@ -1974,6 +1982,20 @@ mod tests {
             ":tick: 2026-12-25",
             &[("date", 1), ("emoticon", 1)],
         );
+    }
+
+    /// Confluence shows the image of the id. The name is that of a sign that older versions have, often `blue-star`.
+    #[test]
+    fn an_emoticon_with_an_id_is_the_character() {
+        for (attributes, expected) in [
+            ("ac:name=\"blue-star\" ac:emoji-shortname=\":bulb:\" ac:emoji-id=\"1f4a1\"", "\u{1f4a1}"),
+            ("ac:emoji-id=\"1f468-200d-1f4bb\" ac:name=\"man technologist\"", "\u{1f468}\u{200d}\u{1f4bb}"),
+            ("ac:name=\"tick\" ac:emoji-id=\"atlassian-check_mark\"", ":tick:"),
+            ("ac:name=\"smile\" ac:emoji-id=\"\"", ":smile:"),
+            ("ac:name=\"smile\" ac:emoji-id=\"d800\"", ":smile:"),
+        ] {
+            check_lost(&format!("<ac:emoticon {attributes} />"), expected, &[("emoticon", 1)]);
+        }
     }
 
     #[test]
