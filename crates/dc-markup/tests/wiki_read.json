@@ -600,6 +600,12 @@
     "lost": "link to a missing heading"
   },
   {
+    "name": "text-like-a-footnote-in-a-link",
+    "wiki": "a{^}[1|#fn1]{^} [b[^1]|https://b.c]\n\n----\n# {anchor:fn1}c",
+    "markdown": "a[^1] [b\\[^1\\]](https://b.c)\n\n[^1]: c",
+    "lost": ""
+  },
+  {
     "name": "lines-that-look-like-blocks",
     "wiki": "x\n#a\n> b\n+ c\n1. d\n2) e\n===\n---\n~~~\n```\n<div>",
     "markdown": "x\n#a\n\\> b\n\\+ c\n1\\. d\n2) e\n\\===\n—\n\\~\\~\\~\n\\`\\`\\`\n\\<div>",

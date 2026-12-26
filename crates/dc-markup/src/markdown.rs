@@ -667,7 +667,10 @@ pub(crate) fn escape(text: &str, place: Place<'_>) -> String {
     }
     pairs(&line, &place, &mut escaped);
     let has_target = |(i, c): (usize, &char)| *c == ']' && is_target(&line[i + 1..], true);
-    let is_unbalanced = place.in_link && (!is_balanced(&line) || line.iter().enumerate().any(has_target));
+    // The first of these brackets gets a backslash, so the other needs one too.
+    let has_note = |(i, c): (usize, &char)| *c == '[' && place.marks.contains('^') && is_note(&line[i + 1..]);
+    let is_unbalanced = place.in_link
+        && (!is_balanced(&line) || line.iter().enumerate().any(|sign| has_target(sign) || has_note(sign)));
     let last_end = line.iter().rposition(|c| *c == '>');
     // The last character that a mail address cannot have.
     let last_other = line.iter().rposition(|c| !c.is_ascii_graphic());
