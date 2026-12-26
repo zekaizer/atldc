@@ -284,6 +284,17 @@ fn a_config_error_does_not_print_values() {
     }
 }
 
+/// atldc shows the base URL in links and errors, and signs in with nothing but the token.
+#[test]
+fn a_base_url_with_a_password_is_refused() {
+    for url in ["https://kim:s3cret@jira.example.com", "https://s3cret@jira.example.com", "ftp://kim:s3cret@j"] {
+        let config = format!("[servers.lab]\njira = \"{url}\"\n");
+        let out = atldc("userinfo", Some(&config), &["read", "issue", "show", "PROJ-1"]);
+        refused(&out, &["userinfo/atldc/config.toml", "server lab", "user name or password"]);
+        assert!(!out.stderr.contains("s3cret"), "stderr: {}", out.stderr);
+    }
+}
+
 #[test]
 fn help_goes_to_stdout() {
     let out = atldc("help", None, &["--help"]);

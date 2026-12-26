@@ -79,6 +79,10 @@ impl Config {
                 return Err(format!("{}: {name:?} is not a server name; {rule}", path.display()));
             }
             for base in [&server.jira, &server.confluence].into_iter().flatten() {
+                if !base.username().is_empty() || base.password().is_some() {
+                    let problem = "a URL has a user name or password; atldc signs in with the token in .env only";
+                    return Err(format!("{}: server {name}: {problem}", path.display()));
+                }
                 if !matches!(base.scheme(), "http" | "https") {
                     return Err(format!("{}: server {name}: {base} is not an http or https URL", path.display()));
                 }
