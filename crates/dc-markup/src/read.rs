@@ -214,6 +214,11 @@ fn is_block(node: &Node) -> bool {
     }
 }
 
+/// A page, a file, a user or another thing that a link, an image or a parameter names.
+fn is_resource(node: &Node) -> bool {
+    matches!(node, Node::Element(element) if element.name.starts_with("ri:"))
+}
+
 /// The macros that Markdown has as code.
 fn is_code(name: &str) -> bool {
     matches!(name, "code" | "noformat")
@@ -793,6 +798,12 @@ impl Writer<'_> {
         if let Some(name) = element.macro_name() {
             return self.macro_inline(line, element, name);
         }
+        if is_resource(node) {
+            let (name, target) = self.named(element);
+            self.start_link(line, &target);
+            line.text(&name);
+            return line.end();
+        }
         self.note(element);
         let attribute = |name| element.attribute(name).unwrap_or_default();
         match element.name.as_str() {
@@ -956,9 +967,11 @@ impl Writer<'_> {
 
     /// The name and the target of what a link or an image points at. A user has no target.
     fn resource(&mut self, holder: &Element) -> (String, String) {
-        let Some(resource) = holder.elements().find(|child| child.name.starts_with("ri:")) else {
-            return (String::new(), String::new());
-        };
+        let resource = holder.elements().find(|child| child.name.starts_with("ri:"));
+        resource.map(|resource| self.named(resource)).unwrap_or_default()
+    }
+
+    fn named(&mut self, resource: &Element) -> (String, String) {
         let attribute = |name| resource.attribute(name).unwrap_or_default().to_owned();
         let space = resource.attribute("ri:space-key").unwrap_or(self.space);
         let titled = |path: &[&str], title: &str| {
@@ -1069,7 +1082,11 @@ impl Writer<'_> {
                     if let Some(key) = parameter.attribute("ac:name").filter(|key| !key.is_empty()) {
                         line.text(&format!("{key}="));
                     }
-                    self.flat(line, &parameter.children);
+                    for (i, node) in parameter.children.iter().enumerate() {
+                        // Nothing is between the resources of a list.
+                        line.text(if i > 0 && is_resource(node) { " " } else { "" });
+                        self.flat(line, std::slice::from_ref(node));
+                    }
                 }
                 line.text("]");
             }
@@ -1567,6 +1584,29 @@ mod tests {
             "[macro html]\n\n```\n<b>x</b>\n```",
             &[("macro html", 1)],
         );
+    }
+
+    #[test]
+    fn a_parameter_shows_the_resources_that_it_has() {
+        let of = |inner: &str| macro_of("m", &format!("<ac:parameter ac:name=\"p\">{inner}</ac:parameter>"));
+        for (inner, expected) in [
+            ("<ri:attachment ri:filename=\"a.pdf\" />", "[a.pdf](attachment:a.pdf)"),
+            (
+                "<ri:attachment ri:filename=\"a.pdf\"><ri:page ri:content-title=\"B\" /></ri:attachment>",
+                "[a.pdf](https://wiki.example.com/c/display/DEV/B#attachment:a.pdf)",
+            ),
+            ("<ri:url ri:value=\"https://x.y/?v=1\" />", "<https://x.y/?v=1>"),
+            (
+                "<ri:space ri:space-key=\"A\" /><ri:space ri:space-key=\"B\" />",
+                "[A](https://wiki.example.com/c/display/A) [B](https://wiki.example.com/c/display/B)",
+            ),
+        ] {
+            check_lost(&of(inner), &format!("[macro m: p={expected}]"), &[("macro m", 1)]);
+        }
+        let users = "<ri:user ri:userkey=\"2c92\" /><ri:user ri:username=\"kim\" />";
+        check_lost(&of(users), "[macro m: p=@2c92 @kim]", &[("macro m", 1), ("user link", 2)]);
+        let unknown = "<ri:shortcut ri:key=\"jira\" ri:parameter=\"A-1\" />";
+        check_lost(&of(unknown), "[macro m: p=ri:shortcut jira A-1]", &[("macro m", 1), ("ri:shortcut", 1)]);
     }
 
     #[test]
