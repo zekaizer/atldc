@@ -690,7 +690,8 @@ fn a_comment_on_an_issue_comes_after_its_images() {
     let known = first.clone();
     let server = attaching(move |path| {
         let attachments = json!([{"filename": "old.png"}, {"filename": known}]);
-        path.ends_with("?fields=attachment").then(|| ok(json!({"fields": {"attachment": attachments}})))
+        path.ends_with("?fields=attachment")
+            .then(|| ok(json!({"key": "PROJ-1", "fields": {"attachment": attachments}})))
     });
     let out = run("issue-images", &lab(&server), &[&["write"], &args[..]].concat());
     done(&out);

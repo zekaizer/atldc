@@ -101,10 +101,19 @@ impl<'a> Client<'a> {
         Ok(Self { server: server.name, base: server.base, product, agent, token, known: Cell::new(false) })
     }
 
-    pub fn get(&self, path: &[&str], query: &[(&str, &str)]) -> Result<Value, Failure> {
+    /// The answer of the API, which always has `name`.
+    pub fn get(&self, path: &[&str], query: &[(&str, &str)], name: &str) -> Result<Value, Failure> {
         let mut url = self.url(path);
         url.query_pairs_mut().extend_pairs(query);
-        self.ask(&url)
+        let found = self.ask(&url)?;
+        if found[name].is_null() {
+            let Self { server, base, product, .. } = self;
+            let message = format!(
+                "the answer of server {server} has no {name:?}, unlike those of {product}; is {base} the right URL?"
+            );
+            return Err(Failure::new(Failure::OTHER, message));
+        }
+        Ok(found)
     }
 
     /// The content of an attachment. The server must have accepted the token in an answer before.

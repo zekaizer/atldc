@@ -38,7 +38,7 @@ fn is_key(text: &str) -> bool {
 
 pub fn search(client: &Client<'_>, jql: &str, limit: u32) -> Result<Value, Failure> {
     let query = [("jql", jql), ("maxResults", &limit.to_string()), ("fields", "summary,status,assignee")];
-    client.get(&["rest", "api", "2", "search"], &query)
+    client.get(&["rest", "api", "2", "search"], &query, "issues")
 }
 
 pub fn search_text(client: &Client<'_>, found: &Value, limit: u32) -> String {
@@ -58,7 +58,7 @@ pub fn search_text(client: &Client<'_>, found: &Value, limit: u32) -> String {
 }
 
 pub fn show(client: &Client<'_>, key: &str) -> Result<Value, Failure> {
-    client.get(&["rest", "api", "2", "issue", key], &[("expand", "names,schema")])
+    client.get(&["rest", "api", "2", "issue", key], &[("expand", "names,schema")], "key")
 }
 
 /// Shown elsewhere in the text, or of no use in it.
@@ -229,7 +229,7 @@ pub fn missing<'a>(client: &Client<'_>, key: &str, images: &'a [Svg]) -> Result<
     if images.is_empty() {
         return Ok(Vec::new());
     }
-    let issue = client.get(&["rest", "api", "2", "issue", key], &[("fields", "attachment")])?;
+    let issue = client.get(&["rest", "api", "2", "issue", key], &[("fields", "attachment")], "key")?;
     let has = |image: &Svg| attachments(&issue).iter().any(|known| known["filename"] == image.name.as_str());
     Ok(images.iter().filter(|image| !has(image)).collect())
 }

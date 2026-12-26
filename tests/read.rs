@@ -630,6 +630,23 @@ fn an_answer_that_is_not_json_is_named() {
     failed(&run("html", &lab(&server), &["read", "issue", "show", "PROJ-1"]), 1, &["not JSON", "server lab"]);
 }
 
+/// Some proxies answer with 200 and an error of their own. It would pass for a search that finds nothing.
+#[test]
+fn an_answer_that_is_not_from_the_api_is_no_result() {
+    let server = Server::start(|_, _| ok(json!({"code": "E403", "message": "Blocked"})));
+    let title = format!("{}/display/DEV/Notes", server.url);
+    for (args, missing) in [
+        (["read", "issue", "search", "x"], "issues"),
+        (["read", "issue", "show", "PROJ-1"], "key"),
+        (["read", "page", "search", "x"], "results"),
+        (["read", "page", "show", "1"], "id"),
+        (["read", "page", "show", &title], "results"),
+    ] {
+        let words = ["the answer of server lab", &format!("no \"{missing}\""), "right URL"];
+        failed(&run("not-the-api", &lab(&server), &args), 1, &words);
+    }
+}
+
 /// Below a wrong path the server has a page for people, though it knows the user. It would pass for a missing issue.
 #[test]
 fn a_404_that_is_not_json_names_the_url() {
