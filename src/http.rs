@@ -121,8 +121,15 @@ impl<'a> Client<'a> {
         self.answer(response)
     }
 
+    /// Creates what `post` has. The answer has its `id`.
     pub fn post(&self, post: &Post) -> Result<Value, Failure> {
-        self.change(|| self.agent.post(post.url.as_str()).content_type("application/json"), &post.body.to_string())
+        let request = || self.agent.post(post.url.as_str()).content_type("application/json");
+        let made = self.change(request, &post.body.to_string())?;
+        if !made["id"].is_string() {
+            let message = format!("the answer of server {} does not name what was created", self.server);
+            return Err(Failure { unsure: true, ..Failure::new(Failure::OTHER, message) });
+        }
+        Ok(made)
     }
 
     pub fn put(&self, url: &Url, body: &Value) -> Result<Value, Failure> {

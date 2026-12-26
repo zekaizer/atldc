@@ -420,6 +420,19 @@ fn a_post_that_may_have_worked_is_not_sent_again() {
     }
 }
 
+/// Some proxies answer with 200 and an error of their own.
+#[test]
+fn an_answer_that_names_nothing_new_is_no_success() {
+    let server = answering(|| ok(json!({"code": "E403", "message": "Blocked"})));
+    let body = file("nothing-new", "x");
+    for (args, asks) in [(&PAGE[..], 1), (&PAGE_COMMENT, 1), (&ISSUE, 1), (&ISSUE_COMMENT, 1)] {
+        let before = posts(&server);
+        let out = run("nothing-new", &lab(&server), &[&["write"], args, &[&body]].concat());
+        failed(&out, 1, &["server lab", "does not name", UNSURE]);
+        assert_eq!(posts(&server) - before, asks);
+    }
+}
+
 #[test]
 fn a_refusal_of_the_server_has_its_code_and_reason() {
     let cases: [(u16, Value, i32, &[&str]); 3] = [
