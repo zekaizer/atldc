@@ -480,6 +480,12 @@
     "lost": ""
   },
   {
+    "name": "links-of-other-schemes",
+    "wiki": "[a|javascript:alert(1)] [tel:1] [a|data:b]",
+    "markdown": "[a|javascript:alert(1)] [tel:1] [a|data:b]",
+    "lost": ""
+  },
+  {
     "name": "images-of-other-schemes",
     "wiki": "!file:///etc/x.png! !ftp://a.b/c.png|width=3!\n|!file:a.png!|\n!HTTPS://a.b/c.png!",
     "markdown": "!file:///etc/x.png! !ftp\\://a.b/c.png|width=3!\n\n|  |\n| --- |\n| !file:a.png! |\n\n![](HTTPS://a.b/c.png)",

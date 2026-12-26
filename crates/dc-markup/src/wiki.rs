@@ -1304,6 +1304,21 @@ mod tests {
         check_line(line, "[a|https://a.b|]!https://example.com/a.png! 그리고 ,[b|https://a.b]", "");
     }
 
+    /// The server reads an entity in an address too.
+    #[test]
+    fn an_address_keeps_what_looks_like_an_entity() {
+        check_line(vec![link(web("https://a.b/?c=1&amp;d=2"), "글")], "[글|https://a.b/?c=1&amp;amp;d=2]", "");
+    }
+
+    /// The server shows an error for such an address, and an image in place of such a title.
+    #[test]
+    fn a_link_has_only_what_the_server_takes() {
+        check_line(vec![link(web("http:/a.b"), "글")], "글", "link http:");
+        let title = "a !b c".to_owned();
+        let link = Inline::Link { to: web("https://a.b"), title, content: vec![text("글")] };
+        check_line(vec![link], "[글|https://a.b|a b c]", "link title");
+    }
+
     #[test]
     fn a_format_has_marks() {
         let styled = |style, line: &str| Inline::Styled(style, vec![text(line)]);
