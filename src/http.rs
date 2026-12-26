@@ -4,6 +4,7 @@ use std::thread::sleep;
 use std::time::Duration;
 
 use dc_markup::Svg;
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::Value;
 use ureq::tls::{PemItem, RootCerts, TlsConfig, parse_pem};
 use ureq::typestate::WithBody;
@@ -255,12 +256,15 @@ impl<'a> Client<'a> {
     }
 }
 
+/// What needs no encoding in a path. Confluence takes a `+` for a space and refuses a `[`, though a URL may have both.
+const PLAIN: &AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'.').remove(b'_').remove(b'~');
+
 /// A URL below the base URL of a server.
 pub fn below(base: &Url, path: &[&str]) -> Url {
     let mut url = base.clone();
-    if let Ok(mut segments) = url.path_segments_mut() {
-        segments.pop_if_empty().extend(path);
-    }
+    let start = base.path().trim_end_matches('/');
+    let path = path.iter().map(|segment| format!("/{}", utf8_percent_encode(segment, PLAIN)));
+    url.set_path(&(start.to_owned() + &path.collect::<String>()));
     url
 }
 

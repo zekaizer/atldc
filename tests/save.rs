@@ -18,7 +18,8 @@ fn image(name: &str) -> String {
     format!("<p><ac:image ac:alt=\"그림\"><ri:attachment ri:filename=\"{name}\" /></ac:image></p>")
 }
 
-/// A server with one page, whose attachments all have `SVG`, but for a few names.
+/// A server with one page, whose attachments all have `SVG`, but for a few names. Confluence answers a request for an
+/// attachment that is not there with its login page.
 fn page(body: &str) -> Server {
     let page = json!({
         "id": "123", "type": "page", "title": "Notes", "space": {"key": "DEV", "name": "Development"},
@@ -28,7 +29,9 @@ fn page(body: &str) -> Server {
     Server::start(move |path, _| match path {
         _ if path.starts_with("/rest/api/content/123?") => ok(page.clone()),
         _ if path.starts_with("/rest/api/user/current") => ok(json!({"type": "known", "username": "kim"})),
-        "/download/attachments/123/gone.svg" => status(404, Value::Null),
+        "/rest/api/content/123/child/attachment?filename=gone.svg" => ok(json!({"results": []})),
+        _ if path.starts_with("/rest/api/content/123/child/attachment?") => ok(json!({"results": [{}]})),
+        "/download/attachments/123/gone.svg" => status(302, Value::Null).header("Location", "/login.action"),
         "/download/attachments/123/broken.svg" => status(500, Value::Null),
         "/download/attachments/123/login.svg" => Reply { body: "<html>Log in</html>".to_owned(), ..ok(Value::Null) },
         _ if path.starts_with("/download/attachments/123/") => Reply { body: SVG.to_owned(), ..ok(Value::Null) },
@@ -84,7 +87,11 @@ Images not saved: a.png
     assert_eq!(fs::read_to_string(home.join("docs/new/구조 도.svg")).expect("image"), SVG);
     assert_eq!(
         server.lines(),
-        [PAGE, "GET /download/attachments/123/%EA%B5%AC%EC%A1%B0%20%EB%8F%84.svg"],
+        [
+            PAGE,
+            "GET /rest/api/content/123/child/attachment?filename=%EA%B5%AC%EC%A1%B0+%EB%8F%84.svg",
+            "GET /download/attachments/123/%EA%B5%AC%EC%A1%B0%20%EB%8F%84.svg"
+        ],
         "each image is fetched once"
     );
 
@@ -175,6 +182,17 @@ fn the_server_does_not_choose_where_an_image_goes() {
     assert_eq!(files(&home), ["docs"]);
 }
 
+/// Confluence takes a `+` for a space, and refuses a `[`.
+#[test]
+fn the_name_of_an_image_is_encoded_in_its_url() {
+    let home = clean("encoded");
+    let server = page(&image("a+b [1];%.svg"));
+    done(&save("encoded", &server, "notes.md"));
+    let line = "GET /download/attachments/123/a%2Bb%20%5B1%5D%3B%25.svg";
+    assert!(server.lines().iter().any(|asked| asked == line), "{:?}", server.lines());
+    assert_eq!(files(&home), ["a+b [1];%.svg", "notes.md"]);
+}
+
 #[test]
 fn what_the_server_does_not_have_as_svg_stays_an_attachment() {
     let home = clean("gone");
@@ -191,7 +209,7 @@ fn nothing_is_saved_when_an_image_or_the_body_fails() {
     let home = clean("fails");
     let server = page(&[image("a.svg"), image("broken.svg"), image("c.svg")].concat());
     failed(&save("fails", &server, "notes.md"), 1, &["500", "broken.svg"]);
-    assert_eq!(server.lines().len(), 3, "nothing is fetched after the failure: {:?}", server.lines());
+    assert_eq!(server.lines().len(), 5, "nothing is fetched after the failure: {:?}", server.lines());
     failed(&save("fails", &page("<p>a & b"), "notes.md"), 1, &["cannot convert", "--json"]);
     // The name is too long for the file system.
     failed(&save("fails", &page(&image("a.svg")), &format!("{}.md", "a".repeat(300))), 1, &["cannot write"]);

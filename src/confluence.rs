@@ -130,7 +130,13 @@ pub fn show_text(client: &Client<'_>, page: &Value) -> Long {
 /// Writes the body to `file` and says what `show_text` says of the rest.
 pub fn save(client: &Client<'_>, page: &Value, file: &Path) -> Result<String, Failure> {
     let id = text(&page["id"]);
-    let download = |name: &str| client.download(&client.url(&["download", "attachments", &id, name]));
+    let download = |name: &str| {
+        // The server answers a request for an attachment that is not there as if the token were wrong.
+        if !is_attached(client, &id, name)? {
+            return Err(Failure::new(Failure::NOT_FOUND, format!("page {id} has no attachment {name}")));
+        }
+        client.download(&client.url(&["download", "attachments", &id, name]))
+    };
     let saved = save::save(file, download, |image| markdown(client, page, image))?;
     Ok(head(client, page) + &saved)
 }
@@ -250,13 +256,16 @@ pub fn of_draft(mut url: Url) -> Url {
 pub fn missing<'a>(client: &Client<'_>, page: &str, images: &'a [Svg]) -> Result<Vec<&'a Svg>, Failure> {
     let mut missing = Vec::new();
     for image in images {
-        let path = ["rest", "api", "content", page, "child", "attachment"];
-        let found = client.get(&path, &[("filename", &image.name)])?;
-        if found["results"].get(0).is_none() {
+        if !is_attached(client, page, &image.name)? {
             missing.push(image);
         }
     }
     Ok(missing)
+}
+
+fn is_attached(client: &Client<'_>, page: &str, name: &str) -> Result<bool, Failure> {
+    let found = client.get(&["rest", "api", "content", page, "child", "attachment"], &[("filename", name)])?;
+    Ok(found["results"].get(0).is_some())
 }
 
 fn storage(body: &str) -> Value {
