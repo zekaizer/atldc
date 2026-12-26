@@ -1051,7 +1051,9 @@ impl Writer<'_> {
                 self.lost.add("code title");
                 parts.push(Part { shape: Shape::Paragraph, text: title });
             }
-            let language = element.parameter("language").map(Element::text).unwrap_or_default();
+            // The server writes `{code:java}` without a name for the language.
+            let unnamed = || element.parameter("").filter(|_| name == "code");
+            let language = element.parameter("language").or_else(unnamed).map(Element::text).unwrap_or_default();
             parts.push(code_block(language.trim(), &code.unwrap_or_default()));
         } else {
             let mut line = self.new_line();
@@ -1587,6 +1589,10 @@ mod tests {
         let same = "<a href=\"https://x.y/\">https://x.y/</a>";
         let links = format!("<pre>{same} <a href=\"https://x.y/\">a</a><img src=\"https://x.y/a.png\"/></pre>");
         check_lost(&links, "```\nhttps://x.y/ a\n```", &[("image in code", 1), ("link in code", 1)]);
+        // The server takes it as the language of `code` only.
+        let unnamed = "<ac:parameter ac:name=\"\">java</ac:parameter><ac:plain-text-body>a</ac:plain-text-body>";
+        check(&macro_of("code", unnamed), "```java\na\n```");
+        check(&macro_of("noformat", unnamed), "```\na\n```");
     }
 
     #[test]
