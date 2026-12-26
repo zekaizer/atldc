@@ -2,10 +2,14 @@
 //!
 //! Jira 9.12.42 shows the markup of `wiki.json` as the Markdown means it.
 
-use std::time::{Duration, Instant};
+mod common;
+
+use std::time::Duration;
 
 use dc_markup::markdown_to_wiki;
 use serde::Deserialize;
+
+use common::time;
 
 #[derive(Deserialize)]
 struct Case {
@@ -150,11 +154,7 @@ fn awkward_pieces_make_no_macro() {
 
 #[test]
 fn a_long_line_takes_no_longer_than_its_length() {
-    let time = |markdown: &str| {
-        let start = Instant::now();
-        markdown_to_wiki(markdown, &|_| None).expect("wiki markup");
-        start.elapsed()
-    };
+    let time = |markdown: &str| time(|| drop(markdown_to_wiki(markdown, &|_| None).expect("wiki markup")));
     for piece in [
         "a",
         "*",

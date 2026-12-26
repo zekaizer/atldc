@@ -1,9 +1,13 @@
 //! The wiki markup of Jira to Markdown.
 
-use std::time::{Duration, Instant};
+mod common;
+
+use std::time::Duration;
 
 use dc_markup::{markdown_to_wiki, wiki_to_markdown};
 use serde::Deserialize;
+
+use common::time;
 
 #[derive(Deserialize)]
 struct Case {
@@ -239,9 +243,8 @@ fn a_long_text_takes_no_longer_than_its_length() {
         for piece in pieces {
             scope.spawn(move || {
                 let text = piece.repeat(100_000 / piece.len());
-                let start = Instant::now();
-                wiki_to_markdown(&text);
-                assert!(start.elapsed() < Duration::from_secs(10), "{piece:?} takes {:?}", start.elapsed());
+                let time = time(|| drop(wiki_to_markdown(&text)));
+                assert!(time < Duration::from_secs(10), "{piece:?} takes {time:?}");
             });
         }
     });

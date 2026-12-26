@@ -2,8 +2,10 @@
 //!
 //! Confluence 9.2.31 kept the bodies of `storage.json` as they are, or wrote them itself.
 
+mod common;
+
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use dc_markup::{Body, markdown_to_storage, storage_to_markdown};
 use quick_xml::Reader;
@@ -11,6 +13,8 @@ use quick_xml::escape::unescape;
 use quick_xml::events::Event;
 use serde::Deserialize;
 use url::Url;
+
+use common::time;
 
 #[derive(Deserialize)]
 struct Case {
@@ -982,9 +986,8 @@ fn long_texts_take_no_longer_than_their_length() {
     std::thread::scope(|scope| {
         for (name, text) in &texts {
             scope.spawn(move || {
-                let start = Instant::now();
-                assert!(markdown_to_storage(text, &|_| Some(file.clone())).is_ok(), "{name}");
-                assert!(start.elapsed() < Duration::from_secs(10), "{name} takes {:?}", start.elapsed());
+                let time = time(|| assert!(markdown_to_storage(text, &|_| Some(file.clone())).is_ok(), "{name}"));
+                assert!(time < Duration::from_secs(10), "{name} takes {time:?}");
             });
         }
     });
@@ -1067,9 +1070,8 @@ fn a_long_page_is_read_in_no_longer_than_its_length() {
             let base = &base;
             scope.spawn(move || {
                 let storage = format!("<p>{}&gt;)</p>", part.repeat(200_000 / part.len()));
-                let start = Instant::now();
-                assert!(storage_to_markdown(&storage, base, "DEV", &|_| None).is_ok(), "{part}");
-                assert!(start.elapsed() < Duration::from_secs(5), "{part} takes {:?}", start.elapsed());
+                let time = time(|| assert!(storage_to_markdown(&storage, base, "DEV", &|_| None).is_ok(), "{part}"));
+                assert!(time < Duration::from_secs(5), "{part} takes {time:?}");
             });
         }
     });
@@ -1081,10 +1083,11 @@ fn entities_of_a_file_do_not_add_up() {
     let long = "a".repeat(200_000);
     let file =
         format!("<!DOCTYPE svg [<!ENTITY a '{long}'>]><svg a='{0}'><title>{0}</title></svg>", "&a;".repeat(200_000));
-    let start = Instant::now();
-    let got = markdown_to_storage("![b](a.svg)", &|_| Some(file.clone())).expect("storage format");
-    assert_eq!(got.images.len(), 1);
-    assert!(start.elapsed() < Duration::from_secs(10));
+    let time = time(|| {
+        let got = markdown_to_storage("![b](a.svg)", &|_| Some(file.clone())).expect("storage format");
+        assert_eq!(got.images.len(), 1);
+    });
+    assert!(time < Duration::from_secs(10), "{time:?}");
 }
 
 #[test]
