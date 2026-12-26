@@ -368,7 +368,8 @@ fn write(name: &str, server: &Server) -> common::Out {
 #[test]
 fn nothing_is_sent_without_a_login() {
     let anonymous = || Reply { headers: vec![], ..ok(json!({"type": "anonymous", "displayName": "Anonymous"})) };
-    for reply in [anonymous, || status(401, json!({}))] {
+    let named = || ok(json!({"type": "anonymous", "displayName": "Anonymous"})).header("X-AUSERNAME", "anonymous");
+    for reply in [anonymous, named, || status(401, json!({}))] {
         let server = Server::start(move |_, _| reply());
         let words = ["server lab does not accept the token ATLDC_LAB_CONFLUENCE_TOKEN"];
         failed(&write("login", &server), 3, &words);
