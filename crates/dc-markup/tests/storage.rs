@@ -857,6 +857,8 @@ fn no_page_names_a_local_file() {
         format!(
             "<ac:structured-macro ac:name=\"code\"><ac:parameter ac:name=\"language\">{end}</ac:parameter><ac:plain-text-body>a</ac:plain-text-body></ac:structured-macro>"
         ),
+        // A backtick there makes the line text, and then the code too.
+        "<ac:structured-macro ac:name=\"code\"><ac:parameter ac:name=\"language\">a`</ac:parameter><ac:plain-text-body>![y](../a.svg)</ac:plain-text-body></ac:structured-macro>".to_owned(),
         "<img src=\"../a.svg\" /><ac:image><ri:url ri:value=\"../a.svg\" /></ac:image>![y](../a.svg)".to_owned(),
     ];
     for body in bodies {
