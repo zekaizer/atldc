@@ -112,7 +112,8 @@ impl Config {
                 return Err(format!("server {server} {problem} {product}; servers with {product}: {listed}"));
             }
         }
-        if let Some(url) = call.target.as_deref().filter(|t| t.contains("://")) {
+        // No key or id has a colon, and `https:/host` is a URL as well.
+        if let Some(url) = call.target.as_deref().filter(|t| t.contains(':')) {
             let parsed = Url::parse(url).map_err(|e| format!("{url}: {e}"))?;
             let owners = self.owners(product, &parsed);
             if owners.is_empty() {

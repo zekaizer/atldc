@@ -188,6 +188,9 @@ fn a_url_of_no_registered_server_is_refused() {
         "https://wiki.corp.example.com/pages/1",
         "https://wiki.corp.example.com/confluence2/pages/1",
         "https://jira.lab.example.com/browse/PROJ-77",
+        // A tool that tidies paths makes one slash of two, and a URL can still be read from it.
+        "https:/wiki.other.example.com/pages/viewpage.action?pageId=1",
+        "https:wiki.other.example.com/pages/viewpage.action?pageId=1",
     ] {
         refused(
             &atldc("foreign", Some(TWO), &["read", "page", "show", url]),
