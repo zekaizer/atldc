@@ -204,6 +204,17 @@ Hello :tick:
     assert_eq!(out.stdout, expected);
 }
 
+/// The text that Jira sends for a sprint is a value of one field only.
+#[test]
+fn a_description_is_not_taken_for_a_sprint() {
+    let text = "com.atlassian.greenhopper.service.sprint.Sprint@1[state=ACTIVE,name=Q,startDate=1]";
+    let fields = json!({"summary": "a", "description": format!("{text}\r\nend")});
+    let server = Server::start(move |_, _| ok(json!({"key": "PROJ-1", "fields": fields})));
+    let out = run("no-sprint", &lab(&server), &["read", "issue", "show", "PROJ-1"]);
+    done(&out);
+    assert!(out.stdout.contains(&format!("\nDescription (Markdown):\n{text}\nend\n")), "{}", out.stdout);
+}
+
 #[test]
 fn page_show_says_what_the_markdown_does_not_show() {
     let with = |body: &'static str| {

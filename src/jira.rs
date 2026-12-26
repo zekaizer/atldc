@@ -108,7 +108,7 @@ fn head(client: &Client<'_>, issue: &Value) -> String {
 }
 
 /// The fields with a short value, a line each, and the names and values of those that hold wiki markup.
-fn fields_text(issue: &Value) -> (String, Vec<(&str, String)>) {
+fn fields_text(issue: &Value) -> (String, Vec<(&str, &str)>) {
     let fields = &issue["fields"];
     let mut out = String::new();
     let mut names: Vec<(usize, &str, &str)> = issue["names"]
@@ -123,12 +123,11 @@ fn fields_text(issue: &Value) -> (String, Vec<(&str, String)>) {
         })
         .collect();
     names.sort_unstable();
-    let mut bodies: Vec<_> = plain(&fields["description"]).map(|wiki| ("Description", wiki)).into_iter().collect();
+    let mut bodies: Vec<_> = wiki(&fields["description"]).map(|wiki| ("Description", wiki)).into_iter().collect();
     for (_, name, id) in names {
-        let Some(value) = plain(&fields[id]) else { continue };
         if id == "environment" || issue["schema"][id]["custom"] == TEXT {
-            bodies.push((name, value));
-        } else {
+            bodies.extend(wiki(&fields[id]).map(|wiki| (name, wiki)));
+        } else if let Some(value) = plain(&fields[id]) {
             out += &format!("{name}: {value}\n");
         }
     }
@@ -148,7 +147,7 @@ pub fn show_text(client: &Client<'_>, issue: &Value) -> Long {
         (save::format(&markdown), markdown.text)
     };
     for (name, wiki) in bodies {
-        let (format, body) = markdown(&wiki);
+        let (format, body) = markdown(wiki);
         out += &format!("\n{name} ({format}):\n{body}\n");
     }
     let (comments, total) = comments(issue);
@@ -165,7 +164,7 @@ pub fn show_text(client: &Client<'_>, issue: &Value) -> Long {
 /// Writes the description to `file` and says what the other fields are.
 pub fn save(client: &Client<'_>, issue: &Value, file: &Path) -> Result<String, Failure> {
     let key = text(&issue["key"]);
-    let Some(wiki) = plain(&issue["fields"]["description"]) else {
+    let Some(wiki) = wiki(&issue["fields"]["description"]) else {
         return Err(Failure::new(Failure::OTHER, format!("issue {key} has no description, so nothing was saved")));
     };
     let download = |name: &str| {
@@ -175,7 +174,7 @@ pub fn save(client: &Client<'_>, issue: &Value, file: &Path) -> Result<String, F
         let none = || Failure::new(Failure::NOT_FOUND, format!("issue {key} has no attachment {name}"));
         client.download(&client.url(&["secure", "attachment", &id.ok_or_else(none)?.to_string(), name]))
     };
-    let saved = save::save("Description", file, download, |image| Ok(wiki_to_markdown(&wiki, image)))?;
+    let saved = save::save("Description", file, download, |image| Ok(wiki_to_markdown(wiki, image)))?;
 
     let (mut out, bodies) = fields_text(issue);
     for (name, _) in &bodies[1..] {
@@ -227,6 +226,11 @@ pub fn made_comment_text(base: &Url, key: &str, made: &Value) -> String {
     let mut url = below(base, &["browse", key]);
     url.query_pairs_mut().append_pair("focusedCommentId", id);
     format!("comment {id} on {key}\n{url}")
+}
+
+/// A text in wiki markup. `None` if the field is empty.
+fn wiki(value: &Value) -> Option<&str> {
+    value.as_str().filter(|text| !text.trim().is_empty())
 }
 
 /// A field value as one would read it. `None` if the field is empty.
