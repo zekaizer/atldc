@@ -148,6 +148,8 @@ pub fn call(name: &str, args: &[&str], stdin: &str) -> Out {
         .args(args)
         .env_clear()
         .env("XDG_CONFIG_HOME", &home)
+        // In place of the CAs of the system: on a busy disk, reading them can take as long as a connection may.
+        .env("SSL_CERT_FILE", home.join("system.pem"))
         .current_dir(&home)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

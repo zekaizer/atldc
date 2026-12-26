@@ -758,6 +758,9 @@ fn a_private_ca_is_trusted_only_when_the_config_names_it() {
         },
     );
     let show = ["read", "issue", "show", "PROJ-1"];
+    let other = rcgen::generate_simple_self_signed(["localhost".to_owned()]).expect("certificate");
+    fs::create_dir_all(common::home("ca")).expect("home");
+    fs::write(common::home("ca").join("system.pem"), other.cert.pem()).expect("system.pem");
     failed(&run("ca", &lab(&server), &show), 1, &["server lab", "certificate"]);
 
     let file = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("ca.pem");
