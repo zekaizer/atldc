@@ -1206,7 +1206,8 @@ fn notes(nodes: &[Node]) -> Option<(&[Node], Vec<&Element>)> {
     let end = nodes.iter().rposition(|node| !is_blank(node))?;
     let start = nodes[..end].iter().rposition(|node| !is_blank(node))?;
     let (Node::Element(rule), Node::Element(list)) = (&nodes[start], &nodes[end]) else { return None };
-    if rule.name != "hr" || list.name != "ol" {
+    let has_text = list.children.iter().any(|node| matches!(node, Node::Text(text) if !text.trim().is_empty()));
+    if rule.name != "hr" || list.name != "ol" || has_text {
         return None;
     }
     let notes: Vec<&Element> = list.elements().collect();
@@ -1397,6 +1398,22 @@ mod tests {
     #[test]
     fn a_backtick_makes_no_code_with_one_in_an_address() {
         check("<p>a` <a href=\"https://x.y/`b\">https://x.y/`b</a></p>", "a\\` <https://x.y/`b>");
+    }
+
+    #[test]
+    fn a_text_between_footnotes_is_kept() {
+        let anchor = |name: &str| {
+            format!("<ac:structured-macro ac:name=\"anchor\"><ac:parameter>{name}</ac:parameter></ac:structured-macro>")
+        };
+        let link = |name: &str, text: &str| {
+            format!("<ac:link ac:anchor=\"{name}\"><ac:link-body>{text}</ac:link-body></ac:link>")
+        };
+        let page = |text: &str| {
+            let (from, to) = (anchor("fnref-1") + &link("fn-1", "[1]"), anchor("fn-1") + "b " + &link("fnref-1", "↩"));
+            format!("<p>a{from}</p><hr/><ol>{text}<li><p>{to}</p></li></ol>")
+        };
+        check(&page(""), "a[^1]\n\n[^1]: b");
+        assert!(convert(&page("c")).is_ok_and(|got| got.text.contains('c')));
     }
 
     #[test]
