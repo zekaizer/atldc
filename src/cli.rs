@@ -1,0 +1,283 @@
+use std::path::PathBuf;
+
+use clap::{Args, Parser, Subcommand};
+
+use crate::servers::{Call, Product};
+
+/// Every command is written out in full. In a trial with a small model, "preview takes the same commands as write"
+/// made it call `atldc preview write page comment`.
+const HELP: &str = "\
+Jira and Confluence Data Center for coding agents
+
+Usage: atldc <read|preview|write> <issue|page> <COMMAND> [OPTIONS]
+
+  read     Show and search. Never changes the server.
+  preview  Show what a write would send. Never changes the server.
+  write    Send the change to the server.
+
+Commands:
+  atldc read issue show <ISSUE>      Fields, description and comments
+  atldc read issue search <JQL>
+  atldc read page show <PAGE>
+  atldc read page search <CQL>
+  atldc <preview|write> issue create --project <KEY> --type <TYPE> --title <TEXT> [--body-file <FILE>]
+  atldc <preview|write> issue comment <ISSUE> --body-file <FILE>
+  atldc <preview|write> page create --space <KEY> --title <TEXT> [--parent <PAGE>] --body-file <FILE>
+  atldc <preview|write> page comment <PAGE> --body-file <FILE>
+
+<ISSUE> is an issue key or its URL. <PAGE> is a page id or its URL.
+The same id can exist on several servers, as a different issue or page.
+
+Options:
+  --server <NAME>      The server to use. Needed with several servers unless you pass a URL; without it atldc
+                       refuses and lists the servers
+  --limit <N>          Most results a search returns
+  --json               Print JSON instead of text
+  --body-file <FILE>   Read the body from FILE, or from stdin with -
+  -h, --help           Print help
+  -V, --version        Print version
+";
+
+/// Options exist only on the last word: a permission rule matches the start of the command line, so nothing may come
+/// before the grade.
+#[derive(Parser)]
+#[command(
+    version,
+    override_help = HELP,
+    override_usage = "atldc <read|preview|write> <issue|page> <COMMAND> [OPTIONS]",
+    disable_help_subcommand = true
+)]
+pub struct Cli {
+    #[command(subcommand)]
+    grade: Grade,
+}
+
+#[derive(Subcommand)]
+enum Grade {
+    /// Show and search. Never changes the server.
+    #[command(subcommand)]
+    Read(Read),
+    /// Show what a write would send. Never changes the server.
+    #[command(subcommand)]
+    Preview(Change),
+    /// Send the change to the server.
+    #[command(subcommand)]
+    Write(Change),
+}
+
+#[derive(Subcommand)]
+enum Read {
+    /// Jira issues
+    #[command(subcommand)]
+    Issue(ReadIssue),
+    /// Confluence pages
+    #[command(subcommand)]
+    Page(ReadPage),
+}
+
+#[derive(Subcommand)]
+enum ReadIssue {
+    /// Fields, description and comments
+    Show {
+        /// Issue key or URL
+        issue: String,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Issues that match a JQL query
+    Search {
+        #[arg(value_name = "JQL")]
+        query: String,
+        #[command(flatten)]
+        paging: Paging,
+        #[command(flatten)]
+        common: Common,
+    },
+}
+
+#[derive(Subcommand)]
+enum ReadPage {
+    /// Body and version
+    Show {
+        /// Page id or URL
+        page: String,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Pages that match a CQL query
+    Search {
+        #[arg(value_name = "CQL")]
+        query: String,
+        #[command(flatten)]
+        paging: Paging,
+        #[command(flatten)]
+        common: Common,
+    },
+}
+
+#[derive(Subcommand)]
+enum Change {
+    /// Jira issues
+    #[command(subcommand)]
+    Issue(ChangeIssue),
+    /// Confluence pages
+    #[command(subcommand)]
+    Page(ChangePage),
+}
+
+#[derive(Subcommand)]
+enum ChangeIssue {
+    /// A new issue
+    Create {
+        #[arg(long, value_name = "KEY")]
+        project: String,
+        #[arg(long = "type", value_name = "TYPE")]
+        kind: String,
+        #[arg(long, value_name = "TEXT")]
+        title: String,
+        /// Description from FILE, or from stdin with -
+        #[arg(long, value_name = "FILE")]
+        body_file: Option<PathBuf>,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// A comment on an issue
+    Comment {
+        /// Issue key or URL
+        issue: String,
+        #[command(flatten)]
+        body: Body,
+        #[command(flatten)]
+        common: Common,
+    },
+}
+
+#[derive(Subcommand)]
+enum ChangePage {
+    /// A new page
+    Create {
+        #[arg(long, value_name = "KEY")]
+        space: String,
+        #[arg(long, value_name = "TEXT")]
+        title: String,
+        /// Page id or URL of the parent
+        #[arg(long, value_name = "PAGE")]
+        parent: Option<String>,
+        #[command(flatten)]
+        body: Body,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// A comment on a page
+    Comment {
+        /// Page id or URL
+        page: String,
+        #[command(flatten)]
+        body: Body,
+        #[command(flatten)]
+        common: Common,
+    },
+}
+
+#[derive(Args)]
+struct Common {
+    /// The server to use; needed with several servers unless you pass a URL
+    #[arg(long, value_name = "NAME")]
+    server: Option<String>,
+    /// Print JSON instead of text
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args)]
+struct Paging {
+    /// Most results to return
+    #[arg(long, value_name = "N")]
+    limit: Option<u32>,
+}
+
+#[derive(Args)]
+struct Body {
+    /// Read the body from FILE, or from stdin with -
+    #[arg(long, value_name = "FILE")]
+    body_file: PathBuf,
+}
+
+impl Cli {
+    pub fn call(self) -> Call {
+        let (product, target, common) = match self.grade {
+            Grade::Read(read) => read.parts(),
+            Grade::Preview(change) | Grade::Write(change) => change.parts(),
+        };
+        Call { product, target, server: common.server }
+    }
+}
+
+type Parts = (Product, Option<String>, Common);
+
+impl Read {
+    fn parts(self) -> Parts {
+        match self {
+            Read::Issue(ReadIssue::Show { issue, common }) => (Product::Jira, Some(issue), common),
+            Read::Issue(ReadIssue::Search { common, .. }) => (Product::Jira, None, common),
+            Read::Page(ReadPage::Show { page, common }) => (Product::Confluence, Some(page), common),
+            Read::Page(ReadPage::Search { common, .. }) => (Product::Confluence, None, common),
+        }
+    }
+}
+
+impl Change {
+    fn parts(self) -> Parts {
+        match self {
+            Change::Issue(ChangeIssue::Create { common, .. }) => (Product::Jira, None, common),
+            Change::Issue(ChangeIssue::Comment { issue, common, .. }) => (Product::Jira, Some(issue), common),
+            Change::Page(ChangePage::Create { parent, common, .. }) => (Product::Confluence, parent, common),
+            Change::Page(ChangePage::Comment { page, common, .. }) => (Product::Confluence, Some(page), common),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    fn leaves(command: &clap::Command, path: &str, out: &mut Vec<(String, clap::Command)>) {
+        if !command.has_subcommands() {
+            out.push((path.to_owned(), command.clone()));
+        }
+        for sub in command.get_subcommands() {
+            leaves(sub, &format!("{path} {}", sub.get_name()), out);
+        }
+    }
+
+    #[test]
+    fn help_lists_every_command_with_its_options() {
+        let mut all = Vec::new();
+        leaves(&Cli::command(), "atldc", &mut all);
+        assert_eq!(all.len(), 12);
+        for (path, command) in all {
+            let shown = path
+                .replace("atldc preview ", "atldc <preview|write> ")
+                .replace("atldc write ", "atldc <preview|write> ");
+            let line = HELP.lines().find(|line| line.trim_start().starts_with(&format!("{shown} ")));
+            let line = line.unwrap_or_else(|| panic!("{path} is not in the help"));
+            for arg in command.get_arguments() {
+                let name = arg
+                    .get_long()
+                    .map_or_else(|| format!("<{}>", arg.get_id().as_str().to_uppercase()), |l| format!("--{l} "));
+                let common = ["--server ", "--json ", "--limit "].contains(&name.as_str());
+                let query = name == "<QUERY>" && (line.contains("<JQL>") || line.contains("<CQL>"));
+                assert!(
+                    query || if common { HELP.contains(&format!("  {name}")) } else { line.contains(&name) },
+                    "{path}: {name}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn clap_accepts_the_definition() {
+        Cli::command().debug_assert();
+    }
+}
