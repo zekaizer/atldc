@@ -1387,6 +1387,14 @@ mod tests {
     }
 
     #[test]
+    fn a_text_is_no_link_to_an_attachment() {
+        check(
+            "<p>&lt;attachment:a.png&gt; &lt;attachment:a b&gt; &lt;attachment:&gt; &lt;a:b&gt;</p>",
+            "\\<attachment:a.png> <attachment:a b> <attachment:> <a:b>",
+        );
+    }
+
+    #[test]
     fn a_mark_of_the_byte_order_starts_no_block() {
         check("<p>\u{feff}# a</p>", "&#65279;# a");
         check("<p>\u{feff}[a]: b.svg</p><p>\u{feff}![a]</p>", "&#65279;[a]: b.svg\n\n\u{feff}![a]");

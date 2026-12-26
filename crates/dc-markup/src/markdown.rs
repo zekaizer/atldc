@@ -903,7 +903,10 @@ fn is_link(rest: &[char], in_link: bool) -> bool {
     match rest.get(inside.chars().count()) {
         None => true,
         Some('>') => {
-            in_link || SCHEMES.iter().any(|scheme| inside[..length].eq_ignore_ascii_case(scheme)) || has_signs(&inside)
+            in_link
+                || SCHEMES.iter().any(|scheme| inside[..length].eq_ignore_ascii_case(scheme))
+                || inside.strip_prefix("attachment:").is_some_and(|name| !name.is_empty())
+                || has_signs(&inside)
         }
         Some(_) => false,
     }
