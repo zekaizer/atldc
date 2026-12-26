@@ -67,12 +67,12 @@ pub fn parse(markdown: &str, svg: &dyn Fn(&str) -> Option<String>) -> Result<(Ve
         }
     }
     // A link can go to a heading below it, so the first reading finds the targets for the second.
-    first.references = references(root);
     first.document(root);
     if first.too_deep {
         return too_deep();
     }
-    let Parser { lines, references, linked, found: targets, mark, cuts, files, drawings, .. } = first;
+    let Parser { lines, linked, found: targets, mark, cuts, files, drawings, .. } = first;
+    let references = references(root);
     let mut parser = Parser { lines, references, linked, targets, mark, cuts, files, drawings, ..Parser::default() };
     let blocks = parser.document(root);
     Ok((blocks, parser.lost, parser.images))
@@ -428,7 +428,7 @@ impl Default for Files<'_> {
 #[derive(Default)]
 struct Parser<'s> {
     lines: Vec<&'s str>,
-    /// The labels of link definitions that are in use.
+    /// The labels of links whose definition was not read yet.
     references: HashSet<String>,
     /// What the links into the text name.
     linked: HashSet<String>,
@@ -678,7 +678,8 @@ impl Parser<'_> {
             NodeValue::Table(table) => self.table(node, table),
             NodeValue::ThematicBreak(_) => Block::Rule,
             NodeValue::LinkReferenceDefinition(definition) => {
-                if !self.references.contains(&definition.normalized_label) {
+                // Of several with one label, the links use the first.
+                if !self.references.remove(&definition.normalized_label) {
                     self.lost.add("unused link definition");
                 }
                 return;

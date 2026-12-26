@@ -1610,5 +1610,11 @@
     "markdown": "> [!expand] a[^1] [^2]\n> b\n\n[^1]: c\n\n[^2]: d[^1]\n\n    ```\n    e\n    ```",
     "storage": "<ac:structured-macro ac:name=\"expand\"><ac:parameter ac:name=\"title\">a</ac:parameter><ac:rich-text-body><p>b</p></ac:rich-text-body></ac:structured-macro><hr /><ol><li><p><ac:structured-macro ac:name=\"anchor\"><ac:parameter ac:name=\"\">fn-1</ac:parameter></ac:structured-macro>c <ac:link ac:anchor=\"fnref-1\"><ac:link-body>↩</ac:link-body></ac:link></p></li><li><p>d<ac:structured-macro ac:name=\"anchor\"><ac:parameter ac:name=\"\">fnref-1</ac:parameter></ac:structured-macro><ac:link ac:anchor=\"fn-1\"><ac:link-body><sup>[1]</sup></ac:link-body></ac:link></p><ac:structured-macro ac:name=\"code\"><ac:parameter ac:name=\"language\">text</ac:parameter><ac:plain-text-body><![CDATA[e]]></ac:plain-text-body></ac:structured-macro></li></ol>",
     "lost": "title formatting"
+  },
+  {
+    "name": "link-definition-that-is-there-twice",
+    "markdown": "[a]: https://x.y/\n[a]: https://x.y/b\n\n[a] [a]\n\n> [A]: https://x.y/c\n>\n> d",
+    "storage": "<p><a href=\"https://x.y/\">a</a> <a href=\"https://x.y/\">a</a></p><blockquote><p>d</p></blockquote>",
+    "lost": "unused link definition (2)"
   }
 ]
