@@ -4,13 +4,14 @@
 //! applies one regular expression after another to a line. The rules here come from what Jira 9.12.42 shows.
 
 use std::collections::{HashMap, HashSet};
-use std::mem::{discriminant, take};
+use std::mem::take;
 
 use crate::blocks;
 use crate::markdown::one_line;
 use crate::model::{Block, Cell, Inline, Kind, Source, Style, Target, Task, pixels, plain};
 use crate::parse::decode;
 use crate::svg::percent_decoded;
+use crate::wiki::{COLOURS, IMAGES};
 use crate::{Converted, Lost};
 
 /// The Markdown of a Jira description or comment.
@@ -276,10 +277,9 @@ impl Reader<'_> {
             let (name, value) = (name.trim().to_lowercase(), value.trim());
             match (name.as_str(), value.to_lowercase().as_str()) {
                 ("title", _) => title = self.title(value),
-                // VS Code and Obsidian show `note`, and only one of them `info`.
-                ("bgcolor", "#deebff") => kind = Kind::Note,
-                ("bgcolor", "#e3fcef") => kind = Kind::Tip,
-                ("bgcolor", "#ffebe6") => kind = Kind::Warning,
+                ("bgcolor", colour) if let Some((known, _)) = COLOURS.iter().find(|(_, known)| *known == colour) => {
+                    kind = *known;
+                }
                 (name, _) if name.ends_with("color") => self.lost.add("colour"),
                 _ => self.lost.add("panel option"),
             }
@@ -928,9 +928,8 @@ fn is_web(url: &str) -> bool {
 
 /// Whether a text between two `!` is an image and not only loud.
 fn is_image(name: &str) -> bool {
-    const TYPES: &[&str] = &["apng", "avif", "bmp", "gif", "ico", "jpeg", "jpg", "png", "svg", "tif", "tiff", "webp"];
     let kind = name.rsplit_once('.').map(|(_, kind)| kind.trim().to_ascii_lowercase()).unwrap_or_default();
-    name.starts_with("http://") || name.starts_with("https://") || TYPES.contains(&kind.as_str())
+    name.starts_with("http://") || name.starts_with("https://") || IMAGES.contains(&kind.as_str())
 }
 
 fn ends_image(pieces: &[Piece], i: usize) -> bool {
@@ -1212,10 +1211,6 @@ fn pairs(pieces: Vec<Piece>, open: &str, close: &str, mark: Mark) -> Vec<Piece> 
     replace(pieces, found)
 }
 
-fn is_same(first: &Mark, second: &Mark) -> bool {
-    first.as_ref().map(discriminant) == second.as_ref().map(discriminant)
-}
-
 /// Makes the formats of the line, and its breaks.
 fn build(pieces: Vec<Piece>) -> Vec<Part> {
     // Whether a break can be before `i`: a backslash up to the next space keeps it from being one.
@@ -1257,7 +1252,7 @@ fn build(pieces: Vec<Piece>) -> Vec<Part> {
                 while let Some((last, before)) = open.pop() {
                     let inner = std::mem::replace(&mut parts, before);
                     format(&last, inner, &mut parts);
-                    if is_same(&last, &mark) {
+                    if last == mark {
                         break;
                     }
                     again.push(last);

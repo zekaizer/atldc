@@ -7,12 +7,14 @@ use crate::markdown::{
     Line, Part, Piece, Role, Shape, fence, heading_names, item, join, like_anchors, line, note, other_sign, quote,
     table,
 };
-use crate::model::{Block, Cell, Inline, Kind, Source, Target, Task, plain};
+use crate::model::{Block, Cell, Inline, Kind, Source, Target, Task, lines, plain};
 use crate::read::relative_url;
 
 pub fn write(blocks: &[Block], file: &dyn Fn(&str) -> Option<String>, lost: &mut Lost) -> String {
-    let mut headings = Vec::new();
-    find_headings(blocks, &mut headings);
+    let mut all = Vec::new();
+    lines(blocks, &mut all);
+    let headings = all.iter().filter(|(is_heading, _)| *is_heading).map(|(_, line)| plain(line).trim().to_owned());
+    let headings: Vec<String> = headings.collect();
     let mut earlier: HashMap<&String, usize> = HashMap::new();
     let mut names = HashMap::new();
     for (text, name) in headings.iter().zip(heading_names(&headings)) {
@@ -26,21 +28,6 @@ pub fn write(blocks: &[Block], file: &dyn Fn(&str) -> Option<String>, lost: &mut
     let anchors = writer.like_anchors.iter().filter(|name| writer.targets.contains(*name));
     anchors.for_each(|_| lost.add("text like an anchor"));
     text
-}
-
-/// What each heading says, in their order.
-fn find_headings(blocks: &[Block], found: &mut Vec<String>) {
-    for block in blocks {
-        match block {
-            Block::Heading(_, line) => found.push(plain(line).trim().to_owned()),
-            Block::Quote(blocks) | Block::Callout { body: blocks, .. } => find_headings(blocks, found),
-            Block::List { items, .. } | Block::Footnotes(items) => {
-                items.iter().for_each(|item| find_headings(item, found));
-            }
-            Block::Tasks(tasks) => tasks.iter().for_each(|task| find_headings(&task.body, found)),
-            Block::Paragraph(_) | Block::Plain(_) | Block::Code { .. } | Block::Table { .. } | Block::Rule => {}
-        }
-    }
 }
 
 struct Writer<'a> {

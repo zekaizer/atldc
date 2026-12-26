@@ -124,6 +124,27 @@ pub fn pixels(length: &str) -> Option<u32> {
     (width > 0.0 && width <= f64::from(i32::MAX)).then(|| width.ceil() as u32)
 }
 
+/// Every line of the text in its order, with whether it is a heading.
+pub fn lines<'b>(blocks: &'b [Block], found: &mut Vec<(bool, &'b [Inline])>) {
+    for block in blocks {
+        match block {
+            Block::Paragraph(line) | Block::Plain(line) => found.push((false, line)),
+            Block::Heading(_, line) => found.push((true, line)),
+            Block::Quote(blocks) => lines(blocks, found),
+            Block::Callout { title, body, .. } => {
+                found.push((false, title));
+                lines(body, found);
+            }
+            Block::List { items, .. } | Block::Footnotes(items) => items.iter().for_each(|item| lines(item, found)),
+            Block::Tasks(tasks) => tasks.iter().for_each(|task| lines(&task.body, found)),
+            Block::Table { header, rows, .. } => {
+                found.extend(header.iter().chain(rows).flatten().map(|cell| (false, cell.as_slice())));
+            }
+            Block::Code { .. } | Block::Rule => {}
+        }
+    }
+}
+
 /// What a line says without its marks. A line break is a space, and an image is its `alt` text.
 pub fn plain(line: &[Inline]) -> String {
     let text = line.iter().map(|inline| match inline {

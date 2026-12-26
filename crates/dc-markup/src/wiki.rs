@@ -6,7 +6,7 @@
 use std::collections::{HashMap, HashSet};
 use std::mem;
 
-use crate::model::{Block, Cell, Inline, Kind, Source, Style, Target, plain};
+use crate::model::{Block, Cell, Inline, Kind, Source, Style, Target, lines, plain};
 use crate::parse::parse;
 use crate::{Body, Lost, Svg};
 
@@ -28,6 +28,13 @@ fn write(blocks: Vec<Block>, lost: Lost, mut images: Vec<Svg>) -> Body {
     images.retain(|image| writer.attachments.contains(&image.name));
     Body { text: writer.text, lost: writer.lost, images }
 }
+
+/// The colours of the panels that callouts become. `Info` has that of `Note`, which comes back for both, as VS Code and
+/// Obsidian show `note` and only one of them `info`.
+pub const COLOURS: &[(Kind, &str)] = &[(Kind::Note, "#deebff"), (Kind::Tip, "#e3fcef"), (Kind::Warning, "#ffebe6")];
+
+/// How the names of images end.
+pub const IMAGES: &[&str] = &["apng", "avif", "bmp", "gif", "ico", "jpeg", "jpg", "png", "svg", "tif", "tiff", "webp"];
 
 /// The server shows an error for any other name.
 const LANGUAGES: &[&str] = &[
@@ -276,14 +283,12 @@ impl Writer {
             self.lost.add("title format");
         }
         let title = self.line(&[Inline::Text(plain(&title))], Place::Title);
-        let colour = match kind {
-            Kind::Info | Kind::Note => "bgColor=#deebff",
-            Kind::Tip => "bgColor=#e3fcef",
-            Kind::Warning => "bgColor=#ffebe6",
-            Kind::Panel | Kind::Expand => "",
-        };
+        let kind = if kind == Kind::Info { Kind::Note } else { kind };
+        let colour = COLOURS.iter().find(|(known, _)| *known == kind);
+        let colour = colour.map(|(_, colour)| format!("bgColor={colour}")).unwrap_or_default();
         let title = if title.is_empty() { title } else { format!("title={title}") };
-        let options = [title.as_str(), colour].into_iter().filter(|option| !option.is_empty()).collect::<Vec<_>>();
+        let options =
+            [title.as_str(), colour.as_str()].into_iter().filter(|option| !option.is_empty()).collect::<Vec<_>>();
         let colon = if options.is_empty() { "" } else { ":" };
         self.panel = true;
         self.body(&format!("{{panel{colon}{}}}", options.join("|")), body, "{panel}");
@@ -577,27 +582,6 @@ impl Headings {
     }
 }
 
-/// Every line of the text in its order, with whether it is a heading.
-fn lines<'b>(blocks: &'b [Block], found: &mut Vec<(bool, &'b [Inline])>) {
-    for block in blocks {
-        match block {
-            Block::Paragraph(line) | Block::Plain(line) => found.push((false, line)),
-            Block::Heading(_, line) => found.push((true, line)),
-            Block::Quote(blocks) => lines(blocks, found),
-            Block::Callout { title, body, .. } => {
-                found.push((false, title));
-                lines(body, found);
-            }
-            Block::List { items, .. } | Block::Footnotes(items) => items.iter().for_each(|item| lines(item, found)),
-            Block::Tasks(tasks) => tasks.iter().for_each(|task| lines(&task.body, found)),
-            Block::Table { header, rows, .. } => {
-                found.extend(header.iter().chain(rows).flatten().map(|cell| (false, cell.as_slice())));
-            }
-            Block::Code { .. } | Block::Rule => {}
-        }
-    }
-}
-
 fn heading_links<'b>(line: &'b [Inline], found: &mut HashSet<(&'b str, usize)>) {
     for inline in line {
         match inline {
@@ -654,17 +638,15 @@ fn is_file_name(name: &str) -> bool {
 
 /// The server guesses the type of a file from its name, and shows only images and what it does not know.
 fn is_image(name: &str) -> bool {
-    const TYPES: &[&str] = &[
-        "apng", "avif", "bmp", "gif", "ico", "jpeg", "jpg", "png", "svg", "tif", "tiff", "webp", "asp", "aspx", "cgi",
-        "jsp", "php",
-    ];
     let path = name.split('?').next().unwrap_or_default();
     let file = path.rsplit('/').next().unwrap_or_default();
     file.rsplit_once('.').is_none_or(|(_, kind)| {
+        let kind = kind.to_ascii_lowercase();
         // `build-1.2`, `python-3.10-blue`
         kind.chars().all(|c| c.is_ascii_digit())
             || kind.contains(|c: char| !c.is_ascii_alphanumeric())
-            || TYPES.contains(&kind.to_ascii_lowercase().as_str())
+            || IMAGES.contains(&kind.as_str())
+            || ["asp", "aspx", "cgi", "jsp", "php"].contains(&kind.as_str())
     })
 }
 
