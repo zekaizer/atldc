@@ -560,7 +560,9 @@ fn partners(bits: &[(Bit<'_>, usize)], has_notes: bool) -> Vec<String> {
                 add(i, '[', brackets.contains(link));
                 let is_mail =
                     |bit: &Bit<'_>| matches!(bit, Bit::Markup(code) if code.starts_with('`') && code.contains('@'));
-                add(i, '@', bits.get(i + 1).is_some_and(|(bit, _)| is_mail(bit)));
+                // The mark of a format can be a part of the address too.
+                let next = bits[i + 1..].iter().find(|(bit, _)| !matches!(bit, Bit::Mark(..)));
+                add(i, '@', next.is_some_and(|(bit, _)| is_mail(bit)));
                 brackets.extend(text.contains('[').then_some(*link));
             }
             Bit::Mark(mark, is_start) => {

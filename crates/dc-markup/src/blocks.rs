@@ -540,6 +540,7 @@ mod tests {
     fn what_is_around_a_text_counts() {
         let text = |text: &str| Inline::Text(text.into());
         let strong = |line: &str| Inline::Styled(Style::Strong, vec![text(line)]);
+        let code = |text: &str| Inline::Code(text.into());
         let link =
             |url: &str| Inline::Link { to: Target::Url(url.into()), title: String::new(), content: vec![text(url)] };
         let link_of =
@@ -565,6 +566,8 @@ mod tests {
             (vec![text("a"), Inline::Break, text("2. b")], "a\n2. b"),
             (vec![text("a\\"), Inline::Break, text("b")], "a\\\\\nb"),
             (vec![text("a!"), link("https://a.b/c d")], "a\\![https://a.b/c d](<https://a.b/c d>)"),
+            (vec![text("<a"), code("b@c.d>")], "\\<a`b@c.d>`"),
+            (vec![Inline::Styled(Style::Emphasis, vec![text("a <b")]), code("b@c.d>")], "*a \\<b*`b@c.d>`"),
             (vec![link_of(text("p<q"))], "[p<q](https://a.b)"),
             (vec![link_of(text("p<q r"))], "[p\\<q r](https://a.b)"),
             (
