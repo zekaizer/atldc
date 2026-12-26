@@ -454,10 +454,35 @@ impl Choices<'_, '_> {
             4 => self.leaf()?,
             5..=8 => {
                 let tag = self.of(&[
-                    "strong", "em", "del", "u", "sub", "sup", "small", "code", "b", "i", "s", "strike", "ins", "kbd",
-                    "samp", "tt", "span", "font", "big", "mark", "abbr", "q",
+                    "strong",
+                    "em",
+                    "del",
+                    "u",
+                    "sub",
+                    "sup",
+                    "small",
+                    "code",
+                    "b",
+                    "i",
+                    "s",
+                    "strike",
+                    "ins",
+                    "kbd",
+                    "samp",
+                    "tt",
+                    "span",
+                    "font",
+                    "big",
+                    "mark",
+                    "abbr",
+                    "q",
+                    "span style=\"text-decoration: line-through;\"",
+                    "span style=\"color: red; text-decoration: underline line-through\"",
+                    "p style=\"text-decoration: underline;\"",
+                    "del style=\"text-decoration: line-through;\"",
                 ])?;
-                format!("<{tag}>{}</{tag}>", self.nodes(depth + 1, 3)?)
+                let name = tag.split(' ').next().unwrap_or(tag);
+                format!("<{tag}>{}</{name}>", self.nodes(depth + 1, 3)?)
             }
             9..=12 => format!("<p>{}</p>", self.nodes(depth + 1, 3)?),
             13 | 14 => {
@@ -621,14 +646,28 @@ impl Choices<'_, '_> {
 
     fn macros(&mut self, depth: u8) -> Result<String> {
         let name = self.of(&[
-            "info", "code", "expand", "panel", "noformat", "status", "toc", "excerpt", "html", "anchor", "", "a]b",
+            "info",
+            "code",
+            "expand",
+            "expand",
+            "panel",
+            "noformat",
+            "status",
+            "toc",
+            "excerpt",
+            "html",
+            "anchor",
+            "",
+            "a]b",
+            "view-file",
         ])?;
         let title = match self.upto(3)? {
             0 | 1 => String::new(),
             2 => format!("<ac:parameter ac:name=\"title\">{}</ac:parameter>", self.text()?),
             _ => format!(
-                "<ac:parameter ac:name=\"{}\">{}</ac:parameter>",
+                "<ac:parameter ac:name=\"{}\">{}{}</ac:parameter>",
                 self.of(&["", "title", "language", "a"])?,
+                self.resource()?,
                 self.nodes(depth + 1, 1)?
             ),
         };

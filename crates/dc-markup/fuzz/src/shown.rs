@@ -281,7 +281,11 @@ fn find(node: &Node, parent: &Element, place: &Place, found: &mut Vec<(char, Pla
                     || macro_name == "noformat"
                     || macro_name == "status"
                     || BOXES.contains(&macro_name);
-                !has_form || element.attribute("ac:name") == "title"
+                let is_titled = parent.elements().any(|child| child.attribute("ac:name") == "title");
+                let is_unnamed = element.attribute("ac:name").is_empty();
+                !has_form
+                    || element.attribute("ac:name") == "title"
+                    || macro_name == "expand" && is_unnamed && !is_titled
             }
             _ => name.ends_with("-body"),
         },
@@ -298,6 +302,12 @@ fn find(node: &Node, parent: &Element, place: &Place, found: &mut Vec<(char, Pla
 
     let mut place = place.clone();
     place.in_line |= outer == "a" || place.blocks.last().is_some_and(|block| block == "cell" || block.starts_with('h'));
+    // On other elements the reader does not look for a line.
+    if matches!(name, "span" | "p" | "div" | "del") {
+        let lines = [("line-through", "del"), ("underline", "u")];
+        let lines = lines.iter().filter(|(line, _)| element.attribute("style").contains(line));
+        place.formats.extend(lines.map(|(_, format)| *format));
+    }
     let is_format = FORMATS.iter().find(|(known, _)| *known == name);
     let is_transparent = matches!(name, "p" | "div" | "center" | "span" | "font" | "br" | "a");
     let is_list = matches!(outer, "ul" | "ol");
