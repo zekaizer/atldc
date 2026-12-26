@@ -912,7 +912,9 @@ fn is_tag(rest: &[char], after: Option<char>) -> bool {
     }
     let Some((name, rest)) = name(rest) else { return false };
     let is_changed = || match rest.iter().position(|c| matches!(c, '<' | '>')) {
-        Some(end) if rest[end] == '>' => is_known(&name) || has_signs(&rest[..end].iter().collect::<String>()),
+        Some(end) if rest[end] == '>' => {
+            is_known(&name) || is_in_value(&rest[..end]) || has_signs(&rest[..end].iter().collect::<String>())
+        }
         _ => true,
     };
     match rest {
@@ -947,6 +949,21 @@ fn is_link(rest: &[char], in_link: bool) -> bool {
         }
         Some(_) => false,
     }
+}
+
+/// Whether the value of an attribute goes on after this part of a tag. A `>` in it does not end the tag.
+fn is_in_value(tag: &[char]) -> bool {
+    let mut quote = None;
+    let mut before = None;
+    for c in tag.iter().filter(|c| !c.is_whitespace()) {
+        if quote == Some(c) {
+            quote = None;
+        } else if quote.is_none() && before == Some(&'=') && matches!(c, '"' | '\'') {
+            quote = Some(c);
+        }
+        before = Some(c);
+    }
+    quote.is_some()
 }
 
 /// Whether a tag has something that gets a backslash or a mark, which would show in it.

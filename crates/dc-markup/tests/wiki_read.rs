@@ -120,6 +120,8 @@ fn no_text_names_a_local_file() {
         "&#65279;[c]: ../d.svg\n\n![c]",
         "a{^}[1|#fn1]{^} [b[^1]|https://b.c]<img src=\"d.svg\">\n\n----\n# {anchor:fn1}c",
         "![`[http://[`](d.svg)]",
+        "x <foo a=\"> <img src='d.svg'>\">",
+        "<foo a=\">\">\n<img src=\"d.svg\">",
         "[{{a\\]:b}}|https://x.y|![](d.svg)]",
         "[^see \\[1\\]: b|https://x.y|![](d.svg)]",
         "[^a\\]:|https://x.y|![](d.svg)]",

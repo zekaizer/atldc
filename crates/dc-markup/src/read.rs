@@ -1439,6 +1439,16 @@ mod tests {
     }
 
     #[test]
+    fn a_tag_does_not_end_in_a_value() {
+        check("<p>x &lt;foo a=\"&gt; b\"&gt;</p>", "x \\<foo a=\"> b\">");
+        check("<p>&lt;foo a = '&gt;'&gt;<br/><strong>b</strong></p>", "\\<foo a = '>'>\n**b**");
+        check(
+            "<p>x &lt;your friend's name&gt; &lt;foo a=\"b\" c='d'&gt;</p>",
+            "x <your friend's name> <foo a=\"b\" c='d'>",
+        );
+    }
+
+    #[test]
     fn a_text_like_a_tag_starts_no_html() {
         check("<p>&lt;param name=\"x\"&gt; <strong>b</strong></p>", "\\<param name=\"x\"> **b**");
         check("<p>a<br/>&lt;/frame&gt; &lt;param&gt; <strong>b</strong></p>", "a\n\\</frame> <param> **b**");
