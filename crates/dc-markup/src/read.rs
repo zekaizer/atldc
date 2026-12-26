@@ -405,21 +405,50 @@ impl Writer<'_> {
     /// Confluence stores blocks in headings too. Those that are more than a line of text go between two headings.
     fn heading(&mut self, parts: &mut Vec<Part>, line: &mut Line, level: usize, nodes: &[Node]) {
         for node in nodes {
-            match node {
-                Node::Element(element) if is_block(node) => match element.name.as_str() {
-                    "p" | "div" | "center" | "span" => {
-                        self.note(element);
-                        line.apart();
-                        self.heading(parts, line, level, &element.children);
-                        line.apart();
+            let element = match node {
+                Node::Element(element) if is_block(node) => element,
+                _ => {
+                    self.inline(line, node);
+                    continue;
+                }
+            };
+            match element.name.as_str() {
+                "h1"
+                | "h2"
+                | "h3"
+                | "h4"
+                | "h5"
+                | "h6"
+                | "ul"
+                | "ol"
+                | "ac:task-list"
+                | "pre"
+                | "hr"
+                | "blockquote"
+                | "table"
+                | "ac:structured-macro"
+                | "ac:macro" => {
+                    let done = std::mem::replace(line, self.new_line());
+                    self.end_heading(parts, done, level);
+                    self.block(parts, element);
+                }
+                name => {
+                    let (style, in_code) = (style(name), self.in_code);
+                    self.note(element);
+                    line.apart();
+                    if let Some(style) = style {
+                        self.around.push(style);
+                        line.start(style);
                     }
-                    _ => {
-                        let done = std::mem::replace(line, self.new_line());
-                        self.end_heading(parts, done, level);
-                        self.block(parts, element);
+                    self.in_code |= has_code(name);
+                    self.heading(parts, line, level, &element.children);
+                    self.in_code = in_code;
+                    if style.is_some() {
+                        self.around.pop();
+                        line.end();
                     }
-                },
-                _ => self.inline(line, node),
+                    line.apart();
+                }
             }
         }
     }
@@ -1775,6 +1804,11 @@ mod tests {
             "<h2>a<table><tbody><tr><td>b</td></tr></tbody></table><p>c</p><p>d</p></h2>",
             "## a\n\n|  |\n| --- |\n| b |\n\n## c<br>d",
         );
+        check(
+            "<h2>a <b>b<p>c</p><ul><li>d</li></ul><p>e</p></b><code><p>f</p></code></h2>",
+            "## a<br>**b<br>c**\n\n- **d**\n\n## **e**<br>`f`",
+        );
+        check("<h2><font><div>a</div></font></h2>", "## a");
     }
 
     #[test]
