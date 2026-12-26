@@ -42,7 +42,7 @@ pub struct Client<'a> {
 
 impl<'a> Client<'a> {
     pub fn new(server: &Selected<'a>, product: Product, token: Token) -> Result<Self, String> {
-        let roots = match server.ca_file {
+        let roots = match &server.ca_file {
             None => RootCerts::PlatformVerifier,
             Some(path) => {
                 let pem = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;

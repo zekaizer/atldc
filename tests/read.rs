@@ -546,6 +546,8 @@ fn a_private_ca_is_trusted_only_when_the_config_names_it() {
     fs::write(&file, ca.cert.pem()).expect("ca.pem");
     let with_ca = |path: &str| format!("{}ca_file = \"{path}\"\n", lab(&server));
     done(&run("ca", &with_ca(file.to_str().expect("path")), &show));
+    // A relative path starts at the config, not where atldc runs.
+    done(&run("ca", &with_ca("../../ca.pem"), &show));
     failed(&run("ca", &with_ca("/nonexistent/ca.pem"), &show), 2, &["/nonexistent/ca.pem"]);
     let config =
         format!("{}ca_file = \"{}\"\n", lab(&server), file.with_file_name("read-ca/atldc/config.toml").display());

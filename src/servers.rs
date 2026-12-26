@@ -36,7 +36,7 @@ pub struct Selected<'a> {
     pub name: &'a str,
     pub base: &'a Url,
     /// The only CA to trust for this server, instead of those of the system.
-    pub ca_file: Option<&'a Path>,
+    pub ca_file: Option<PathBuf>,
 }
 
 pub struct Config {
@@ -93,10 +93,13 @@ impl Config {
     /// another server.
     pub fn select(&self, call: &Call) -> Result<Selected<'_>, String> {
         let product = call.product;
+        let dir = self.path.parent().unwrap_or(Path::new(""));
         let all: Vec<Selected<'_>> = self
             .servers
             .iter()
-            .filter_map(|(name, s)| Some(Selected { name, base: s.base(product)?, ca_file: s.ca_file.as_deref() }))
+            .filter_map(|(name, s)| {
+                Some(Selected { name, base: s.base(product)?, ca_file: s.ca_file.as_ref().map(|file| dir.join(file)) })
+            })
             .collect();
         if all.is_empty() {
             return Err(format!("no server in {} has {product}", self.path.display()));
