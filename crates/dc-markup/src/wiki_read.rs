@@ -508,11 +508,15 @@ impl Reader<'_> {
     }
 
     fn images(&mut self, pieces: Vec<Piece>) -> Vec<Piece> {
-        let last = (0..pieces.len()).rev().find(|i| ends_image(&pieces, *i)).unwrap_or_default();
+        // For each place the first from there where options end, or where a piece cannot be in them.
+        let mut ends = vec![pieces.len(); pieces.len() + 1];
+        for i in (0..pieces.len()).rev() {
+            ends[i] = if ends_image(&pieces, i) || char_of(&pieces[i]).is_none() { i } else { ends[i + 1] };
+        }
         let mut found = Vec::new();
         let mut i = 0;
-        while i < last {
-            i += match self.image(&pieces, i) {
+        while i < pieces.len() {
+            i += match self.image(&pieces, &ends, i) {
                 Some((length, image)) => {
                     found.push((i, length, vec![Piece::Done(Part::Inline(image))]));
                     length
@@ -524,7 +528,7 @@ impl Reader<'_> {
     }
 
     /// The image at `start` and its length. What does not look like one is text, where the server shows an error.
-    fn image(&mut self, pieces: &[Piece], start: usize) -> Option<(usize, Inline)> {
+    fn image(&mut self, pieces: &[Piece], ends: &[usize], start: usize) -> Option<(usize, Inline)> {
         let before = start.checked_sub(1).and_then(|i| pieces.get(i));
         let is_open = matches!(pieces[start], Piece::Char('!'))
             && !matches!(before, Some(Piece::Char(c)) if *c == '\\' || c.is_alphanumeric())
@@ -543,10 +547,9 @@ impl Reader<'_> {
                 return None;
             }
             let start = end + 1;
-            while !ends_image(pieces, end) {
-                end += 1;
-            }
-            options = pieces.get(start..end)?.iter().map(char_of).collect::<Option<_>>()?;
+            end = ends[start];
+            pieces.get(end).and_then(char_of)?;
+            options = pieces[start..end].iter().filter_map(char_of).collect();
         } else if !ends_image(pieces, end) || name.len() < 5 || !is_image(&name) {
             return None;
         }
