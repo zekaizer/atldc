@@ -27,6 +27,8 @@ pub struct Call {
     pub target: Option<String>,
     pub server: Option<String>,
     pub writes: bool,
+    /// Needs the server: everything but a preview.
+    pub sends: bool,
 }
 
 pub struct Selected<'a> {
@@ -35,7 +37,7 @@ pub struct Selected<'a> {
 }
 
 pub struct Config {
-    path: PathBuf,
+    pub path: PathBuf,
     servers: BTreeMap<String, Server>,
 }
 
@@ -70,6 +72,10 @@ impl Config {
         let text = std::fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
         let file: File = toml::from_str(&text).map_err(|e| describe(&path, &text, &e))?;
         for (name, server) in &file.servers {
+            if !is_name(name) {
+                let rule = "use lower-case letters, digits and -, and start with a letter or digit";
+                return Err(format!("{}: {name:?} is not a server name; {rule}", path.display()));
+            }
             for base in [&server.jira, &server.confluence].into_iter().flatten() {
                 if !matches!(base.scheme(), "http" | "https") {
                     return Err(format!("{}: server {name}: {base} is not an http or https URL", path.display()));
@@ -135,6 +141,13 @@ impl Config {
         let deepest = holding.iter().map(|(_, depth)| *depth).max();
         holding.into_iter().filter(|(_, depth)| Some(*depth) == deepest).map(|(name, _)| name).collect()
     }
+}
+
+/// Each name must give its own token variable, so nothing that upper-casing or `-` to `_` would merge is allowed.
+fn is_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('-')
+        && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 fn names(servers: &[Selected<'_>]) -> String {

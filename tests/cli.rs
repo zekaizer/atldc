@@ -1,6 +1,7 @@
 //! Runs the built binary. Every case ends before a request: the commands themselves are not implemented yet.
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -20,6 +21,17 @@ const ONE: &str = r#"
 jira = "https://jira.lab.example.com"
 confluence = "https://wiki.lab.example.com"
 "#;
+
+/// Runs with a `.env` of the given mode. The variables of the test process are not passed on.
+fn with_env(name: &str, env: &str, mode: u32, args: &[&str]) -> Out {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name).join("atldc");
+    fs::create_dir_all(&dir).expect("config dir");
+    // A file left by an earlier run can be read-only.
+    let _ = fs::remove_file(dir.join(".env"));
+    fs::write(dir.join(".env"), env).expect(".env");
+    fs::set_permissions(dir.join(".env"), fs::Permissions::from_mode(mode)).expect("mode");
+    atldc(name, Some(TWO), args)
+}
 
 struct Out {
     code: Option<i32>,
@@ -44,12 +56,13 @@ fn atldc(name: &str, config: Option<&str>, args: &[&str]) -> Out {
     }
 }
 
-/// The call was accepted and would go to `server`.
+/// The call was accepted and would go to `server`: it stops there for want of a token, or of an implementation.
 #[track_caller]
 fn reaches(out: &Out, server: &str) {
-    assert_eq!(out.code, Some(1), "stderr: {}", out.stderr);
-    assert!(out.stderr.contains("not implemented yet"), "stderr: {}", out.stderr);
-    assert!(out.stderr.contains(&format!("server {server},")), "stderr: {}", out.stderr);
+    let stop = if out.code == Some(2) { "no token" } else { "not implemented yet" };
+    assert!(out.stderr.contains(stop), "code {:?}, stderr: {}", out.code, out.stderr);
+    let named = out.stderr.split_once("server ").and_then(|(_, rest)| rest.split([',', ';']).next());
+    assert_eq!(named, Some(server), "stderr: {}", out.stderr);
 }
 
 /// The call was refused and `words` say why.
@@ -251,4 +264,79 @@ fn help_goes_to_stdout() {
     ] {
         assert!(out.stdout.contains(line), "{line:?} not in: {}", out.stdout);
     }
+}
+
+const LAB_ISSUE: [&str; 6] = ["read", "issue", "show", "PROJ-1", "--server", "lab"];
+
+/// The token was found: the call gets as far as the missing implementation.
+#[track_caller]
+fn has_token(out: &Out) {
+    assert_eq!(out.code, Some(1), "stderr: {}", out.stderr);
+    assert!(out.stderr.contains("not implemented yet"), "stderr: {}", out.stderr);
+}
+
+#[test]
+fn a_token_comes_from_the_env_file() {
+    for env in [
+        "ATLDC_LAB_JIRA_TOKEN=abc",
+        "# lab\n\nATLDC_LAB_JIRA_TOKEN = abc \nOTHER=1\n",
+        "export ATLDC_LAB_JIRA_TOKEN=\"abc\"\r\n",
+        "ATLDC_LAB_JIRA_TOKEN='abc'\n",
+    ] {
+        has_token(&with_env("token", env, 0o600, &LAB_ISSUE));
+    }
+}
+
+#[test]
+fn a_token_is_only_for_its_server_and_product() {
+    let env = "ATLDC_CORP_JIRA_TOKEN=abc\nATLDC_LAB_CONFLUENCE_TOKEN=abc\nATLDC_LAB_JIRA_TOKEN=\n";
+    let words = ["no token for Jira on server lab", "ATLDC_LAB_JIRA_TOKEN", "other/atldc/.env"];
+    refused(&with_env("other", env, 0o600, &LAB_ISSUE), &words);
+}
+
+#[test]
+fn a_missing_env_file_is_named() {
+    refused(&atldc("noenv", Some(TWO), &LAB_ISSUE), &["no token for Jira on server lab", "noenv/atldc/.env"]);
+}
+
+#[test]
+fn a_preview_needs_no_token() {
+    let args = ["preview", "issue", "comment", "PROJ-1", "--body-file", "n.md", "--server", "lab"];
+    has_token(&atldc("preview", Some(TWO), &args));
+}
+
+#[test]
+fn an_env_file_open_to_others_is_refused() {
+    for mode in [0o644, 0o640, 0o604, 0o620] {
+        refused(&with_env("mode", "ATLDC_LAB_JIRA_TOKEN=abc", mode, &LAB_ISSUE), &["mode/atldc/.env", "chmod 600"]);
+    }
+    has_token(&with_env("mode", "ATLDC_LAB_JIRA_TOKEN=abc", 0o400, &LAB_ISSUE));
+}
+
+#[test]
+fn a_bad_env_file_is_refused_by_line_without_its_text() {
+    for (env, line) in [
+        ("A=1\ns3cret-value\n", "line 2"),
+        ("ATLDC_LAB_JIRA_TOKEN=s3cret-1\nATLDC_LAB_JIRA_TOKEN=s3cret-2\n", "line 2"),
+        ("ATLDC_LAB_JIRA_TOKEN=s3cret value\n", "line 1"),
+        ("ATLDC_LAB_JIRA_TOKEN=\"s3cret-value\n", "line 1"),
+    ] {
+        let out = with_env("badenv", env, 0o600, &LAB_ISSUE);
+        refused(&out, &["badenv/atldc/.env", line]);
+        assert!(!out.stderr.contains("s3cret"), "stderr: {}", out.stderr);
+    }
+}
+
+/// Names that differ only in case or in `-` and `_` would share a variable, and so a token.
+#[test]
+fn a_server_name_maps_to_one_variable() {
+    for name in ["Lab", "a_b", "a.b", "-a", ""] {
+        let config = format!("[servers.\"{name}\"]\njira = \"https://j.example.com\"\n");
+        refused(
+            &atldc("names", Some(&config), &["read", "issue", "show", "PROJ-1"]),
+            &["names/atldc/config.toml", "server name"],
+        );
+    }
+    let config = "[servers.team-2]\njira = \"https://j.example.com\"\n";
+    refused(&atldc("names", Some(config), &["read", "issue", "show", "PROJ-1"]), &["ATLDC_TEAM_2_JIRA_TOKEN"]);
 }
