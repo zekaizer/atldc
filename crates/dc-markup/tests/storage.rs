@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use dc_markup::{Body, markdown_to_storage, storage_to_markdown};
 use quick_xml::Reader;
+use quick_xml::escape::unescape;
 use quick_xml::events::Event;
 use serde::Deserialize;
 use url::Url;
@@ -46,7 +47,7 @@ fn every_form_has_its_storage_format() {
 /// The Markdown of a body, and the body that this Markdown gives.
 fn again(storage: &str) -> (String, String) {
     let base = Url::parse("https://wiki.example.com").expect("URL");
-    let markdown = storage_to_markdown(storage, &base, "DEV", &|_| None).expect("Markdown").text;
+    let markdown = storage_to_markdown(storage, &base, "DEV", &|_| None).expect(storage).text;
     let body = markdown_to_storage(&markdown, &|_| None).expect("storage format").text;
     (markdown, body)
 }
@@ -64,28 +65,16 @@ const CHANGED: &[(&str, &str, &str)] = &[
 /// The cases that keep all but white space, where a server shows none or one space.
 const SPACES: &[&str] = &[
     "callout-unknown-as-written",
+    "entities",
     "html-attributes",
     "html-comment",
     "html-details-in-a-line",
     "html-dropped-content",
     "html-heading",
+    "html-image-that-is-text",
     "image-other-schemes",
     "image-width-in-other-places",
     "svg-that-is-text",
-];
-
-/// The cases with text that becomes Markdown.
-const NOT_ESCAPED: &[&str] = &[
-    "entities",
-    "escapes",
-    "html-details-around-a-list",
-    "html-image-entities",
-    "html-image-that-is-text",
-    "html-structure",
-    "html-unknown-block",
-    "svg-broken",
-    "svg-marks-in-the-text",
-    "svg-that-hides-the-start-of-the-next",
 ];
 
 #[test]
@@ -102,8 +91,7 @@ fn a_body_that_is_read_and_written_again_stays_the_same() {
         if SPACES.contains(&name.as_str()) {
             (got, want) = (got.split_whitespace().collect(), want.split_whitespace().collect());
         }
-        let is_known = NOT_ESCAPED.contains(&name.as_str());
-        if (got == want) == is_known || is_same && SPACES.contains(&name.as_str()) {
+        if got != want || is_same && SPACES.contains(&name.as_str()) {
             wrong += &format!("\n{name}\n  want {want}\n  got  {got}\n  from {markdown:?}\n");
         }
     }
@@ -126,6 +114,8 @@ const BLOCKS: &[&str] = &[
     "<ac:structured-macro ac:name=\"info\"><ac:parameter ac:name=\"title\">너</ac:parameter><ac:rich-text-body><p>더</p></ac:rich-text-body></ac:structured-macro>",
     "<ac:structured-macro ac:name=\"expand\"><ac:rich-text-body /></ac:structured-macro>",
     "<hr />",
+    "<blockquote><p><a href=\"https://x.y/\"><ac:image ac:alt=\"a\"><ri:attachment ri:filename=\"a.png\" /></ac:image></a> b</p></blockquote>",
+    "<blockquote><p><a href=\"https://x.y/\"><ac:image ac:alt=\"a\" ac:width=\"9\"><ri:attachment ri:filename=\"a.png\" /></ac:image></a><br />b</p></blockquote>",
 ];
 
 /// Two blocks in a row, and each in what can have blocks, stay what they are.
@@ -180,6 +170,520 @@ fn a_relative_url_does_not_become_a_file() {
         assert!(written.images.is_empty(), "{}", written.text);
     }
 }
+
+/// What a reader sees of a body: each character with its formats, each other thing, and where blocks start and end.
+fn shown(storage: &str) -> Vec<String> {
+    let mut shown: Vec<String> = Vec::new();
+    let mut formats: Vec<String> = Vec::new();
+    let mut is_apart = false;
+    let mut reader = Reader::from_str(storage);
+    loop {
+        let event = reader.read_event().expect("well-formed");
+        let text = match &event {
+            Event::Text(text) => text.xml10_content().into_owned(),
+            Event::CData(text) => text.xml10_content().into_owned(),
+            Event::GeneralRef(entity) => {
+                unescape(&format!("&{};", entity.xml10_content())).expect("entity").into_owned()
+            }
+            Event::Eof => return shown,
+            _ => String::new(),
+        };
+        for c in text.chars() {
+            if c.is_whitespace() {
+                is_apart = true;
+                continue;
+            }
+            if std::mem::take(&mut is_apart) && !shown.last().is_none_or(|last| last.starts_with('<')) {
+                shown.push(" ".to_owned());
+            }
+            let mut formats = formats.clone();
+            formats.sort();
+            formats.dedup();
+            shown.push(format!("{c} {}", formats.join(" ")));
+        }
+        let (tag, is_start, is_end) = match &event {
+            Event::Start(tag) => (tag.as_ref(), true, false),
+            Event::Empty(tag) => (tag.as_ref(), true, true),
+            Event::End(tag) => (tag.as_ref(), false, true),
+            _ => continue,
+        };
+        let name = tag.split(' ').next().unwrap_or_default();
+        let is_format =
+            matches!(name, "strong" | "em" | "del" | "u" | "sub" | "sup" | "small" | "code" | "a" | "ac:link");
+        if is_format {
+            if is_start {
+                formats.push(tag.to_owned());
+            }
+            if is_end {
+                formats.pop();
+            }
+        } else if is_start && matches!(name, "ac:image" | "ri:attachment" | "ri:url") {
+            if std::mem::take(&mut is_apart) && !shown.last().is_none_or(|last| last.starts_with('<')) {
+                shown.push(" ".to_owned());
+            }
+            shown.push(format!("{tag} {}", formats.join(" ")));
+        } else if name != "ac:image" && !matches!(name, "ri:attachment" | "ri:url") {
+            is_apart = false;
+            // A break at the end of a block does not show, and one at the start is dropped.
+            if name == "br" && shown.last().is_none_or(|last| last.starts_with('<') && last != "<br>") {
+                continue;
+            }
+            while name != "br" && shown.last().is_some_and(|last| last == "<br>") {
+                shown.pop();
+            }
+            shown.push(if is_start { format!("<{name}>") } else { format!("</{name}>") });
+        }
+    }
+}
+
+/// Texts that are no Markdown, each with what stands for a character that XML does not take.
+const TEXTS: &[&str] = &[
+    "*a*",
+    "**a**",
+    "***a***",
+    "*",
+    "* a",
+    "_a_",
+    "__a__",
+    "~~a~~",
+    "~a~",
+    "~~a~b~~",
+    "`a`",
+    "``a``",
+    "a`b`c",
+    "\\",
+    "\\*",
+    "\\\\",
+    "a\\",
+    "a\\\\*b*",
+    "[a](b)",
+    "[a](https://x.y/)",
+    "[a](&lt;b c&gt;)",
+    "[a](b \"c\")",
+    "[a][b]",
+    "[ ] a",
+    "[x] a",
+    "[ ]",
+    "[a]: b",
+    "[a]: https://x.y/",
+    "[a]: &lt;b&gt;",
+    "[^1]",
+    "[^1]: a",
+    "![a](b)",
+    "![x](../a.svg)",
+    "!",
+    "[macro a]",
+    "[macro toc: a=1]",
+    "[!info] a",
+    "[!info]",
+    "!info] a",
+    "&lt;b&gt;a&lt;/b&gt;",
+    "&lt;a&gt;",
+    "&lt;br&gt;",
+    "&lt;br/&gt;",
+    "&lt;T&gt;",
+    "&lt;!-- a --&gt;",
+    "&lt;!-- a",
+    "&lt;?a?&gt;",
+    "&lt;div&gt;",
+    "&lt;/div&gt;",
+    "&lt;script&gt;",
+    "&lt;https://x.y/&gt;",
+    "&lt;a@x.y&gt;",
+    "&lt;svg/&gt;",
+    "&lt;svg&gt;&lt;/svg&gt;",
+    "&lt;img src=\"https://x.y/a.png\"/&gt;",
+    "&amp;amp;",
+    "&amp;lt;",
+    "&amp;copy;",
+    "&amp;#35;",
+    "&amp;#x23;",
+    "&amp;#0;",
+    "&amp;#9999999;",
+    "# a",
+    "#",
+    "###### a",
+    "a #",
+    "a ##",
+    "- a",
+    "-",
+    "+ a",
+    "* a",
+    "1. a",
+    "1) a",
+    "2. a",
+    "2026. a",
+    "1234567890. a",
+    "1.",
+    "&gt; a",
+    "&gt;",
+    "&gt;a",
+    "---",
+    "- - -",
+    "***",
+    "___",
+    "===",
+    "=",
+    "--",
+    "--- | ---",
+    "|---|",
+    ":-:",
+    "|",
+    "a | b",
+    "a\\|b",
+    "a\\\\|b",
+    "```",
+    "```a",
+    "~~~",
+    "{#b}",
+    "https://x.y/",
+    "https://x.y/a_b*c",
+    "(https://x.y/)",
+    "ftp://x.y/",
+    "www.x.y",
+    "a@x.y",
+    "a.b-c@x-y.z.w",
+    "mailto:a@x.y",
+    ":tick:",
+    "a](b",
+    "a]b",
+    "a]",
+    "a[b",
+    "[a",
+    "a [1]",
+    "|300",
+    "a|300",
+    "300",
+    "a|300x200",
+    "300x200",
+    "\"a\" 'b' (c)",
+    "*a&lt;b&gt;*c&lt;/b&gt;",
+    "a*b_c~d`e[f]g",
+    "** a **",
+    "*가*나",
+    "_가_나",
+    "(*a*)b",
+    "**(a)**b",
+];
+
+/// Where a text can be, with `{}` for it.
+const PLACES: &[&str] = &[
+    "<p>{}</p>",
+    "<p>가 {} 나</p>",
+    "<p>가{}나</p>",
+    "<p>a{}b</p>",
+    "<p>가<br />{}</p>",
+    "<p>가 {}<br />나</p>",
+    "<p>{}<br />{}</p>",
+    "<p>{} {}</p>",
+    "<h2>{}</h2>",
+    "<ul><li>{}</li><li>{} 가</li></ul>",
+    "<ol><li><p>가</p><p>{}</p></li></ol>",
+    "<ac:task-list><ac:task><ac:task-id>1</ac:task-id><ac:task-status>incomplete</ac:task-status><ac:task-body>{}</ac:task-body></ac:task></ac:task-list>",
+    "<blockquote><p>{}</p></blockquote>",
+    "<blockquote><p><a href=\"https://x.y/z\">{}</a>{}</p></blockquote>",
+    "<p>{}<code>{}</code></p>",
+    "<table><thead><tr><th>{}</th></tr></thead><tbody><tr><td>{}</td></tr></tbody></table>",
+    "<table><tbody><tr><td>{}<br />{}</td><td>가 {} 나</td></tr></tbody></table>",
+    "<p>가 <strong>{}</strong> 나</p>",
+    "<p><em>{}</em>나<del>{}</del></p>",
+    "<p><strong>가</strong>{}<em>나</em></p>",
+    "<p><u>{}</u><code>`</code>{}</p>",
+    "<p><a href=\"https://x.y/z\">{}</a>{}</p>",
+    "<p>{}<a href=\"https://x.y/z\">가 {}</a></p>",
+    "<p><code>{}</code></p>",
+    "<table><thead><tr><th>가</th></tr></thead><tbody><tr><td><code>{}</code></td></tr></tbody></table>",
+    "<ac:structured-macro ac:name=\"info\"><ac:parameter ac:name=\"title\">{}</ac:parameter><ac:rich-text-body><p>{}</p></ac:rich-text-body></ac:structured-macro>",
+    "<p>{}</p><p><ac:structured-macro ac:name=\"anchor\"><ac:parameter ac:name=\"\">a</ac:parameter></ac:structured-macro></p><p><ac:link ac:anchor=\"a\"><ac:link-body>{}</ac:link-body></ac:link></p>",
+    "<p>{}<ac:structured-macro ac:name=\"anchor\"><ac:parameter ac:name=\"\">fnref-1</ac:parameter></ac:structured-macro><ac:link ac:anchor=\"fn-1\"><ac:link-body><sup>[1]</sup></ac:link-body></ac:link>{}<br /><ac:link ac:anchor=\"fn-1\"><ac:link-body><sup>[1]</sup></ac:link-body></ac:link>{}</p><hr /><ol><li><p><ac:structured-macro ac:name=\"anchor\"><ac:parameter ac:name=\"\">fn-1</ac:parameter></ac:structured-macro>{} <ac:link ac:anchor=\"fnref-1\"><ac:link-body>↩</ac:link-body></ac:link></p></li></ol>",
+];
+
+/// The same in an attribute.
+const ATTRIBUTES: &[&str] = &[
+    "<p>가 <ac:image ac:alt=\"{}\"><ri:attachment ri:filename=\"a.png\" /></ac:image></p>",
+    "<p><ac:image ac:alt=\"{}\"><ri:url ri:value=\"https://x.y/a.png\" /></ac:image><br />{}</p>",
+    "<p><ac:image ac:alt=\"{}\" ac:title=\"{}\" ac:width=\"9\"><ri:url ri:value=\"https://x.y/a.png\" /></ac:image></p>",
+    "<table><tbody><tr><td><ac:image ac:alt=\"{}\" ac:title=\"{}\"><ri:attachment ri:filename=\"{}\" /></ac:image></td></tr></tbody></table>",
+    "<p><ac:link><ri:attachment ri:filename=\"{}\" /><ac:link-body>가</ac:link-body></ac:link> <a href=\"https://x.y/?a={}\">{}</a></p>",
+];
+
+/// Whatever a text looks like, a page that is read and written again shows it as before.
+#[test]
+fn text_of_a_page_stays_text() {
+    let mut wrong = String::new();
+    for text in TEXTS {
+        for (place, is_attribute) in PLACES.iter().map(|p| (p, false)).chain(ATTRIBUTES.iter().map(|p| (p, true))) {
+            let text = if is_attribute { text.replace('"', "&quot;") } else { (*text).to_owned() };
+            let storage = place.replace("{}", &text);
+            let (markdown, got) = again(&storage);
+            // A URL has no space.
+            if shown(&got.replace("%20", " ")) != shown(&storage) {
+                wrong += &format!("\n  want {storage}\n  got  {got}\n  from {markdown:?}\n");
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong}");
+}
+
+/// Texts in a paragraph that need no backslash.
+const PLAIN: &[&str] = &[
+    "snake_case",
+    "a * b",
+    "2*3",
+    "a[0]",
+    "[a] b",
+    "[a][b]",
+    "[x] a",
+    "1.5",
+    "C#",
+    "C++",
+    "#a",
+    "a #",
+    "10~20",
+    "~10",
+    "10 ~ 20 ~ 30",
+    "~a~",
+    "R&D",
+    "a &b;",
+    "x < y",
+    "a<b",
+    "a <- b",
+    "List<T>",
+    "<이름>",
+    "<-- a",
+    "a > b",
+    "a|b",
+    "a: b",
+    ":tick:",
+    "a!",
+    "(a)",
+    "\\ a",
+    "C:\\dir\\a",
+    "\\d+",
+    "a - b",
+    "-a",
+    "-1",
+    "+1",
+    "=a",
+    "~/a",
+    "$a",
+    "50%",
+    "`",
+    "a`b",
+    "http://",
+    "a@b",
+    "@a",
+    "www.",
+    "1 + 1 = 2",
+    "\"a\"",
+    "'a'",
+    "가_나_다",
+    "{a}",
+    "[macro toc]",
+    "x^2",
+    "file.name_a_b.txt",
+];
+
+#[test]
+fn text_has_no_backslash_that_it_does_not_need() {
+    let wrong: Vec<_> = PLAIN
+        .iter()
+        .map(|text| (*text, again(&format!("<p>{}</p>", quick_xml::escape::escape(*text))).0))
+        .filter(|(text, markdown)| text != markdown)
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// What gets a backslash, and where.
+#[test]
+fn a_backslash_is_before_what_starts_a_mark() {
+    for (storage, markdown) in [
+        ("<p>a *b* c</p>", r"a \*b* c"),
+        ("<p>_a_ __b__</p>", r"\_a_ \_\_b__"),
+        ("<p>__init__.py</p>", r"\_\_init__.py"),
+        ("<p>[a](b)</p>", r"[a\](b)"),
+        ("<p>![x](../a.svg)</p>", r"![x\](../a.svg)"),
+        ("<p>[macro toc](b)</p>", r"[macro toc\](b)"),
+        ("<p># a</p>", r"\# a"),
+        ("<p>1. a</p>", r"1\. a"),
+        ("<p>2026. 9. 1</p>", r"2026\. 9. 1"),
+        ("<p>- a</p>", r"\- a"),
+        ("<p>a<br />---</p>", "a\n\\---"),
+        ("<p>a<br />2. b</p>", "a\n2. b"),
+        ("<p>&lt;b&gt;a&lt;/b&gt;</p>", r"\<b>a\</b>"),
+        ("<p>R&amp;amp;D</p>", r"R\&amp;D"),
+        ("<p>a@x.y, www.x.y, https://x.y</p>", r"a\@x.y, www\.x.y, https\://x.y"),
+        ("<p>10~20<br />30~40 <strong>a</strong> 5~6</p>", "10~20\n30~40 **a** 5~6"),
+        ("<p>5*3<br />4*2</p>", "5\\*3\n4*2"),
+        ("<p>&lt;T&gt;</p>", "<T>"),
+        ("<p>i &lt; n, i &lt;n 이다 -&gt; b, &lt;your name&gt;</p>", "i < n, i <n 이다 -> b, <your name>"),
+        ("<p>&lt;<code>a</code>&gt; &lt;1<code>a@x.y&gt;</code></p>", "<`a`> \\<1`a@x.y>`"),
+        ("<blockquote><p>[!a] b</p></blockquote>", r"> \[!a] b"),
+        ("<blockquote><p><a href=\"https://x.y/\">!a</a></p></blockquote>", r"> [\!a](https://x.y/)"),
+        ("<h2># a #</h2>", r"## # a \#"),
+        ("<p><strong>굵게</strong>는 *</p>", r"**굵게**는 *"),
+        ("<p><strong>a*</strong></p>", r"**a\***"),
+        ("<p>b<strong>(가)</strong>c</p>", "b<strong>(가)</strong>c"),
+        ("<p>b<em>(가)</em><em>나</em></p>", "b<em>(가)나</em>"),
+        ("<p><a href=\"https://x.y/a\">https://x.y/a</a>를</p>", "<https://x.y/a>를"),
+        ("<p>(<a href=\"https://x.y/a\">https://x.y/a</a>)</p>", "(https://x.y/a)"),
+        ("<p><a href=\"https://x.y/\">a]b [1]</a></p>", r"[a\]b \[1\]](https://x.y/)"),
+        ("<p><a href=\"https://x.y/\">a [1]</a></p>", "[a [1]](https://x.y/)"),
+        (
+            "<table><tbody><tr><th>a|b</th></tr><tr><td><code>c|d</code></td></tr></tbody></table>",
+            "| a\\|b |\n| --- |\n| `c\\|d` |",
+        ),
+    ] {
+        assert_eq!(again(storage).0, markdown, "{storage}");
+    }
+    for (alt, markdown) in [
+        ("a]b", r"![a\]b](attachment:b.svg)"),
+        ("a\\", r"![a\\](attachment:b.svg)"),
+        ("a](b", r"![a\](b](attachment:b.svg)"),
+        ("[a", r"![\[a](attachment:b.svg)"),
+        ("a [1]", "![a [1]](attachment:b.svg)"),
+        ("a|300", "<img src=\"attachment:b.svg\" alt=\"a|300\">"),
+    ] {
+        let storage = format!("<p><ac:image ac:alt=\"{alt}\"><ri:attachment ri:filename=\"b.svg\" /></ac:image></p>");
+        assert_eq!(again(&storage), (markdown.to_owned(), storage));
+    }
+}
+
+const FRAGMENTS: &[&str] = &[
+    "a",
+    "가",
+    "é",
+    "“",
+    "😀",
+    "\u{301}",
+    "1",
+    " ",
+    " ",
+    " ",
+    ".",
+    ",",
+    "*",
+    "**",
+    "***",
+    "_",
+    "__",
+    "~",
+    "~~",
+    "~~~",
+    "`",
+    "``",
+    "```",
+    "[",
+    "]",
+    "(",
+    ")",
+    "](",
+    "[a]",
+    "(b)",
+    "!",
+    "![",
+    "&lt;",
+    "&gt;",
+    "&lt;b&gt;",
+    "&lt;/b&gt;",
+    "&lt;br&gt;",
+    "&lt;!--",
+    "--&gt;",
+    "&lt;a",
+    "&amp;",
+    "&amp;amp;",
+    "&amp;#35;",
+    "amp;",
+    ";",
+    "\\",
+    "\\\\",
+    "|",
+    "#",
+    "# ",
+    "- ",
+    "-",
+    "---",
+    "+ ",
+    "1. ",
+    "1)",
+    "=",
+    "===",
+    ":",
+    "://",
+    "//",
+    "https",
+    "https://x.y",
+    "www.x.y",
+    "a@x.y",
+    "&gt; ",
+    "[x] ",
+    "[ ] ",
+    "[^1]",
+    "[!info]",
+    "[a]: https://x.y/",
+    "{#b}",
+    "\"",
+    "'",
+    "<br />",
+    "<br />",
+    "<strong>a</strong>",
+    "<strong>*</strong>",
+    "<strong>(</strong>",
+    "<strong>a <em>b</em></strong>",
+    "<em>b</em>",
+    "<em>_</em>",
+    "<em><strong>c</strong>b</em>",
+    "<del>c</del>",
+    "<del>~</del>",
+    "<u>*</u>",
+    "<sup>2</sup>",
+    "<code>a</code>",
+    "<code>`</code>",
+    "<code>\\|</code>",
+    "<code>|</code>",
+    "<a href=\"https://x.y/\">l</a>",
+    "<a href=\"https://x.y/\">]</a>",
+    "<a href=\"https://x.y/\">https://x.y/</a>",
+    "<a href=\"https://x.y/\"><strong>[</strong></a>",
+    "<ac:image ac:alt=\"i\"><ri:url ri:value=\"https://x.y/a.png\" /></ac:image>",
+];
+
+/// The same for a `PARTS`th of the texts that `FRAGMENTS` make in a row.
+fn no_text_of_a_page_becomes_markdown(part: usize) {
+    let places: Vec<_> = PLACES.iter().chain(ATTRIBUTES).collect();
+    let mut state = part as u64;
+    let mut next = |count: usize| {
+        state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (state >> 33) as usize % count
+    };
+    let mut wrong = String::new();
+    for _ in 0..TRIES {
+        let place = places[next(places.len())];
+        let is_plain = ["ac:alt", "ri:filename", "\"title\"", "<code>"].iter().any(|sign| place.contains(sign));
+        let mut text: String = (0..1 + next(7))
+            .map(|_| FRAGMENTS[next(FRAGMENTS.len())])
+            .filter(|fragment| !is_plain || !fragment.starts_with('<'))
+            .collect();
+        if is_plain {
+            text = text.split_whitespace().collect::<Vec<_>>().join(" ").replace('"', "&quot;");
+        }
+        let storage = place.replace("{}", &text);
+        // A link in a link is none, and a block without text is dropped.
+        let is_empty = shown(&text).iter().all(|part| part == "<br>");
+        let is_link = |storage: &str| ["<a ", "<ac:link"].iter().any(|tag| storage.contains(tag));
+        if is_empty || is_link(place) && is_link(&text) {
+            continue;
+        }
+        let (markdown, got) = again(&storage);
+        if shown(&got.replace("%20", " ")) != shown(&storage) {
+            wrong += &format!("\n  want {storage}\n  got  {got}\n  from {markdown:?}\n");
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong}");
+}
+
+/// Of each part.
+const TRIES: usize = 2_000;
 
 const ELEMENTS: &[&str] = &[
     "a",
@@ -364,15 +868,36 @@ fn no_text_becomes_markup(part: usize) {
 const PARTS: usize = 16;
 
 macro_rules! parts {
-    ($($name:ident $part:literal)*) => {
+    ($check:ident $($name:ident $part:literal)*) => {
         $(#[test]
         fn $name() {
-            no_text_becomes_markup($part);
+            $check($part);
         })*
     };
 }
 
 parts! {
+    no_text_of_a_page_becomes_markdown
+    no_text_of_a_page_becomes_markdown_0 0
+    no_text_of_a_page_becomes_markdown_1 1
+    no_text_of_a_page_becomes_markdown_2 2
+    no_text_of_a_page_becomes_markdown_3 3
+    no_text_of_a_page_becomes_markdown_4 4
+    no_text_of_a_page_becomes_markdown_5 5
+    no_text_of_a_page_becomes_markdown_6 6
+    no_text_of_a_page_becomes_markdown_7 7
+    no_text_of_a_page_becomes_markdown_8 8
+    no_text_of_a_page_becomes_markdown_9 9
+    no_text_of_a_page_becomes_markdown_10 10
+    no_text_of_a_page_becomes_markdown_11 11
+    no_text_of_a_page_becomes_markdown_12 12
+    no_text_of_a_page_becomes_markdown_13 13
+    no_text_of_a_page_becomes_markdown_14 14
+    no_text_of_a_page_becomes_markdown_15 15
+}
+
+parts! {
+    no_text_becomes_markup
     no_text_becomes_markup_0 0
     no_text_becomes_markup_1 1
     no_text_becomes_markup_2 2
@@ -428,6 +953,91 @@ fn long_texts_take_no_longer_than_their_length() {
                 let start = Instant::now();
                 assert!(markdown_to_storage(text, &|_| Some(file.clone())).is_ok(), "{name}");
                 assert!(start.elapsed() < Duration::from_secs(10), "{name} takes {:?}", start.elapsed());
+            });
+        }
+    });
+}
+
+#[test]
+fn a_long_page_is_read_in_no_longer_than_its_length() {
+    let base = Url::parse("https://wiki.example.com").expect("URL");
+    let parts = [
+        "a",
+        "*",
+        "* ",
+        "*a ",
+        "a* ",
+        "_",
+        "~",
+        "~a",
+        "~~a",
+        "`",
+        "`a``",
+        "``a`",
+        "[",
+        "]",
+        "](",
+        "](a",
+        "](a \"",
+        "[a](",
+        "![",
+        "[^1",
+        "(",
+        ")",
+        "&lt;",
+        "&lt;a",
+        "&lt;a ",
+        "&lt;aa:",
+        "&lt;!--",
+        "&lt;aa://",
+        "&gt;",
+        "&amp;",
+        "&amp;a",
+        "&amp;#1",
+        "\\",
+        "\\|",
+        "|",
+        "-",
+        "- ",
+        "=",
+        ":",
+        "://",
+        "http://",
+        "www.",
+        "www.a",
+        "@",
+        "a@a.",
+        "a@",
+        ".",
+        "{#a",
+        "1",
+        "가",
+        "<br />",
+        "<br /><br />",
+        "<u>*</u>",
+        "<strong>*</strong>",
+        "<strong>a</strong> ",
+        "<em>a</em>",
+        "<del>~</del>~",
+        "<del>a</del>",
+        "<code>`</code>",
+        "<code>a</code>*",
+        "<a href=\"https://x.y/\">[</a>",
+        "<a href=\"https://x.y/\">https://x.y/</a>",
+        "<a href=\"#a\">a</a>",
+        "</p><p>",
+        "</p><h2>a</h2><p>",
+        "<ac:image ac:alt=\"]\"><ri:url ri:value=\"https://x.y/a.png\" /></ac:image>",
+        "<ac:structured-macro ac:name=\"anchor\"><ac:parameter ac:name=\"\">a</ac:parameter></ac:structured-macro>",
+    ];
+    std::thread::scope(|scope| {
+        for part in parts {
+            let base = &base;
+            scope.spawn(move || {
+                let storage = format!("<p>{}&gt;)</p>", part.repeat(200_000 / part.len()));
+                let start = Instant::now();
+                assert!(storage_to_markdown(&storage, base, "DEV", &|_| None).is_ok(), "{part}");
+                assert!(start.elapsed() < Duration::from_secs(5), "{part} takes {:?}", start.elapsed());
             });
         }
     });

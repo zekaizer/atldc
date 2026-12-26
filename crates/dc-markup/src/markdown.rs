@@ -1,4 +1,10 @@
-//! Writes a line of Markdown.
+//! Writes a line of Markdown that `parse` reads as it was.
+//!
+//! The marks also follow the strict rules of CommonMark, so that the previews of other programs show the same.
+
+use std::collections::{HashMap, HashSet};
+
+use quick_xml::escape::{escape as escape_xml, resolve_html5_entity};
 
 use crate::model::Style;
 
@@ -26,69 +32,254 @@ pub(crate) enum Piece {
     Note(usize),
 }
 
+/// What a line is.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum Place {
-    /// The start of a block that can have more lines.
+pub(crate) enum Role {
+    /// A paragraph, which can have more lines.
     Paragraph,
-    /// After the marks of a heading.
+    /// A paragraph at the start of a quote.
+    Quote,
+    /// A paragraph at the start of a list item.
+    Item,
+    /// A paragraph after a checkbox.
+    Task,
     Heading,
+    /// The title of a callout.
+    Title,
     Cell,
 }
 
-/// The pieces start and end with neither white space nor a break.
-pub(crate) fn line(pieces: &[Piece], place: Place) -> String {
+/// The pieces start and end with neither white space nor a break. No text is next to another one, and no white space is
+/// next to the inside of a mark. `has_notes` is whether the document has footnotes.
+pub(crate) fn line(pieces: &[Piece], role: Role, has_notes: bool) -> String {
+    let bits = bits(pieces, role);
+    let partners = partners(&bits, has_notes);
     let mut out = String::new();
-    let mut in_link = false;
+    // Whether a line of the source starts here.
+    let mut is_start = true;
+    let mut has_bracket = false;
+    for (i, (bit, link)) in bits.iter().enumerate() {
+        match bit {
+            Bit::Text(text) => {
+                let at = match role {
+                    _ if !is_start => At::Inside,
+                    _ if i > 0 => At::Line,
+                    Role::Paragraph | Role::Quote | Role::Title => At::Block,
+                    Role::Item => At::Item,
+                    Role::Task | Role::Heading | Role::Cell => At::Inside,
+                };
+                // With these the note would be a link or, at the start of a line, a definition, and the link a callout.
+                let is_changed = match bits[..i] {
+                    [(Bit::Markup(_), _)] if role == Role::Quote && *link > 0 => text.starts_with('!'),
+                    [(Bit::Note(_), _)] | [.., (Bit::Break, _), (Bit::Note(_), _)] => text.starts_with(['(', ':']),
+                    [.., (Bit::Note(_), _)] => text.starts_with('('),
+                    _ => false,
+                };
+                out.extend(is_changed.then_some('\\'));
+                let place = Place {
+                    at,
+                    before: out.chars().next_back(),
+                    after: bits.get(i + 1).and_then(|(bit, _)| bit.first()),
+                    marks: &partners[i],
+                    in_link: *link > 0,
+                    in_heading: role == Role::Heading,
+                };
+                out += &escape(text, place);
+                has_bracket |= text.contains('[');
+            }
+            Bit::Url(url) => {
+                // In brackets that are open no address becomes a link by itself.
+                let is_bare = !has_bracket
+                    && is_bare(url)
+                    && (out.is_empty() || out.ends_with([' ', '\n', '(']) || out.ends_with("<br>"))
+                    && ends_address(&bits[i + 1..]);
+                out += &if is_bare { (*url).to_owned() } else { format!("<{url}>") };
+            }
+            Bit::Mark(mark, _) => out += mark,
+            Bit::Markup(text) => out += text,
+            Bit::Note(number) => out += &format!("[^{number}]"),
+            Bit::Break => out.push('\n'),
+        }
+        is_start = matches!(bit, Bit::Break);
+    }
+    if !matches!(role, Role::Task | Role::Heading | Role::Cell) && is_definition(&out) {
+        out.insert(0, '\\');
+    }
+    if role == Role::Cell { out.replace('|', "\\|") } else { out }
+}
+
+/// Whether the Markdown of a paragraph begins with the definition of a link.
+fn is_definition(line: &str) -> bool {
+    let Some(rest) = line.strip_prefix('[') else { return false };
+    let mut is_escaped = false;
+    let end = rest.find(|c| {
+        let is_bracket = !is_escaped && matches!(c, '[' | ']');
+        is_escaped = !is_escaped && c == '\\';
+        is_bracket
+    });
+    end.is_some_and(|end| rest[end..].starts_with("]:") && !rest[..end].trim().is_empty())
+}
+
+/// A piece of a line in its form.
+enum Bit<'p> {
+    Text(&'p str),
+    /// Of a format, and whether it starts there.
+    Mark(&'static str, bool),
+    Markup(String),
+    Url(&'p str),
+    Note(usize),
+    /// The end of a line of the source.
+    Break,
+}
+
+impl Bit<'_> {
+    fn first(&self) -> Option<char> {
+        match self {
+            Bit::Text(text) | Bit::Mark(text, _) => text.chars().next(),
+            Bit::Markup(text) => text.chars().next(),
+            Bit::Url(_) => Some('<'),
+            Bit::Note(_) => Some('['),
+            Bit::Break => Some('\n'),
+        }
+    }
+
+    fn last(&self) -> Option<char> {
+        match self {
+            Bit::Text(text) | Bit::Mark(text, _) => text.chars().next_back(),
+            Bit::Markup(text) => text.chars().next_back(),
+            Bit::Url(_) => Some('>'),
+            Bit::Note(_) => Some(']'),
+            Bit::Break => Some('\n'),
+        }
+    }
+}
+
+/// Each with the number of the link that it is in, or 0.
+fn bits(pieces: &[Piece], role: Role) -> Vec<(Bit<'_>, usize)> {
+    let marks = marks(pieces);
+    let has_lines = !matches!(role, Role::Heading | Role::Title | Role::Cell);
+    let mut bits = Vec::new();
+    let (mut link, mut links) = (0, 0);
+    // An HTML tag alone in the first line would make the lines after it HTML.
+    let mut is_tag = false;
     for (i, piece) in pieces.iter().enumerate() {
         match piece {
-            Piece::Text(text) => out += text,
-            Piece::Code(text) => out += &code(text),
+            Piece::Text(text) => bits.push((Bit::Text(text), link)),
+            // In a cell the first backslash would escape the second one, and the bar end the cell.
+            Piece::Code(text) if role == Role::Cell && text.contains("\\|") => {
+                bits.push((Bit::Mark("<code>", true), link));
+                bits.push((Bit::Text(text), link));
+                bits.push((Bit::Mark("</code>", false), link));
+            }
+            Piece::Code(text) => bits.push((Bit::Markup(code(text)), link)),
             Piece::Break => {
                 // A line without text would end the paragraph.
                 let is_break = |i: Option<usize>| i.and_then(|i| pieces.get(i)) == Some(&Piece::Break);
                 let is_one = !is_break(i.checked_sub(1)) && !is_break(Some(i + 1));
-                out += if place == Place::Paragraph && !in_link && is_one { "\n" } else { "<br>" };
+                let is_end = has_lines && link == 0 && !is_tag && is_one;
+                bits.push((if is_end { Bit::Break } else { Bit::Markup("<br>".to_owned()) }, link));
             }
-            Piece::Start(style) => out += marks(*style).0,
-            Piece::End(style) => out += marks(*style).1,
+            Piece::Start(_) | Piece::End(_) => bits.push((Bit::Mark(marks[i], matches!(piece, Piece::Start(_))), link)),
             Piece::LinkStart => {
-                in_link = true;
-                out.push('[');
+                bits.push((Bit::Markup("[".to_owned()), 0));
+                links += 1;
+                link = links;
             }
-            Piece::LinkEnd(target) => {
-                in_link = false;
-                out += &format!("]({})", destination(target));
+            Piece::LinkEnd(url) => {
+                link = 0;
+                bits.push((Bit::Markup(format!("]({})", target(url, ""))), 0));
             }
+            Piece::Url(url) if fits_in_angles(url) => bits.push((Bit::Url(url), link)),
             Piece::Url(url) => {
-                let is_apart = |i: Option<&Piece>, at_end: bool| match i {
-                    None | Some(Piece::Break) => true,
-                    Some(Piece::Text(text)) if at_end => text.ends_with(' '),
-                    Some(Piece::Text(text)) => text.starts_with(' '),
-                    _ => false,
-                };
-                let is_known = ["http://", "https://", "ftp://"].iter().any(|scheme| url.starts_with(scheme));
-                let is_bare = is_known
-                    && url.ends_with(|c: char| c.is_ascii_alphanumeric() || c == '/')
-                    && is_apart(i.checked_sub(1).and_then(|i| pieces.get(i)), true)
-                    && is_apart(pieces.get(i + 1), false);
-                out += &if is_bare { url.clone() } else { format!("<{url}>") };
+                links += 1;
+                bits.push((Bit::Markup("[".to_owned()), 0));
+                bits.push((Bit::Text(url), links));
+                bits.push((Bit::Markup(format!("]({})", target(url, ""))), 0));
             }
-            Piece::Image { alt, title, width, target } => {
+            // The parser would take the end of the text for the width, and `[![a]` at the start of a quote for a callout.
+            Piece::Image { alt, title, width, target }
+                if width.is_none() && is_size(alt) || role == Role::Quote && i == 1 && link > 0 =>
+            {
+                is_tag = true;
+                let mut tag = "<img".to_owned();
+                let width = width.map_or(String::new(), |width| width.to_string());
+                for (name, value) in [("src", target), ("alt", alt), ("title", title), ("width", &width)] {
+                    if !value.is_empty() {
+                        // In a cell this backslash would escape that of the bar.
+                        let value = escape_xml(value.as_str()).replace("\\|", "\\&#124;");
+                        tag += &format!(" {name}=\"{value}\"");
+                    }
+                }
+                bits.push((Bit::Markup(tag + ">"), link));
+            }
+            Piece::Image { alt, title, width, target: url } => {
                 let width = width.map_or(String::new(), |width| format!("|{width}"));
-                let title = if title.is_empty() { String::new() } else { format!(" \"{title}\"") };
-                out += &format!("![{alt}{width}]({}{title})", destination(target));
+                let after = width.chars().next().or(Some(']'));
+                let place = Place { before: Some('['), after, marks: "`", in_link: true, ..Place::default() };
+                bits.push((Bit::Markup(format!("![{}{width}]({})", escape(alt, place), target(url, title))), link));
             }
-            Piece::Note(number) => out += &format!("[^{number}]"),
+            Piece::Note(number) => bits.push((Bit::Note(*number), link)),
         }
     }
-    if place == Place::Cell { out.replace('|', "\\|") } else { out }
+    bits
 }
 
-fn marks(style: Style) -> (&'static str, &'static str) {
+/// Whether the text of an image has what the parser reads as a width at its end.
+fn is_size(alt: &str) -> bool {
+    let size = alt.rsplit('|').next().unwrap_or_default();
+    let (width, height) = size.split_once('x').unwrap_or((size, "0"));
+    [width, height].iter().all(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// The marks that each `Start` and `End` becomes.
+fn marks(pieces: &[Piece]) -> Vec<&'static str> {
+    let mut marks = vec![""; pieces.len()];
+    let mut open = Vec::new();
+    for (i, piece) in pieces.iter().enumerate() {
+        match piece {
+            Piece::Start(_) => open.push(i),
+            Piece::End(style) => {
+                let Some(start) = open.pop() else { continue };
+                (marks[start], marks[i]) = mark(pieces, start, i, *style);
+            }
+            _ => {}
+        }
+    }
+    marks
+}
+
+fn mark(pieces: &[Piece], start: usize, end: usize, style: Style) -> (&'static str, &'static str) {
+    let (before, after) = (pieces[..start].iter().rev(), pieces[end + 1..].iter());
+    let inside = &pieces[start + 1..end];
+    // By the rules without `cjk_friendly_emphasis`, which few parsers have.
+    let fits = |outside: Option<char>, inside: Option<char>| {
+        inside.is_some_and(|c| c.is_alphanumeric() || !c.is_whitespace() && is_apart(outside))
+    };
+    let (mut can_be_star, mut can_be_line) = (true, true);
+    // Parsers with `~~` look past it for the character next to a mark, others do not.
+    for skips in [false, true] {
+        let before = side(before.clone(), true, skips);
+        let after = side(after.clone(), false, skips);
+        can_be_star &= fits(before, side(inside.iter(), false, skips));
+        can_be_star &= fits(after, side(inside.iter().rev(), true, skips));
+        can_be_line &= is_apart(before) && is_apart(after);
+    }
+    let is_star = |piece: Option<&Piece>| {
+        let style = match piece {
+            Some(Piece::Start(style) | Piece::End(style)) => style,
+            _ => return false,
+        };
+        matches!(style, Style::Strong | Style::Emphasis)
+    };
+    let touches = [before.clone().next(), inside.first(), inside.last(), after.clone().next()].into_iter().any(is_star);
     match style {
-        Style::Strong => ("**", "**"),
-        Style::Emphasis => ("*", "*"),
-        Style::Deleted => ("~~", "~~"),
+        Style::Strong if can_be_star => ("**", "**"),
+        Style::Strong => ("<strong>", "</strong>"),
+        Style::Emphasis if can_be_star && !touches => ("*", "*"),
+        Style::Emphasis if can_be_star && can_be_line => ("_", "_"),
+        Style::Emphasis => ("<em>", "</em>"),
+        Style::Deleted if can_be_star => ("~~", "~~"),
+        Style::Deleted => ("<del>", "</del>"),
         Style::Underlined => ("<u>", "</u>"),
         Style::Subscript => ("<sub>", "</sub>"),
         Style::Superscript => ("<sup>", "</sup>"),
@@ -96,8 +287,482 @@ fn marks(style: Style) -> (&'static str, &'static str) {
     }
 }
 
-fn destination(target: &str) -> String {
-    if target.contains([' ', '(', ')']) { format!("<{target}>") } else { target.to_owned() }
+/// Whether a mark next to `c` can have a sign on its other side. `None` is an end of the line.
+fn is_apart(c: Option<char>) -> bool {
+    c.is_none_or(|c| c.is_whitespace() || c.is_ascii_punctuation())
+}
+
+/// The first character of the pieces, or the last one of those in reverse, where any sign stands for the mark of a piece.
+/// `skips` is whether `~` does not count.
+fn side<'p>(pieces: impl Iterator<Item = &'p Piece>, is_reverse: bool, skips: bool) -> Option<char> {
+    let is_text = |c: &char| !skips || *c != '~';
+    for (count, piece) in pieces.enumerate() {
+        let c = match piece {
+            // Next to a letter no mark has to work, so too much to skip counts as one.
+            _ if count == 8 => Some('a'),
+            Piece::Text(text) if is_reverse => text.chars().rev().find(is_text),
+            Piece::Text(text) => text.chars().find(is_text),
+            Piece::Break => Some('\n'),
+            Piece::Start(Style::Deleted) | Piece::End(Style::Deleted) if skips => None,
+            _ => Some('<'),
+        };
+        if c.is_some() {
+            return c;
+        }
+    }
+    None
+}
+
+/// For each text what `Place::marks` needs.
+fn partners(bits: &[(Bit<'_>, usize)], has_notes: bool) -> Vec<String> {
+    let mut partners = vec![if has_notes { "^" } else { "" }.to_owned(); bits.len()];
+    let mut add = |i: usize, sign: char, is_seen: bool| {
+        if is_seen && !partners[i].contains(sign) {
+            partners[i].push(sign);
+        }
+    };
+    let before = |i: usize| i.checked_sub(1).and_then(|i| bits[i].0.last());
+    let after = |i: usize| bits.get(i + 1).and_then(|(bit, _)| bit.first());
+    let runs_of = |(i, (bit, _)): (usize, &(Bit<'_>, usize))| match bit {
+        Bit::Text(text) => runs(&text.chars().collect::<Vec<_>>(), before(i), after(i)),
+        _ => Vec::new(),
+    };
+    let runs: Vec<Vec<Run>> = bits.iter().enumerate().map(runs_of).collect();
+    // A format in a link makes no pair with a sign outside of it. Code does.
+    let key = |sign: char, link: usize| (sign, if sign == '`' { 0 } else { link });
+
+    let mut brackets = HashSet::new();
+    let mut open: HashMap<(char, usize), usize> = HashMap::new();
+    for (i, (bit, link)) in bits.iter().enumerate() {
+        match bit {
+            Bit::Text(text) => {
+                for sign in "*_~".chars() {
+                    add(i, sign, open.get(&(sign, *link)).is_some_and(|count| *count > 0));
+                }
+                add(i, '[', brackets.contains(link));
+                let is_mail =
+                    |bit: &Bit<'_>| matches!(bit, Bit::Markup(code) if code.starts_with('`') && code.contains('@'));
+                add(i, '@', bits.get(i + 1).is_some_and(|(bit, _)| is_mail(bit)));
+                brackets.extend(text.contains('[').then_some(*link));
+            }
+            Bit::Mark(mark, is_start) => {
+                let count = open.entry((mark.chars().next().unwrap_or_default(), *link)).or_default();
+                *count = if *is_start { *count + 1 } else { count.saturating_sub(1) };
+            }
+            _ => {}
+        }
+    }
+    // What could begin a format or code gets a backslash if an end comes after it, so the ends need none.
+    let mut ends = HashSet::new();
+    // `parse` keeps what is in single tildes, but no tag that only starts or ends there.
+    let has_tags = bits.iter().any(|(bit, _)| matches!(bit, Bit::Mark(mark, _) if mark.starts_with('<')));
+    let key_of = |run: &Run, link| key(if (run.mark, run.length) == ('~', 1) { '1' } else { run.mark }, link);
+    for (i, (bit, link)) in bits.iter().enumerate().rev() {
+        match bit {
+            Bit::Text(_) => {
+                "*_~`".chars().for_each(|sign| add(i, sign, ends.contains(&key(sign, *link))));
+                let is_mixed = has_tags || runs[i].iter().any(|run| (run.mark, run.length) == ('~', 2));
+                add(i, '~', is_mixed && ends.contains(&key('1', *link)));
+                ends.extend(runs[i].iter().filter(|run| run.can_close).map(|run| key_of(run, *link)));
+            }
+            // The start of a format can look like an end too.
+            Bit::Mark(mark, true) => {
+                let sign = mark.chars().next().unwrap_or_default();
+                ends.extend(can_open(sign, after(i), before(i)).then(|| key(sign, *link)));
+            }
+            Bit::Markup(text) if text.contains('`') => {
+                ends.insert(key('`', 0));
+            }
+            _ => {}
+        }
+    }
+    partners
+}
+
+/// Where a text begins.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub(crate) enum At {
+    /// The first text of a block.
+    Block,
+    /// The first text of a list item.
+    Item,
+    /// After a line break in a paragraph.
+    Line,
+    /// After other text, or where Markdown has no blocks, like a heading and a table cell.
+    #[default]
+    Inside,
+}
+
+/// What is around a text that `escape` gets.
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct Place<'p> {
+    pub at: At,
+    /// The characters next to the text in the Markdown. `None` is an end of the block.
+    pub before: Option<char>,
+    pub after: Option<char>,
+    /// Those of ``*_~`[`` that stand elsewhere in the paragraph, as marks or in other texts, and could make a pair with
+    /// one here. `^` stands for footnotes in the document, and `@` for code after the text that can end a mail address.
+    pub marks: &'p str,
+    /// The text of a link or an image.
+    pub in_link: bool,
+    pub in_heading: bool,
+}
+
+/// The text with a backslash before each character that Markdown would not read as text.
+///
+/// The text is one line. In a table cell the caller still has to escape each `|`.
+pub(crate) fn escape(text: &str, place: Place<'_>) -> String {
+    let line: Vec<char> = text.chars().collect();
+    let mut escaped = vec![false; line.len()];
+    let start = line.iter().take_while(|c| matches!(c, ' ' | '\t')).count();
+    if place.at != At::Inside && start < line.len() {
+        for i in block_start(&line[start..], place.at, place.after) {
+            escaped[start + i] = true;
+        }
+    }
+    if place.in_heading && place.after.is_none() {
+        // Signs at the end belong to the mark of the heading.
+        let end = line.iter().rposition(|c| *c != '#').map_or(0, |last| last + 1);
+        if end < line.len() && (end == 0 || matches!(line[end - 1], ' ' | '\t')) {
+            escaped[end] = true;
+        }
+    }
+    pairs(&line, &place, &mut escaped);
+    let has_target = |(i, c): (usize, &char)| *c == ']' && is_target(&line[i + 1..], true);
+    let is_unbalanced = place.in_link && (!is_balanced(&line) || line.iter().enumerate().any(has_target));
+    let last_end = line.iter().rposition(|c| *c == '>');
+    let mut opened = place.marks.contains('[');
+    for (i, c) in line.iter().enumerate() {
+        let before = i.checked_sub(1).map(|i| line[i]).or(place.before);
+        let after = line.get(i + 1).copied().or(place.after);
+        let rest = &line[i + 1..];
+        escaped[i] |= match c {
+            '\\' => after.is_some_and(|c| c.is_ascii_punctuation() || c == '\n'),
+            '[' => {
+                opened = true;
+                is_unbalanced || is_note(rest) && place.marks.contains('^')
+            }
+            ']' => is_unbalanced || opened && is_target(rest, place.after.is_some()),
+            '!' => rest.is_empty() && after == Some('['),
+            '<' => {
+                let can_end = last_end.is_some_and(|end| end > i) || place.after.is_some();
+                let is_mail = place.marks.contains('@') && rest.iter().all(char::is_ascii_graphic);
+                can_end && (is_tag(rest) || is_link(rest, place.in_link) || is_mail)
+            }
+            '&' => is_entity(rest),
+            '@' if place.in_link => is_mail_end(rest),
+            // Other links in a link are text.
+            ':' | '.' if place.in_link => false,
+            ':' => is_address(&line[..i], rest),
+            '.' => is_host(&line[..i], rest, place.before),
+            '@' => before.is_some_and(|c| c.is_ascii_alphanumeric() || ".+-_".contains(c)) && is_mail_host(rest),
+            _ => false,
+        };
+    }
+    let mut text = String::new();
+    for (c, escaped) in line.iter().zip(escaped) {
+        text.extend(escaped.then_some('\\'));
+        text.push(*c);
+    }
+    text
+}
+
+/// The places of what makes the line another block than a paragraph.
+fn block_start(line: &[char], at: At, after: Option<char>) -> std::ops::Range<usize> {
+    // Whether the block or the line of the source ends with it.
+    let ends = matches!(after, None | Some('\n'));
+    let first = line[0];
+    let run = line.iter().take_while(|c| **c == first).count();
+    let marks = line.iter().filter(|c| !c.is_whitespace());
+    let only = |signs: &str| ends && marks.clone().all(|c| signs.contains(*c));
+    // Whether a mark of this length stands alone.
+    let alone = |length: usize| line.get(length).map_or(ends, |c| matches!(c, ' ' | '\t'));
+    // The mark of an item can be a part of it.
+    let is_ruler = "-*_".contains(first)
+        && only(&first.to_string())
+        && marks.clone().count() >= if at == At::Item { 2 } else { 3 };
+    let is_escaped = match first {
+        '#' => run <= 6 && alone(run),
+        '>' => true,
+        '`' | '~' if run >= 3 => return 0..run,
+        // What is left of the run could begin or end a format.
+        '*' | '_' if is_ruler => return 0..run,
+        '=' => at == At::Line && only("=") && run == marks.count(),
+        '-' | '*' | '+' => alone(1) || is_ruler || first == '-' && at == At::Line && only("-|:"),
+        '|' | ':' => at == At::Line && only("-|:") && line.contains(&'-'),
+        '0'..='9' => {
+            let digits = line.iter().take_while(|c| c.is_ascii_digit()).count();
+            // In a paragraph only a list from 1 begins.
+            let begins = digits <= 9 && (at != At::Line || line[..digits] == ['1']);
+            let is_mark = begins && matches!(line.get(digits), Some('.' | ')')) && alone(digits + 1);
+            return if is_mark { digits..digits + 1 } else { 0..0 };
+        }
+        '[' => {
+            let end = line.iter().position(|c| *c == ']').unwrap_or_default();
+            let (label, rest) = (&line[1..end.max(1)], line.get(end + 1..).unwrap_or_default());
+            let is_task = at == At::Item && matches!(label, [' ' | 'x' | 'X']) && matches!(rest, [] | [' ' | '\t', ..]);
+            let is_callout = at != At::Line && line.get(1) == Some(&'!');
+            is_task || is_callout || rest.starts_with(&[':']) && label.starts_with(&['^'])
+        }
+        '<' => match line.get(1) {
+            Some('!' | '?') => true,
+            _ => {
+                // Alone in its line any tag makes the lines after it HTML.
+                let end = line.iter().position(|c| *c == '>');
+                let is_alone = at != At::Line && after == Some('\n') && end.is_some_and(|end| end + 1 == line.len());
+                name(&line[1..]).is_some_and(|(name, rest)| {
+                    (is_known(&name) || is_alone) && matches!(rest.first(), None | Some(' ' | '\t' | '>' | '/'))
+                })
+            }
+        },
+        _ => false,
+    };
+    0..usize::from(is_escaped)
+}
+
+/// Marks what could begin a format or code, if something after it can end that.
+fn pairs(line: &[char], place: &Place<'_>, escaped: &mut [bool]) {
+    let runs = runs(line, place.before, place.after);
+    // The last run of each mark that can end a format, and of each length of backticks.
+    let mut ends: HashMap<(char, usize), usize> = HashMap::new();
+    for run in &runs {
+        if run.can_close {
+            ends.insert(run.key(), run.start);
+        }
+    }
+    for run in &runs {
+        let has_partner = place.marks.contains(run.mark);
+        let begins = run.can_open && ends.get(&run.key()).is_some_and(|end| *end > run.start);
+        // What this crate reads as text in single tildes stays text.
+        let begins = begins && (run.mark, run.length) != ('~', 1);
+        // Next to the same sign it would make a longer mark.
+        let touches = run.start == 0 && place.before == Some(run.mark)
+            || run.start + run.length == line.len() && place.after == Some(run.mark);
+        if begins || touches || has_partner && (run.can_open || run.can_close) {
+            escaped[run.start..run.start + run.length].fill(true);
+        }
+    }
+    // Inside of code a backslash is text, so each backtick after one would end the code of a single one.
+    let end = runs.iter().rposition(|run| run.mark == '`' && run.length > 1 && escaped[run.start]);
+    for run in runs[..end.unwrap_or_default()].iter().filter(|run| run.mark == '`' && run.length == 1) {
+        escaped[run.start] = true;
+    }
+}
+
+struct Run {
+    mark: char,
+    start: usize,
+    length: usize,
+    can_open: bool,
+    can_close: bool,
+}
+
+impl Run {
+    fn key(&self) -> (char, usize) {
+        (self.mark, if self.mark == '`' { self.length } else { 0 })
+    }
+}
+
+/// The marks of formats and of code in a line. They count as such where a parser could see it so.
+fn runs(line: &[char], first: Option<char>, last: Option<char>) -> Vec<Run> {
+    let mut runs = Vec::new();
+    let mut i = 0;
+    while let Some(mark) = line.get(i).copied() {
+        let length = line[i..].iter().take_while(|c| **c == mark).count();
+        if "*_~`".contains(mark) {
+            let before = i.checked_sub(1).map(|i| line[i]).or(first);
+            let after = line.get(i + length).copied().or(last);
+            let can_open = |before, after: Option<char>| match (mark, length) {
+                ('`', _) => true,
+                ('~', 1) => !after.is_none_or(char::is_whitespace),
+                ('~', 3..) => false,
+                _ => can_open(mark, before, after),
+            };
+            let (can_open, can_close) = (can_open(before, after), can_open(after, before));
+            runs.push(Run { mark, start: i, length, can_open, can_close });
+        }
+        i += length;
+    }
+    runs
+}
+
+/// Whether a format can start with a mark between these, or end with it between them in reverse. Between a letter and a
+/// sign it can if a letter of Chinese, Japanese or Korean is next to it. What is beyond a `~` counts, and is not known.
+fn can_open(mark: char, before: Option<char>, after: Option<char>) -> bool {
+    let is_letter = before.is_some_and(|c| if mark == '_' { c.is_alphanumeric() } else { c.is_ascii_alphanumeric() });
+    let is_sign = after.is_some_and(|c| c.is_ascii_punctuation() && c != '~');
+    !after.is_none_or(char::is_whitespace) && !(is_letter && (mark == '_' || is_sign))
+}
+
+fn is_balanced(line: &[char]) -> bool {
+    let mut depth = 0;
+    line.iter().all(|c| {
+        depth += match c {
+            '[' => 1,
+            ']' => -1,
+            _ => 0,
+        };
+        depth >= 0
+    }) && depth == 0
+}
+
+/// Whether what follows a `[` refers to one of the footnotes, whose names are numbers.
+fn is_note(rest: &[char]) -> bool {
+    let digits = rest.iter().skip(1).take_while(|c| c.is_ascii_digit()).count();
+    rest.first() == Some(&'^') && digits > 0 && rest.get(digits + 1) == Some(&']')
+}
+
+/// Whether what follows a `]` is the target of a link. `goes_on` is whether something is after the text.
+fn is_target(rest: &[char], goes_on: bool) -> bool {
+    let Some((&'(', rest)) = rest.split_first() else { return false };
+    let skip = |rest: &[char], is: &mut dyn FnMut(&char) -> bool| rest.iter().take_while(|c| is(c)).count();
+    let rest = &rest[skip(rest, &mut |c| c.is_whitespace())..];
+    // Parsers have a limit for the brackets in each other.
+    let mut depth = 0;
+    let length = skip(rest, &mut |c| {
+        depth += usize::from(*c == '(');
+        !c.is_whitespace() && *c != ')' && *c != '<' && depth <= 32
+    });
+    let rest = &rest[length + skip(&rest[length..], &mut |c| c.is_whitespace())..];
+    rest.first().map_or(goes_on, |c| depth <= 32 && matches!(c, ')' | '<' | '"' | '\'' | '('))
+}
+
+/// Whether what follows a `<` makes it a tag that `parse` does not keep as it is, or a comment.
+fn is_tag(rest: &[char]) -> bool {
+    if matches!(rest, ['!', c, ..] if c.is_ascii_alphabetic() || "-[".contains(*c)) || rest.starts_with(&['?']) {
+        return true;
+    }
+    let Some((name, after)) = name(rest) else { return false };
+    let is_changed = || match after.iter().position(|c| matches!(c, '<' | '>')) {
+        Some(end) if after[end] == '>' => is_known(&name) || has_signs(&after[..end].iter().collect::<String>()),
+        _ => true,
+    };
+    match after {
+        [] => true,
+        ['>', ..] => is_known(&name),
+        ['/', rest @ ..] => matches!(rest, [] | ['>', ..]) && is_changed(),
+        [' ' | '\t', rest @ ..] => {
+            let next = rest.iter().find(|c| !c.is_whitespace());
+            next.is_none_or(|c| c.is_ascii_alphabetic() || "_:/>".contains(*c)) && is_changed()
+        }
+        _ => false,
+    }
+}
+
+/// Whether what follows a `<` is an address of any scheme that ends with a `>`, or goes on after the text.
+/// Outside of links and images `parse` keeps one of a scheme that no link has.
+fn is_link(rest: &[char], in_link: bool) -> bool {
+    let length = rest.iter().take_while(|c| c.is_ascii_alphanumeric() || "+.-".contains(**c)).count();
+    // There this `:` gets the backslash.
+    if length < 2 || rest.get(length) != Some(&':') || !in_link && is_address(&rest[..length], &rest[length + 1..]) {
+        return false;
+    }
+    let inside: String = rest.iter().take_while(|c| !matches!(c, '>' | '<') && !c.is_whitespace()).collect();
+    match rest.get(inside.chars().count()) {
+        None => true,
+        Some('>') => {
+            in_link || SCHEMES.iter().any(|scheme| inside[..length].eq_ignore_ascii_case(scheme)) || has_signs(&inside)
+        }
+        Some(_) => false,
+    }
+}
+
+/// Whether a tag has something that gets a backslash or a mark, which would show in it.
+fn has_signs(tag: &str) -> bool {
+    tag.contains(|c: char| "*_~`[]\\&@".contains(c)) || tag.contains("://") || tag.contains("www.")
+}
+
+/// The name of the tag after its `<`, and what follows that.
+fn name(rest: &[char]) -> Option<(String, &[char])> {
+    let rest = rest.strip_prefix(&['/']).unwrap_or(rest);
+    let length = rest.iter().take_while(|c| c.is_ascii_alphanumeric() || **c == '-').count();
+    let (name, after) = rest.split_at(length);
+    name.first().is_some_and(char::is_ascii_alphabetic).then(|| (name.iter().collect(), after))
+}
+
+fn is_known(name: &str) -> bool {
+    TAGS.split(' ').any(|tag| tag.eq_ignore_ascii_case(name))
+}
+
+const SCHEMES: &[&str] = &["http", "https", "ftp", "mailto", "file"];
+
+/// The elements of HTML that `parse` does not keep as text.
+const TAGS: &str = "a abbr acronym address area article aside audio b base bdi bdo big blink blockquote body br button \
+    canvas caption center cite code col colgroup data datalist dd del details dfn dialog dir div dl dt em embed \
+    fieldset figcaption figure font footer form h1 h2 h3 h4 h5 h6 head header hgroup hr html i iframe img input ins \
+    kbd label legend li link main map mark marquee menu meta meter nav nobr noscript object ol optgroup option output \
+    p picture pre progress q rp rt ruby s samp script search section select slot small source span strike strong style \
+    sub summary sup svg table tbody td template textarea tfoot th thead time title tr track tt u ul var video wbr";
+
+/// Whether what follows an `&` makes it an entity. A number that stands for no character is one too.
+fn is_entity(rest: &[char]) -> bool {
+    let name = rest.iter().take(32).take_while(|c| c.is_ascii_alphanumeric() || **c == '#').collect::<String>();
+    let is_number = |digits: &str, longest: usize, base: u32| {
+        (1..=longest).contains(&digits.len()) && digits.chars().all(|c| c.is_digit(base))
+    };
+    rest.get(name.len()) == Some(&';')
+        && match name.strip_prefix('#') {
+            Some(number) => match number.strip_prefix(['x', 'X']) {
+                Some(number) => is_number(number, 6, 16),
+                None => is_number(number, 7, 10),
+            },
+            None => resolve_html5_entity(&name).is_some(),
+        }
+}
+
+/// Whether a `:` between these makes a link without marks.
+fn is_address(before: &[char], rest: &[char]) -> bool {
+    let word: String = before.iter().rev().take(6).take_while(|c| c.is_ascii_alphabetic()).collect();
+    ["ptth", "sptth", "ptf"].contains(&word.to_ascii_lowercase().as_str())
+        && matches!(rest, ['/', '/', host, ..] if is_host_char(*host))
+}
+
+/// The parser takes marks and signs outside of ASCII too.
+fn is_host_char(c: char) -> bool {
+    !c.is_whitespace() && !c.is_ascii_punctuation()
+}
+
+/// Whether the `.` after `www` makes a link without marks.
+fn is_host(before: &[char], rest: &[char], first: Option<char>) -> bool {
+    let Some(before) = before.strip_suffix(&['w', 'w', 'w']) else { return false };
+    let host = rest.iter().take_while(|c| is_host_char(**c) || "-_.".contains(**c));
+    before.last().copied().or(first).is_none_or(|c| c.is_whitespace() || "*_~([>".contains(c))
+        && host.into_iter().any(|c| *c == '.')
+}
+
+/// Whether what follows an `@` makes a mail address, which is a link without marks.
+fn is_mail_host(rest: &[char]) -> bool {
+    let host = rest.iter().take_while(|c| c.is_ascii_alphanumeric() || "-_.".contains(**c)).collect::<String>();
+    host.trim_end_matches(['.', '-', '_']).contains('.')
+}
+
+/// Whether what follows an `@` can be the end of a mail address in angle brackets.
+fn is_mail_end(rest: &[char]) -> bool {
+    let host = rest.iter().take_while(|c| c.is_ascii_alphanumeric() || "-.".contains(**c)).count();
+    host > 0 && rest.get(host) == Some(&'>')
+}
+
+/// The target of a link or an image between its brackets.
+fn target(url: &str, title: &str) -> String {
+    let text = |text: &str, marks: &str| {
+        let chars = text.chars().collect::<Vec<_>>();
+        let mut escaped = String::new();
+        for (i, c) in chars.iter().enumerate() {
+            let is_escape = *c == '\\' && chars.get(i + 1).is_none_or(char::is_ascii_punctuation);
+            // The parser resolves an entity before a backslash.
+            if *c == '&' && is_entity(&chars[i + 1..]) {
+                escaped += "&amp;";
+                continue;
+            }
+            escaped.extend((marks.contains(*c) || is_escape).then_some('\\'));
+            escaped.push(*c);
+        }
+        escaped
+    };
+    let is_bare =
+        !url.is_empty() && !url.starts_with('<') && !url.contains(|c: char| " ()".contains(c) || c.is_control());
+    let url = if is_bare { text(url, "") } else { format!("<{}>", text(url, "<>")) };
+    if title.is_empty() { url } else { format!("{url} \"{}\"", text(title, "\"")) }
 }
 
 fn code(text: &str) -> String {
@@ -111,4 +776,47 @@ fn code(text: &str) -> String {
 
 pub(crate) fn longest_ticks(text: &str) -> usize {
     text.split(|c| c != '`').map(str::len).max().unwrap_or(0)
+}
+
+/// Whether every parser takes the whole address as a link without marks.
+fn is_bare(url: &str) -> bool {
+    let Some(rest) = ["http://", "https://"].iter().find_map(|scheme| url.strip_prefix(scheme)) else { return false };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    host.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && host.chars().all(|c| c.is_ascii_alphanumeric() || "-.:".contains(c))
+        && rest.chars().all(|c| c.is_ascii_alphanumeric() || "-._:/?#@$&+,;=%!'".contains(c))
+        && rest.ends_with(|c: char| c.is_ascii_alphanumeric() || "/-=#%+$".contains(c))
+}
+
+/// Whether an address without marks ends where these bits begin.
+fn ends_address(rest: &[(Bit<'_>, usize)]) -> bool {
+    match rest {
+        [] | [(Bit::Break, _), ..] => true,
+        [(Bit::Markup(text), _), ..] => text == "<br>",
+        [(Bit::Text(text), _), rest @ ..] => {
+            let text = text.trim_start_matches(|c| "?!.,:)".contains(c));
+            text.starts_with(' ') || text.is_empty() && rest.is_empty()
+        }
+        _ => false,
+    }
+}
+
+/// Whether `<address>` is a link that shows what it goes to.
+fn fits_in_angles(address: &str) -> bool {
+    let is_url = SCHEMES.iter().any(|scheme| address.split(':').next() == Some(scheme))
+        && !address.contains(|c: char| c.is_whitespace() || c.is_control() || "<>\\".contains(c))
+        && !has_entity(address);
+    let is = |text: &str, signs: &str| {
+        !text.is_empty() && text.chars().all(|c| c.is_ascii_alphanumeric() || signs.contains(c))
+    };
+    let is_label = |part: &str| is(part, "-") && !part.starts_with('-') && !part.ends_with('-');
+    let mut parts = address.split('@');
+    is_url
+        || parts.next().is_some_and(|name| is(name, ".+-_"))
+            && parts.next().is_some_and(|host| host.split('.').all(is_label))
+            && parts.next().is_none()
+}
+
+fn has_entity(text: &str) -> bool {
+    text.split('&').skip(1).any(|part| is_entity(&part.chars().take(40).collect::<Vec<_>>()))
 }

@@ -8,13 +8,14 @@ use quick_xml::events::{BytesStart, Event};
 use url::Url;
 use url::form_urlencoded::byte_serialize;
 
-use crate::markdown::{Piece, Place, line, longest_ticks};
+use crate::markdown::{Piece, Role, line, longest_ticks};
 use crate::model::{Style, pixels};
 use crate::{Converted, Lost};
 
 /// The Markdown of a Confluence page. An error is a body that is not well-formed or nested too deep.
 ///
-/// Text is not escaped: the result is for reading, where `a_b` should stay `a_b`.
+/// `markdown_to_storage` gives the same text and formats again: a character of the text has a backslash only where it would
+/// be a part of Markdown. What this cannot keep is in `lost`.
 ///
 /// `base` is the URL of the server. `space` is that of the page: a link that names none means this one.
 /// `file` gives the relative path of the file that has an image, by the name of the attachment, if there is such a file.
@@ -32,10 +33,12 @@ pub fn storage_to_markdown(
         names: HashMap::new(),
         headings: Vec::new(),
         anchors: HashSet::new(),
-        links_here: false,
+        targets: HashSet::new(),
+        like_anchors: Vec::new(),
         notes: 0,
         around: Vec::new(),
         in_code: false,
+        role: Role::Paragraph,
         place: "",
         alignment: None,
         lost: Lost::default(),
@@ -43,9 +46,12 @@ pub fn storage_to_markdown(
     let mut writer = new();
     let mut text = writer.page(&nodes);
     // A link can go to a heading below it, so the first reading finds the names for the second.
-    if writer.links_here && !writer.headings.is_empty() {
+    if !writer.targets.is_empty() && !writer.headings.is_empty() {
         writer = Writer { names: names(&writer.headings, &writer.anchors), ..new() };
         text = writer.page(&nodes);
+    }
+    for _ in writer.like_anchors.iter().filter(|name| writer.targets.contains(*name)) {
+        writer.lost.add("text like an anchor");
     }
     Ok(Converted { text, lost: writer.lost })
 }
@@ -464,12 +470,17 @@ struct Writer<'a> {
     headings: Vec<String>,
     /// The names of the anchor macros.
     anchors: HashSet<String>,
-    links_here: bool,
+    /// The names in the links to this page.
+    targets: HashSet<String>,
+    /// The names in text like `{#name}`, which is an anchor in Markdown if a link goes to it.
+    like_anchors: Vec<String>,
     /// How many footnotes there are.
     notes: usize,
     /// The styles of the elements around the block.
     around: Vec<Style>,
     in_code: bool,
+    /// What a paragraph is that comes first among its blocks.
+    role: Role,
     /// Where a block has only one line.
     place: &'static str,
     /// The alignment of the table cell.
@@ -481,9 +492,9 @@ impl Writer<'_> {
     fn page(&mut self, nodes: &[Node]) -> String {
         let (nodes, notes) = notes(nodes).unwrap_or((nodes, Vec::new()));
         self.notes = notes.len();
-        let mut parts = self.blocks(nodes);
+        let mut parts = self.blocks(nodes, Role::Paragraph);
         for (note, number) in notes.iter().zip(1..) {
-            let inside = self.blocks(&note.children);
+            let inside = self.blocks(&note.children, Role::Paragraph);
             let start =
                 if matches!(inside.first(), Some(Part { shape: Shape::Paragraph, .. })) { " " } else { "\n    " };
             let text = format!("[^{number}]:{start}{}", indent(&join(&inside, false), 4));
@@ -492,10 +503,16 @@ impl Writer<'_> {
         join(&parts, false)
     }
 
-    fn blocks(&mut self, nodes: &[Node]) -> Vec<Part> {
+    fn blocks(&mut self, nodes: &[Node], role: Role) -> Vec<Part> {
         let mut parts = Vec::new();
-        self.add(&mut parts, nodes);
+        self.add_to(&mut parts, nodes, role);
         parts
+    }
+
+    fn add_to(&mut self, parts: &mut Vec<Part>, nodes: &[Node], role: Role) {
+        let before = std::mem::replace(&mut self.role, role);
+        self.add(parts, nodes);
+        self.role = before;
     }
 
     fn add(&mut self, parts: &mut Vec<Part>, nodes: &[Node]) {
@@ -504,13 +521,25 @@ impl Writer<'_> {
             match node {
                 Node::Element(element) if is_block(node) => {
                     let done = std::mem::replace(&mut line, self.new_line());
-                    end_paragraph(parts, done);
+                    self.end_paragraph(parts, done);
                     self.block(parts, element);
                 }
                 _ => self.inline(&mut line, node),
             }
         }
-        end_paragraph(parts, line);
+        self.end_paragraph(parts, line);
+    }
+
+    fn end_paragraph(&mut self, parts: &mut Vec<Part>, line: Line) {
+        let pieces = line.finish();
+        if !pieces.is_empty() {
+            let role = if parts.is_empty() { self.role } else { Role::Paragraph };
+            parts.push(Part { shape: Shape::Paragraph, text: self.written(&pieces, role) });
+        }
+    }
+
+    fn written(&self, pieces: &[Piece], role: Role) -> String {
+        line(pieces, role, self.notes > 0)
     }
 
     fn new_line(&self) -> Line {
@@ -540,7 +569,7 @@ impl Writer<'_> {
             }
             "hr" => parts.push(Part { shape: Shape::Rule, text: "---".to_owned() }),
             "blockquote" => {
-                let inside = self.blocks(children);
+                let inside = self.blocks(children, Role::Quote);
                 if !inside.is_empty() {
                     parts.push(Part { shape: Shape::Quote, text: quote(&join(&inside, false)) });
                 }
@@ -583,7 +612,7 @@ impl Writer<'_> {
         let pieces = line.finish();
         if !pieces.is_empty() {
             self.headings.push(plain(&pieces).trim().to_owned());
-            let text = format!("{} {}", "#".repeat(level), self::line(&pieces, Place::Heading));
+            let text = format!("{} {}", "#".repeat(level), self.written(&pieces, Role::Heading));
             parts.push(Part { shape: Shape::Heading, text });
         }
     }
@@ -617,7 +646,7 @@ impl Writer<'_> {
                 _ => {
                     let node = std::slice::from_ref(node);
                     match items.last_mut() {
-                        Some((_, item)) => self.add(item, node),
+                        Some((_, item)) => self.add_to(item, node, Role::Item),
                         None => self.add(parts, node),
                     }
                     continue;
@@ -637,7 +666,8 @@ impl Writer<'_> {
             if let Some(first) = body.children.iter().find(|node| !is_blank(node)) {
                 paragraphs.push(matches!(first, Node::Element(first) if first.name == "p"));
             }
-            items.push((marker, self.blocks(&body.children)));
+            let role = if child.name == "li" { Role::Item } else { Role::Task };
+            items.push((marker, self.blocks(&body.children, role)));
         }
         if items.is_empty() {
             return;
@@ -756,7 +786,7 @@ impl Writer<'_> {
         self.flat(&mut line, &cell.children);
         (self.place, self.alignment) = ("", None);
         self.around = around;
-        (self::line(&line.finish(), Place::Cell), align)
+        (self.written(&line.finish(), Role::Cell), align)
     }
 
     /// Writes blocks where Markdown has only a line. Without a place of its own, a block here is text.
@@ -897,7 +927,11 @@ impl Writer<'_> {
     fn inline(&mut self, line: &mut Line, node: &Node) {
         let element = match node {
             Node::Text(text) if self.in_code => return line.code(text),
-            Node::Text(text) => return line.text(text),
+            Node::Text(text) => {
+                let names = text.split("{#").skip(1).filter_map(|rest| rest.split_once('}'));
+                self.like_anchors.extend(names.map(|(name, _)| name.to_owned()));
+                return line.text(text);
+            }
             Node::Element(element) => element,
         };
         if is_block(node) {
@@ -985,9 +1019,10 @@ impl Writer<'_> {
 
     /// The target of a link to an anchor or a heading of this page.
     fn here(&mut self, anchor: &str) -> String {
-        self.links_here = true;
         let key: String = anchor.split_whitespace().collect();
-        format!("#{}", self.names.get(&key).map_or(anchor, String::as_str))
+        let name = self.names.get(&key).map_or(anchor, String::as_str);
+        self.targets.insert(name.to_owned());
+        format!("#{name}")
     }
 
     /// Ends with `line.end()`.
@@ -1108,13 +1143,13 @@ impl Writer<'_> {
         if is_box(name) {
             self.note(element);
             let title = self.title(element, None).map_or(String::new(), |title| format!(" {title}"));
-            let inside = body.map(|body| self.blocks(&body.children)).unwrap_or_default();
+            let inside = body.map(|body| self.blocks(&body.children, Role::Paragraph)).unwrap_or_default();
             let text = quote(&format!("[!{name}]{title}\n{}", join(&inside, false)));
             return parts.push(Part { shape: Shape::Quote, text });
         }
         let mut line = self.new_line();
         self.macro_inline(&mut line, element, name);
-        end_paragraph(parts, line);
+        self.end_paragraph(parts, line);
         parts.extend(code.map(|code| Part { shape: Shape::Code, text: fence("", &code) }));
         if let Some(body) = body {
             self.add(parts, &body.children);
@@ -1126,7 +1161,8 @@ impl Writer<'_> {
         style.into_iter().for_each(|style| line.start(style));
         self.flat(&mut line, &element.parameter("title")?.children);
         let pieces = line.finish();
-        (!pieces.is_empty()).then(|| self::line(&pieces, Place::Heading))
+        let role = if style.is_some() { Role::Paragraph } else { Role::Title };
+        (!pieces.is_empty()).then(|| self.written(&pieces, role))
     }
 
     fn macro_inline(&mut self, line: &mut Line, element: &Element, name: &str) {
@@ -1218,13 +1254,6 @@ fn first_number(list: &Element) -> u64 {
 fn checkbox(task: &Element) -> &'static str {
     let is_done = task.child("ac:task-status").is_some_and(|status| status.text().trim() == "complete");
     if is_done { "[x]" } else { "[ ]" }
-}
-
-fn end_paragraph(parts: &mut Vec<Part>, line: Line) {
-    let pieces = line.finish();
-    if !pieces.is_empty() {
-        parts.push(Part { shape: Shape::Paragraph, text: self::line(&pieces, Place::Paragraph) });
-    }
 }
 
 fn item(marker: &str, mut parts: Vec<Part>, is_tight: bool) -> String {
@@ -1452,7 +1481,7 @@ mod tests {
         check("<p>x<sup>2</sup>, H<sub>2</sub>O, <code>a`b</code></p>", "x<sup>2</sup>, H<sub>2</sub>O, ``a`b``");
         check("plain <strong>text</strong>", "plain **text**");
         check("<div><p>a</p><div>b</div></div><span><p>c</p></span>", "a\n\nb\n\nc");
-        check("<p># snake_case *kept* 1. as | is</p>", "# snake_case *kept* 1. as | is");
+        check("<p># snake_case *kept* 1. as | is</p>", "\\# snake_case \\*kept* 1. as | is");
         check("", "");
     }
 
@@ -1615,7 +1644,7 @@ mod tests {
         let same = |url: &str| format!("<a href=\"{url}\">{url}</a>");
         check(
             &format!("<p>{}를 ({0}) {}. {0}, {}</p>", same("https://x.y/a"), same("https://x.y/a*"), same("file:///a")),
-            "<https://x.y/a>를 (<https://x.y/a>) <https://x.y/a*>. <https://x.y/a>, <file:///a>",
+            "<https://x.y/a>를 (https://x.y/a) <https://x.y/a*>. https://x.y/a, <file:///a>",
         );
     }
 
@@ -1687,6 +1716,14 @@ mod tests {
             "![](https://wiki.example.com/c/display/DEV/B#attachment:a.svg)![](https://x.y/a.svg)\
             [a.svg](attachment:a.svg)![](attachment:b.svg)"
         );
+    }
+
+    /// A backslash does not keep `{#a}` a text where a link goes to `a`.
+    #[test]
+    fn text_like_an_anchor() {
+        let link = "<ac:link ac:anchor=\"a\"><ac:link-body>x</ac:link-body></ac:link>";
+        check_lost(&format!("<p>{{#a}} {{#b}} {link}</p>"), "{#a} {#b} [x](#a)", &[("text like an anchor", 1)]);
+        check("<p>{#a} {{#b}</p>", "{#a} {{#b}");
     }
 
     #[test]
