@@ -806,11 +806,17 @@ impl Writer<'_> {
             "ac:link" => self.page_link(line, element),
             "img" => {
                 let target = self.link_target(attribute("src"));
-                line.image(attribute("alt"), attribute("title"), attribute("width"), target);
+                self.image(line, [attribute("alt"), attribute("title"), attribute("width")], target);
             }
             "ac:image" => {
-                let target = self.image_file(element).unwrap_or_else(|| self.resource(element).1);
-                line.image(attribute("ac:alt"), attribute("ac:title"), attribute("ac:width"), target);
+                let [alt, title, width] = ["ac:alt", "ac:title", "ac:width"].map(attribute);
+                match self.image_file(element) {
+                    Some(path) => line.image(alt, title, width, path),
+                    None => {
+                        let target = self.resource(element).1;
+                        self.image(line, [alt, title, width], target);
+                    }
+                }
                 if let Some(caption) = element.child("ac:caption") {
                     self.lost.add("image caption");
                     line.apart();
@@ -823,6 +829,23 @@ impl Writer<'_> {
             "ac:placeholder" | "style" | "script" => {}
             _ => self.formatted(line, element),
         }
+    }
+
+    /// A viewer opens an image without a click, so one that is not of the web is text. `data:` has the image in it.
+    fn image(&mut self, line: &mut Line, [alt, title, width]: [&str; 3], target: String) {
+        const SCHEMES: &[&str] = &["http", "https", "attachment", "data"];
+        let is_shown = |(scheme, _): (&str, &str)| SCHEMES.iter().any(|s| scheme.trim().eq_ignore_ascii_case(s));
+        if target.split_once(':').is_none_or(is_shown) {
+            return line.image(alt, title, width, target);
+        }
+        self.lost.add("image address");
+        line.text(&format!("[image {}", target.trim()));
+        let options = [("alt", alt), ("title", title)].into_iter().filter(|(_, value)| !value.trim().is_empty());
+        for (i, (name, value)) in options.enumerate() {
+            line.text(if i == 0 { ": " } else { ", " });
+            line.text(&format!("{name}={value}"));
+        }
+        line.text("]");
     }
 
     /// Writes what is in an element with the format that the element gives it.
@@ -855,7 +878,7 @@ impl Writer<'_> {
 
     /// A relative URL starts at the page. In Markdown it would be the path of a file, whose image a write attaches.
     ///
-    /// Any other target stays, also `file:///a.svg` and `C:\a.svg`: a write reads no file with such a name.
+    /// Any other target stays, also `file:///a.svg` and `C:\a.svg`: a reader opens it with a click only.
     fn link_target(&mut self, url: &str) -> String {
         if let Some(anchor) = url.strip_prefix('#') {
             return self.here(anchor);
@@ -1603,14 +1626,45 @@ mod tests {
             ("//x.y/a.svg", "https://x.y/a.svg"),
             ("?pageId=1", "https://wiki.example.com/c/pages/viewpage.action?pageId=1"),
             ("https://x.y", "https://x.y"),
-            ("file:///a.svg", "file:///a.svg"),
-            ("C:\\a.svg", "C:\\a.svg"),
         ] {
             check(&format!("<a href=\"{url}\">a</a>"), &format!("[a]({expected})"));
             check(&format!("<img src=\"{url}\"/>"), &format!("![]({expected})"));
             check(&format!("<ac:image><ri:url ri:value=\"{url}\"/></ac:image>"), &format!("![]({expected})"));
         }
         check("<a href=\"#p\">a</a>", "[a](#p)");
+    }
+
+    #[test]
+    fn an_image_that_is_not_of_the_web_is_text() {
+        let address = &[("image address", 1)];
+        for (url, text) in [
+            ("file:///a.svg", "file:///a.svg"),
+            ("FILE://host/share/a.svg", "FILE://host/share/a.svg"),
+            (" file://a b/c.svg", "file://a b/c.svg"),
+            ("ftp://x.y/a.svg", "ftp\\://x.y/a.svg"),
+            ("C:\\a.svg", "C:\\a.svg"),
+            ("smb://x.y/a.svg", "smb://x.y/a.svg"),
+        ] {
+            check_lost(&format!("<img src=\"{url}\"/>"), &format!("[image {text}]"), address);
+            let image = format!("<ac:image><ri:url ri:value=\"{url}\"/></ac:image>");
+            check_lost(&image, &format!("[image {text}]"), address);
+        }
+        check_lost(
+            "<ac:image ac:alt=\"가 *나*\" ac:title=\"다\"><ri:url ri:value=\"file:///a.svg\"/></ac:image>",
+            "[image file:///a.svg: alt=가 \\*나*, title=다]",
+            address,
+        );
+        check_lost(
+            "<a href=\"https://x.y/\"><img src=\"file:///a.svg\" title=\"다\"/></a>",
+            "[[image file:///a.svg: title=다]](https://x.y/)",
+            address,
+        );
+        check("<a href=\"file:///a.svg\">a</a> <a href=\"C:\\a.svg\">b</a>", "[a](file:///a.svg) [b](C:\\a.svg)");
+        for url in ["HTTPS://x.y/a.svg", "http://a b/c.svg", "data:image/png;base64,iVBORw0KGgo="] {
+            let expected = if url.contains(' ') { format!("![](<{url}>)") } else { format!("![]({url})") };
+            check(&format!("<img src=\"{url}\"/>"), &expected);
+        }
+        check("<ac:image><ri:attachment ri:filename=\"a.png\"/></ac:image>", "![](attachment:a.png)");
     }
 
     /// `markdown_to_storage` knows an earlier heading only by its text, and the others by the anchor that they have on GitHub.

@@ -283,8 +283,16 @@ pub fn is_read(storage: &str) {
         return;
     };
     let Some((markdown, lost)) = read_page(storage) else { return };
-    // Also what is known to change may not name a file.
-    let Some(Body { text: body, .. }) = write_page(&markdown) else { return };
+    // Also what is known to change may not name a file, and may have no image that a viewer opens from another place than
+    // the web.
+    let Some(Body { text: body, lost: more, .. }) = write_page(&markdown) else { return };
+    let more = more.to_string();
+    let is_elsewhere = |lost: &str| {
+        let what = lost.split(" (").next().unwrap_or(lost);
+        // One without a name is `attachment:`.
+        what.starts_with("image ") && what.ends_with(':') && what != "image attachment:"
+    };
+    assert!(!more.split(", ").any(is_elsewhere), "has an image that is not of the web, {more}\n{storage}\n{markdown}");
     if known::changes(&nodes) {
         return;
     }

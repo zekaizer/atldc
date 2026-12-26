@@ -190,7 +190,7 @@ fn links_go_to_the_same_heading_again() {
 }
 
 /// A relative URL of a page is one on the server. In Markdown it would be a file of the one who writes the page again.
-/// A write reads no file that the target names in another way.
+/// An image that is not of the web is text.
 #[test]
 fn a_relative_url_does_not_become_a_file() {
     let base = Url::parse("https://wiki.example.com").expect("URL");
@@ -200,8 +200,8 @@ fn a_relative_url_does_not_become_a_file() {
             "![](https://wiki.example.com/private/plan.svg)",
         ),
         ("<img src=\"../private/plan.svg\" />", "![](https://wiki.example.com/private/plan.svg)"),
-        ("<img src=\"file:///private/plan.svg\" />", "![](file:///private/plan.svg)"),
-        ("<img src=\"C:\\private\\plan.svg\" />", "![](C:\\private\\plan.svg)"),
+        ("<img src=\"file:///private/plan.svg\" />", "[image file:///private/plan.svg]"),
+        ("<img src=\"C:\\private\\plan.svg\" />", "[image C:\\private\\plan.svg]"),
     ] {
         let read = storage_to_markdown(image, &base, "DEV", &|_| None).expect("Markdown");
         assert_eq!(read.text, markdown);

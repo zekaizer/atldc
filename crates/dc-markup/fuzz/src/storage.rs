@@ -208,6 +208,8 @@ const ODD_URLS: &[&str] = &[
     "x:",
     ":",
     "C:\\a",
+    "file:///a.svg",
+    "ftp://x.y/a.svg",
     "data:image/svg+xml,%3Csvg/%3E",
     "attachment:a",
     "https://",
