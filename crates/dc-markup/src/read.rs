@@ -282,7 +282,7 @@ fn text_align(element: &Element) -> Option<&str> {
 
 fn property<'e>(element: &'e Element, name: &str) -> Option<&'e str> {
     let mut properties = element.attribute("style")?.split(';').filter_map(|rule| rule.split_once(':'));
-    properties.find(|(known, _)| known.trim() == name).map(|(_, value)| value)
+    properties.find(|(known, _)| known.trim().eq_ignore_ascii_case(name)).map(|(_, value)| value)
 }
 
 struct Writer<'a> {
@@ -1121,6 +1121,10 @@ impl Writer<'_> {
         }
         if has("font-size") || element.name == "big" || element.name == "font" && attribute("size") {
             self.lost.add("text size");
+        }
+        if property(element, "display").is_some_and(|value| value.trim_start().to_ascii_lowercase().starts_with("none"))
+        {
+            self.lost.add("hidden text");
         }
         let is_indented =
             property(element, "margin-left").is_some_and(|left| left.contains(|c| matches!(c, '1'..='9')));
@@ -2075,6 +2079,12 @@ mod tests {
             "a b c d `e` f g",
             &[("<mark>", 1), ("colour", 4), ("text size", 2)],
         );
+        check_lost(
+            "<p>a <span style=\"display:none\">b</span></p><div style=\"color: red; Display: NONE !important\">c</div>",
+            "a b\n\nc",
+            &[("colour", 1), ("hidden text", 2)],
+        );
+        check("<p style=\"display: block\">a</p>", "a");
         check_lost(
             "<p>a<ac:inline-comment-marker ac:ref=\"u\">b</ac:inline-comment-marker></p>",
             "ab",
