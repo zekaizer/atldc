@@ -814,7 +814,9 @@ impl Writer<'_> {
         }
     }
 
-    /// A relative URL starts at the page. In Markdown it would be the path of a file.
+    /// A relative URL starts at the page. In Markdown it would be the path of a file, whose image a write attaches.
+    ///
+    /// Any other target stays, also `file:///a.svg` and `C:\a.svg`: a write reads no file with such a name.
     fn link_target(&mut self, url: &str) -> String {
         if let Some(anchor) = url.strip_prefix('#') {
             return self.here(anchor);
@@ -1472,7 +1474,7 @@ mod tests {
         );
     }
 
-    /// A relative path in Markdown is a file beside it.
+    /// A relative path in Markdown is a file beside it. A write reads no other file.
     #[test]
     fn relative_urls_start_at_the_page() {
         for (url, expected) in [
@@ -1484,6 +1486,8 @@ mod tests {
             ("//x.y/a.svg", "https://x.y/a.svg"),
             ("?pageId=1", "https://wiki.example.com/c/pages/viewpage.action?pageId=1"),
             ("https://x.y", "https://x.y"),
+            ("file:///a.svg", "file:///a.svg"),
+            ("C:\\a.svg", "C:\\a.svg"),
         ] {
             check(&format!("<a href=\"{url}\">a</a>"), &format!("[a]({expected})"));
             check(&format!("<img src=\"{url}\"/>"), &format!("![]({expected})"));
