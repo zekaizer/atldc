@@ -223,6 +223,10 @@ fn is_box(name: &str) -> bool {
     matches!(name, "info" | "tip" | "note" | "warning" | "panel" | "expand")
 }
 
+fn has_code(name: &str) -> bool {
+    matches!(name, "code" | "samp" | "kbd" | "tt")
+}
+
 fn style(name: &str) -> Option<Style> {
     match name {
         "strong" | "b" => Some(Style::Strong),
@@ -277,12 +281,12 @@ struct Writer<'a> {
     /// The styles of the elements around the block.
     around: Vec<Style>,
     in_code: bool,
+    /// How many documents, quotes, lists and items are around the block.
+    levels: usize,
     /// What a paragraph is that comes first among its blocks.
     role: Role,
     /// Where a block has only one line.
     place: &'static str,
-    /// How many documents, quotes, lists and items are around the block.
-    levels: usize,
     /// The alignment of the table cell.
     alignment: Option<Align>,
     /// How many cells more the tables can have.
@@ -374,7 +378,7 @@ impl Writer<'_> {
             "pre" => {
                 let mut code = String::new();
                 self.code_text(&mut code, children);
-                parts.push(Part { shape: Shape::Code, text: fence("", &trimmed(&code)) });
+                parts.push(code_block("", &code));
             }
             "hr" => parts.push(Part { shape: Shape::Rule, text: "---".to_owned() }),
             "blockquote" => {
@@ -385,9 +389,11 @@ impl Writer<'_> {
             }
             "table" => self.table(parts, element),
             name => {
-                let style = style(name);
+                let (style, in_code) = (style(name), self.in_code);
                 self.around.extend(style);
+                self.in_code |= has_code(name);
                 self.add(parts, children);
+                self.in_code = in_code;
                 if style.is_some() {
                     self.around.pop();
                 }
@@ -478,15 +484,15 @@ impl Writer<'_> {
         if items.is_empty() {
             return;
         }
+        if self.levels > DEEPEST_LIST {
+            self.lost.add("deep list");
+        }
         // A blank line between two blocks of an item makes paragraphs of all items.
         let has_blank_line = |(_, parts): &(String, Vec<Part>)| {
             let without: usize = parts.iter().map(|part| part.text.len() + 1).sum();
             join(parts, true).len() > without.saturating_sub(1)
         };
         let is_tight = !paragraphs.iter().all(|is_paragraph| *is_paragraph) && !items.iter().any(has_blank_line);
-        if self.levels > DEEPEST_LIST {
-            self.lost.add("deep list");
-        }
         let starts_with_text =
             matches!(items[0].1.first(), Some(Part { shape: Shape::Paragraph | Shape::Heading, .. }));
         let shape = Shape::List {
@@ -625,18 +631,13 @@ impl Writer<'_> {
         let mut lost = |what: &str| self.lost.add(&format!("{what} in {place}"));
         let children = &element.children;
         if let Some(name) = element.macro_name() {
-            if is_code(name) {
-                lost("code");
-                let code = element.child("ac:plain-text-body").map(Element::text).unwrap_or_default();
-                return code_lines(line, &code);
-            }
-            if is_box(name) {
-                lost(name);
-                line.exactly(&format!("[!{name}]"));
-                if let Some(title) = element.parameter("title") {
+            if is_code(name) || is_box(name) {
+                lost(if is_code(name) { "code" } else { name });
+                if is_box(name) {
+                    line.exactly(&format!("[!{name}]"));
                     line.text(" ");
-                    self.flat(line, &title.children);
                 }
+                self.flat(line, element.parameter("title").map_or(&[], |title| &title.children));
             } else {
                 self.macro_inline(line, element, name);
             }
@@ -684,16 +685,7 @@ impl Writer<'_> {
                     }
                 }
             }
-            name => {
-                let style = style(name);
-                if let Some(style) = style {
-                    line.start(style);
-                }
-                self.flat(line, children);
-                if style.is_some() {
-                    line.end();
-                }
-            }
+            _ => self.formatted(line, element),
         }
     }
 
@@ -764,11 +756,6 @@ impl Writer<'_> {
         self.note(element);
         let attribute = |name| element.attribute(name).unwrap_or_default();
         match element.name.as_str() {
-            "code" | "samp" | "kbd" | "tt" => {
-                let before = std::mem::replace(&mut self.in_code, true);
-                self.inlines(line, &element.children);
-                self.in_code = before;
-            }
             "br" => line.line_break(),
             "a" => {
                 let target = self.link_target(attribute("href"));
@@ -794,21 +781,22 @@ impl Writer<'_> {
             "ac:emoticon" => line.text(&format!(":{}:", attribute("ac:name"))),
             "time" if !attribute("datetime").is_empty() => line.text(attribute("datetime")),
             "ac:placeholder" | "style" | "script" => {}
-            name => {
-                let style = style(name);
-                if let Some(style) = style {
-                    line.start(style);
-                }
-                self.inlines(line, &element.children);
-                if style.is_some() {
-                    line.end();
-                }
-            }
+            _ => self.formatted(line, element),
         }
     }
 
-    fn inlines(&mut self, line: &mut Line, nodes: &[Node]) {
-        nodes.iter().for_each(|node| self.inline(line, node));
+    /// Writes what is in an element with the format that the element gives it.
+    fn formatted(&mut self, line: &mut Line, element: &Element) {
+        let (style, in_code) = (style(&element.name), self.in_code);
+        if let Some(style) = style {
+            line.start(style);
+        }
+        self.in_code |= has_code(&element.name);
+        self.flat(line, &element.children);
+        self.in_code = in_code;
+        if style.is_some() {
+            line.end();
+        }
     }
 
     /// The text of code that is no macro. Confluence stores elements in it.
@@ -876,11 +864,14 @@ impl Writer<'_> {
         }
         self.start_link(line, &target);
         let before = line.added;
-        for child in element.elements() {
-            match child.name.as_str() {
-                "ac:link-body" => self.flat(line, &child.children),
-                "ac:plain-text-link-body" => line.text(&child.text()),
-                _ => {}
+        for node in &element.children {
+            match node {
+                Node::Element(child) if matches!(child.name.as_str(), "ac:link-body" | "ac:plain-text-link-body") => {
+                    self.flat(line, &child.children);
+                }
+                Node::Element(child) if child.name.starts_with("ri:") => {}
+                _ if is_blank(node) => {}
+                _ => self.flat(line, std::slice::from_ref(node)),
             }
         }
         if line.added == before {
@@ -955,30 +946,29 @@ impl Writer<'_> {
 
     fn macro_block(&mut self, parts: &mut Vec<Part>, element: &Element, name: &str) {
         let code = element.child("ac:plain-text-body").map(Element::text);
+        let body = element.child("ac:rich-text-body").map_or(&[][..], |body| &body.children);
+        if is_box(name) {
+            self.note(element);
+            let title = self.title(element, None).map_or(String::new(), |title| format!(" {title}"));
+            let mut inside = Vec::from_iter(code.map(|code| code_block("", &code)));
+            self.add_to(&mut inside, body, Role::Paragraph);
+            let text = quote(&format!("[!{name}]{title}\n{}", join(&inside, false)));
+            return parts.push(Part { shape: Shape::Quote, text });
+        }
         if is_code(name) {
             if let Some(title) = self.title(element, Some(Style::Strong)) {
                 self.lost.add("code title");
                 parts.push(Part { shape: Shape::Paragraph, text: title });
             }
             let language = element.parameter("language").map(Element::text).unwrap_or_default();
-            let text = fence(language.trim(), &trimmed(&code.unwrap_or_default()));
-            return parts.push(Part { shape: Shape::Code, text });
+            parts.push(code_block(language.trim(), &code.unwrap_or_default()));
+        } else {
+            let mut line = self.new_line();
+            self.macro_inline(&mut line, element, name);
+            self.end_paragraph(parts, line);
+            parts.extend(code.map(|code| code_block("", &code)));
         }
-        let body = element.child("ac:rich-text-body");
-        if is_box(name) {
-            self.note(element);
-            let title = self.title(element, None).map_or(String::new(), |title| format!(" {title}"));
-            let inside = body.map(|body| self.blocks(&body.children, Role::Paragraph)).unwrap_or_default();
-            let text = quote(&format!("[!{name}]{title}\n{}", join(&inside, false)));
-            return parts.push(Part { shape: Shape::Quote, text });
-        }
-        let mut line = self.new_line();
-        self.macro_inline(&mut line, element, name);
-        self.end_paragraph(parts, line);
-        parts.extend(code.map(|code| Part { shape: Shape::Code, text: fence("", &trimmed(&code)) }));
-        if let Some(body) = body {
-            self.add(parts, &body.children);
-        }
+        self.add(parts, body);
     }
 
     fn title(&mut self, element: &Element, style: Option<Style>) -> Option<String> {
@@ -1087,7 +1077,7 @@ impl Writer<'_> {
     }
 }
 
-/// A list of Markdown cannot start with a number of more digits.
+/// The number of an item in Markdown has no more than nine digits.
 fn first_number(list: &Element) -> u64 {
     let after = list.elements().count().saturating_sub(1) as u64;
     let start = list.attribute("start").and_then(|start| start.parse::<u64>().ok());
@@ -1097,6 +1087,10 @@ fn first_number(list: &Element) -> u64 {
 fn checkbox(task: &Element) -> &'static str {
     let is_done = task.child("ac:task-status").is_some_and(|status| status.text().trim() == "complete");
     if is_done { "[x]" } else { "[ ]" }
+}
+
+fn code_block(language: &str, code: &str) -> Part {
+    Part { shape: Shape::Code, text: fence(language, &trimmed(code)) }
 }
 
 /// Each line of code is code of its own.
@@ -1725,6 +1719,33 @@ mod tests {
     /// Confluence stores such bodies although they are not valid HTML.
     #[test]
     fn text_in_odd_places_is_kept() {
+        check("<code><p>a</p><p>b <strong>c</strong></p></code>", "`a`\n\n`b `**`c`**");
+        check("<p><code><span><p>a</p></span></code>b</p>", "`a`\n\nb");
+        check(
+            "<table><tbody><tr><td><code>a<p>b</p></code></td></tr></tbody></table>",
+            "|  |\n| --- |\n| `a`<br>`b` |",
+        );
+        let plain = "<ac:plain-text-body><![CDATA[a\nb]]></ac:plain-text-body>";
+        let rich = "<ac:rich-text-body><p>c</p></ac:rich-text-body>";
+        check(&macro_of("panel", plain), "> [!panel]\n> ```\n> a\n> b\n> ```");
+        check(&macro_of("code", &format!("{plain}{rich}")), "```\na\nb\n```\n\nc");
+        let title = "<ac:parameter ac:name=\"title\">t</ac:parameter>";
+        check_lost(
+            &format!(
+                "<table><tbody><tr><td>{}</td></tr></tbody></table>",
+                macro_of("code", &format!("{title}{plain}{rich}"))
+            ),
+            "|  |\n| --- |\n| t<br>`a`<br>`b`<br>c |",
+            &[("code in a table cell", 1)],
+        );
+        check(
+            "<p><ac:link><ri:attachment ri:filename=\"a\" />\n b <strong>c</strong></ac:link></p>",
+            "[b **c**](attachment:a)",
+        );
+        check(
+            "<p>a<ac:link>\n<ri:attachment ri:filename=\"a\" />\n<ac:link-body>b</ac:link-body>\n</ac:link>c</p>",
+            "a[b](attachment:a)c",
+        );
         check(
             "<table><caption>Cap</caption>x<tbody>y<tr><td>a</td>z</tr></tbody></table>",
             "Cap\n\nx\n\ny\n\nz\n\n|  |\n| --- |\n| a |",
