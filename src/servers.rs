@@ -29,11 +29,14 @@ pub struct Call {
     pub writes: bool,
     /// Needs the server: everything but a preview.
     pub sends: bool,
+    pub json: bool,
 }
 
 pub struct Selected<'a> {
     pub name: &'a str,
     pub base: &'a Url,
+    /// The only CA to trust for this server, instead of those of the system.
+    pub ca_file: Option<&'a Path>,
 }
 
 pub struct Config {
@@ -55,6 +58,7 @@ struct Server {
     confluence: Option<Url>,
     #[serde(default)]
     read_only: bool,
+    ca_file: Option<PathBuf>,
 }
 
 impl Server {
@@ -89,8 +93,11 @@ impl Config {
     /// another server.
     pub fn select(&self, call: &Call) -> Result<Selected<'_>, String> {
         let product = call.product;
-        let all: Vec<Selected<'_>> =
-            self.servers.iter().filter_map(|(name, s)| Some(Selected { name, base: s.base(product)? })).collect();
+        let all: Vec<Selected<'_>> = self
+            .servers
+            .iter()
+            .filter_map(|(name, s)| Some(Selected { name, base: s.base(product)?, ca_file: s.ca_file.as_deref() }))
+            .collect();
         if all.is_empty() {
             return Err(format!("no server in {} has {product}", self.path.display()));
         }

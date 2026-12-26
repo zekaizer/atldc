@@ -1,0 +1,40 @@
+# 4. Blocking HTTP with ureq and rustls
+
+Date: 2026-12-26
+
+## Status
+
+Accepted
+
+## Context
+
+A call makes one to three requests, one after the other, and exits. The servers are on an intranet,
+where the certificate often comes from a private CA, and atldc must run as one copied file. The
+request carries a token that must reach no other host.
+
+## Decision
+
+1. **ureq 3 with rustls.** It is blocking and needs neither an async runtime nor the system's
+   OpenSSL.
+2. **Certificates are checked against the CAs of the system.** A server can name a `ca_file`
+   instead, which is then the only CA trusted for it. There is no switch that turns the check off.
+3. **Redirects are not followed.** They are reported with their target.
+4. **A token that the server ignores is an error of its own.** With a wrong token, a
+   search in Jira 9.12 succeeds with no results, and a page in Confluence 7.19 is missing (404). The
+   header `X-AUSERNAME` then says `anonymous` or is absent. In that case atldc asks the server who
+   the user is before it reports the answer.
+5. **Exit codes:** 0 done, 1 failed, 2 refused with nothing sent, 3 token not accepted, 4 not found
+   or not visible, 5 rate limit.
+6. **`--json` prints `{"server": ..., "response": ...}`**, where the response is what the server
+   sent. atldc defines no schema of its own.
+
+## Consequences
+
+- rustls brings aws-lc, so a build needs a C compiler.
+- A base URL that only redirects, such as `http` to `https`, has to be corrected in the config.
+- Behind a proxy that drops `X-AUSERNAME`, every read takes one more request.
+
+## Alternatives rejected
+
+- **reqwest.** It brings an async runtime for requests that never overlap.
+- **OpenSSL through native-tls.** The binary would depend on the version on each machine.

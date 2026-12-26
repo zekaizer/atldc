@@ -31,11 +31,15 @@ The same id can exist on several servers, as a different issue or page.
 Options:
   --server <NAME>      The server to use. Needed with several servers unless you pass a URL; without it atldc
                        refuses and lists the servers
-  --limit <N>          Most results a search returns
+  --limit <N>          Most results a search returns, 20 if not given
   --json               Print JSON instead of text
   --body-file <FILE>   Read the body from FILE, or from stdin with -
   -h, --help           Print help
   -V, --version        Print version
+
+Exit codes: 0 done, 1 failed, 2 refused and nothing sent, 3 token not accepted, 4 not found or not visible to you,
+5 rate limit
+Servers are in ~/.config/atldc/config.toml, their tokens in .env beside it.
 ";
 
 /// Options exist only on the last word: a permission rule matches the start of the command line, so nothing may come
@@ -49,11 +53,11 @@ Options:
 )]
 pub struct Cli {
     #[command(subcommand)]
-    grade: Grade,
+    pub grade: Grade,
 }
 
 #[derive(Subcommand)]
-enum Grade {
+pub enum Grade {
     /// Show and search. Never changes the server.
     #[command(subcommand)]
     Read(Read),
@@ -66,7 +70,7 @@ enum Grade {
 }
 
 #[derive(Subcommand)]
-enum Read {
+pub enum Read {
     /// Jira issues
     #[command(subcommand)]
     Issue(ReadIssue),
@@ -76,7 +80,7 @@ enum Read {
 }
 
 #[derive(Subcommand)]
-enum ReadIssue {
+pub enum ReadIssue {
     /// Fields, description and comments
     Show {
         /// Issue key or URL
@@ -96,7 +100,7 @@ enum ReadIssue {
 }
 
 #[derive(Subcommand)]
-enum ReadPage {
+pub enum ReadPage {
     /// Body and version
     Show {
         /// Page id or URL
@@ -116,7 +120,7 @@ enum ReadPage {
 }
 
 #[derive(Subcommand)]
-enum Change {
+pub enum Change {
     /// Jira issues
     #[command(subcommand)]
     Issue(ChangeIssue),
@@ -126,7 +130,7 @@ enum Change {
 }
 
 #[derive(Subcommand)]
-enum ChangeIssue {
+pub enum ChangeIssue {
     /// A new issue
     Create {
         #[arg(long, value_name = "KEY")]
@@ -153,7 +157,7 @@ enum ChangeIssue {
 }
 
 #[derive(Subcommand)]
-enum ChangePage {
+pub enum ChangePage {
     /// A new page
     Create {
         #[arg(long, value_name = "KEY")]
@@ -180,7 +184,7 @@ enum ChangePage {
 }
 
 #[derive(Args)]
-struct Common {
+pub struct Common {
     /// The server to use; needed with several servers unless you pass a URL
     #[arg(long, value_name = "NAME")]
     server: Option<String>,
@@ -190,34 +194,34 @@ struct Common {
 }
 
 #[derive(Args)]
-struct Paging {
+pub struct Paging {
     /// Most results to return
-    #[arg(long, value_name = "N")]
-    limit: Option<u32>,
+    #[arg(long, value_name = "N", default_value_t = 20, value_parser = clap::value_parser!(u32).range(1..))]
+    pub limit: u32,
 }
 
 #[derive(Args)]
-struct Body {
+pub struct Body {
     /// Read the body from FILE, or from stdin with -
     #[arg(long, value_name = "FILE")]
     body_file: PathBuf,
 }
 
 impl Cli {
-    pub fn call(self) -> Call {
-        let (writes, sends, (product, target, common)) = match self.grade {
+    pub fn call(&self) -> Call {
+        let (writes, sends, (product, target, common)) = match &self.grade {
             Grade::Read(read) => (false, true, read.parts()),
             Grade::Preview(change) => (false, false, change.parts()),
             Grade::Write(change) => (true, true, change.parts()),
         };
-        Call { product, target, server: common.server, writes, sends }
+        Call { product, target: target.cloned(), server: common.server.clone(), writes, sends, json: common.json }
     }
 }
 
-type Parts = (Product, Option<String>, Common);
+type Parts<'a> = (Product, Option<&'a String>, &'a Common);
 
 impl Read {
-    fn parts(self) -> Parts {
+    fn parts(&self) -> Parts<'_> {
         match self {
             Read::Issue(ReadIssue::Show { issue, common }) => (Product::Jira, Some(issue), common),
             Read::Issue(ReadIssue::Search { common, .. }) => (Product::Jira, None, common),
@@ -228,11 +232,11 @@ impl Read {
 }
 
 impl Change {
-    fn parts(self) -> Parts {
+    fn parts(&self) -> Parts<'_> {
         match self {
             Change::Issue(ChangeIssue::Create { common, .. }) => (Product::Jira, None, common),
             Change::Issue(ChangeIssue::Comment { issue, common, .. }) => (Product::Jira, Some(issue), common),
-            Change::Page(ChangePage::Create { parent, common, .. }) => (Product::Confluence, parent, common),
+            Change::Page(ChangePage::Create { parent, common, .. }) => (Product::Confluence, parent.as_ref(), common),
             Change::Page(ChangePage::Comment { page, common, .. }) => (Product::Confluence, Some(page), common),
         }
     }

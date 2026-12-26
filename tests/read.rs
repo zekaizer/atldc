@@ -1,0 +1,549 @@
+//! Runs the built binary against servers of the test's own. The answers have the shape that Jira 9.12 and
+//! Confluence 9.2 give.
+
+use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::{Arc, Mutex};
+use std::thread;
+
+use serde_json::{Value, json};
+
+const TOKEN: &str = "T0kenOfTheLabServer";
+
+struct Reply {
+    status: u16,
+    headers: Vec<(&'static str, String)>,
+    body: String,
+}
+
+fn ok(body: Value) -> Reply {
+    Reply { status: 200, headers: vec![("X-AUSERNAME", "kim".into())], body: body.to_string() }
+}
+
+fn status(status: u16, body: Value) -> Reply {
+    Reply { status, ..ok(body) }
+}
+
+impl Reply {
+    fn header(mut self, name: &'static str, value: &str) -> Self {
+        self.headers.retain(|(known, _)| *known != name);
+        self.headers.push((name, value.to_owned()));
+        self
+    }
+}
+
+struct Request {
+    line: String,
+    head: String,
+}
+
+struct Server {
+    url: String,
+    requests: Arc<Mutex<Vec<Request>>>,
+}
+
+impl Server {
+    fn start(answer: impl Fn(&str, usize) -> Reply + Send + 'static) -> Self {
+        Self::accept("http", answer, |stream, handle| handle(&mut { stream }))
+    }
+
+    /// `answer` gets the path with its query, and how many requests came before.
+    fn accept(
+        scheme: &str,
+        answer: impl Fn(&str, usize) -> Reply + Send + 'static,
+        wrap: impl Fn(std::net::TcpStream, &mut dyn FnMut(&mut dyn Stream)) + Send + 'static,
+    ) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let url = format!("{scheme}://localhost:{}", listener.local_addr().expect("address").port());
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&requests);
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                wrap(stream.expect("connection"), &mut |stream| serve(stream, &answer, &seen));
+            }
+        });
+        Self { url, requests }
+    }
+
+    fn lines(&self) -> Vec<String> {
+        self.requests.lock().expect("requests").iter().map(|r| r.line.clone()).collect()
+    }
+}
+
+trait Stream: Read + Write {}
+impl<T: Read + Write> Stream for T {}
+
+fn serve(stream: &mut dyn Stream, answer: &impl Fn(&str, usize) -> Reply, seen: &Mutex<Vec<Request>>) {
+    let mut head = String::new();
+    let mut reader = BufReader::new(&mut *stream);
+    while !head.ends_with("\r\n\r\n") {
+        // A client that refuses the certificate leaves without a request.
+        if !matches!(reader.read_line(&mut head), Ok(1..)) {
+            return;
+        }
+    }
+    let line = head.lines().next().expect("request line").trim_end_matches(" HTTP/1.1").to_owned();
+    let path = line.split_once(' ').expect("path").1.to_owned();
+    let mut seen = seen.lock().expect("requests");
+    let reply = answer(&path, seen.len());
+    seen.push(Request { line, head });
+    let mut out =
+        format!("HTTP/1.1 {} X\r\nConnection: close\r\nContent-Length: {}\r\n", reply.status, reply.body.len());
+    for (name, value) in reply.headers {
+        out += &format!("{name}: {value}\r\n");
+    }
+    let _ = stream.write_all(format!("{out}\r\n{}", reply.body).as_bytes());
+    let _ = stream.flush();
+}
+
+struct Out {
+    code: Option<i32>,
+    stdout: String,
+    stderr: String,
+}
+
+fn run(name: &str, config: &str, args: &[&str]) -> Out {
+    let home = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("read-{name}"));
+    fs::create_dir_all(home.join("atldc")).expect("config dir");
+    fs::write(home.join("atldc/config.toml"), config).expect("config");
+    let env = home.join("atldc/.env");
+    let tokens = "ATLDC_LAB_JIRA_TOKEN=T\nATLDC_LAB_CONFLUENCE_TOKEN=T\nATLDC_CORP_JIRA_TOKEN=OtherToken\n";
+    fs::write(&env, tokens.replace("=T\n", &format!("={TOKEN}\n"))).expect(".env");
+    fs::set_permissions(&env, fs::Permissions::from_mode(0o600)).expect("mode");
+    let out = Command::new(env!("CARGO_BIN_EXE_atldc"))
+        .args(args)
+        .env_clear()
+        .env("XDG_CONFIG_HOME", &home)
+        .output()
+        .expect("run");
+    let out = Out {
+        code: out.status.code(),
+        stdout: String::from_utf8(out.stdout).expect("utf-8"),
+        stderr: String::from_utf8(out.stderr).expect("utf-8"),
+    };
+    for text in [&out.stdout, &out.stderr] {
+        assert!(!text.contains(TOKEN) && !text.contains("OtherToken"), "a token is in the output: {text}");
+    }
+    out
+}
+
+fn lab(server: &Server) -> String {
+    format!("[servers.lab]\njira = \"{0}\"\nconfluence = \"{0}\"\n", server.url)
+}
+
+#[track_caller]
+fn done(out: &Out) {
+    assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""), "stdout: {}", out.stdout);
+}
+
+#[track_caller]
+fn failed(out: &Out, code: i32, words: &[&str]) {
+    assert_eq!(out.code, Some(code), "stderr: {}", out.stderr);
+    assert_eq!(out.stdout, "");
+    for word in words {
+        assert!(out.stderr.contains(word), "{word:?} not in stderr: {}", out.stderr);
+    }
+}
+
+fn issue() -> Value {
+    let kim = json!({"name": "kim", "displayName": "Kim", "active": true});
+    json!({
+        "key": "PROJ-1",
+        "names": {"summary": "Summary", "status": "Status", "assignee": "Assignee", "customfield_10001": "Epic Link",
+                  "customfield_10002": "Team", "customfield_10003": "Odd", "customfield_10004": "개발", "customfield_10005": "순위", "resolution": "Resolution", "labels": "Labels",
+                  "issuelinks": "Linked Issues", "description": "Description", "comment": "Comment"},
+        "schema": {
+            "customfield_10001": {"type": "any", "custom": "com.pyxis.greenhopper.jira:gh-epic-link"},
+            "customfield_10004": {"custom": "com.atlassian.jira.plugins.jira-development-integration-plugin:devsummary"},
+            "customfield_10005": {"custom": "com.pyxis.greenhopper.jira:gh-lexo-rank"}},
+        "fields": {
+            "customfield_10004": "{summaryBean=com.atlassian.SummaryBean@57c83bae[]}", "customfield_10005": "0|i0006v:",
+            "summary": "Login fails", "status": {"name": "Open", "id": "1"}, "assignee": kim, "resolution": null,
+            "labels": ["a", "b"], "customfield_10001": "PROJ-9", "customfield_10002": {"value": "Core", "id": "7"},
+            "customfield_10003": {"unknown": 1},
+            "issuelinks": [
+                {"type": {"inward": "is blocked by", "outward": "blocks"},
+                 "outwardIssue": {"key": "PROJ-3", "fields": {"summary": "Release"}}},
+                {"type": {"inward": "is blocked by", "outward": "blocks"},
+                 "inwardIssue": {"key": "PROJ-4", "fields": {"summary": "Fix"}}}],
+            "description": "h2. Steps\r\n# open",
+            "comment": {"total": 1, "comments": [
+                {"id": "10100", "author": kim, "created": "2026-12-25T10:00:00.000+0900", "body": "Seen {code}x{code}"}]}
+        }
+    })
+}
+
+fn page(id: &str) -> Value {
+    json!({
+        "id": id, "type": "page", "title": "Release notes",
+        "space": {"key": "DEV", "name": "Development"},
+        "version": {"number": 7, "when": "2026-12-25T02:59:51.436Z", "by": {"username": "kim", "displayName": "Kim"}},
+        "ancestors": [{"id": "10", "title": "Home"}, {"id": "11", "title": "Releases"}],
+        "body": {"storage": {"value": "<p>Hello <ac:emoticon ac:name=\"tick\" /></p>", "representation": "storage"}}
+    })
+}
+
+#[test]
+fn issue_search_lists_the_issues_and_the_total() {
+    let hit = |key: &str, assignee: Value| json!({"key": key, "fields": {"summary": "Login | fails", "status": {"name": "Open"}, "assignee": assignee}});
+    let results = json!([hit("PROJ-1", json!({"name": "kim", "displayName": "Kim"})), hit("PROJ-2", Value::Null)]);
+    let server = Server::start(move |_, _| ok(json!({"startAt": 0, "maxResults": 2, "total": 134, "issues": results})));
+    let out = run("issue-search", &lab(&server), &["read", "issue", "search", "project = PROJ & x", "--limit", "2"]);
+    done(&out);
+    assert_eq!(
+        server.lines(),
+        ["GET /rest/api/2/search?jql=project+%3D+PROJ+%26+x&maxResults=2&fields=summary%2Cstatus%2Cassignee"]
+    );
+    assert!(server.requests.lock().expect("requests")[0].head.contains(&format!("Bearer {TOKEN}\r\n")));
+    let lines: Vec<&str> = out.stdout.lines().collect();
+    assert!(lines[0].starts_with("2 of 134 issues on server lab") && lines[0].contains("--limit"), "{}", lines[0]);
+    assert_eq!(
+        lines[1..],
+        [
+            "KEY | STATUS | ASSIGNEE | SUMMARY",
+            "PROJ-1 | Open | Kim (kim) | Login | fails",
+            "PROJ-2 | Open | - | Login | fails"
+        ]
+    );
+}
+
+#[test]
+fn an_empty_search_says_so() {
+    let server = Server::start(|path, _| match path.contains("/rest/api/2/") {
+        true => ok(json!({"total": 0, "issues": []})),
+        false => ok(json!({"totalSize": 0, "results": []})),
+    });
+    let out = run("empty", &lab(&server), &["read", "issue", "search", "project = X"]);
+    assert_eq!((out.code, out.stdout.as_str()), (Some(0), "0 issues on server lab\n"));
+    let out = run("empty", &lab(&server), &["read", "page", "search", "space = X"]);
+    assert_eq!((out.code, out.stdout.as_str()), (Some(0), "0 results on server lab\n"));
+}
+
+#[test]
+fn issue_show_prints_fields_description_and_comments() {
+    let server = Server::start(|_, _| ok(issue()));
+    let out = run("issue-show", &lab(&server), &["read", "issue", "show", "PROJ-1"]);
+    done(&out);
+    assert_eq!(server.lines(), ["GET /rest/api/2/issue/PROJ-1?expand=names%2Cschema"]);
+    let expected = format!(
+        "PROJ-1 Login fails
+{}/browse/PROJ-1 (server lab)
+
+Status: Open
+Assignee: Kim (kim)
+Labels: a, b
+Epic Link: PROJ-9
+Linked Issues: blocks PROJ-3 Release, is blocked by PROJ-4 Fix
+Odd: (only in --json)
+Team: Core
+
+Description (Jira wiki markup):
+h2. Steps
+# open
+
+Comments: 1
+
+[10100] Kim (kim), 2026-12-25T10:00:00.000+0900
+Seen {{code}}x{{code}}
+",
+        server.url
+    );
+    assert_eq!(out.stdout, expected);
+}
+
+#[test]
+fn an_issue_url_gives_its_key() {
+    let server = Server::start(|_, _| ok(issue()));
+    for path in [
+        "/browse/PROJ-1",
+        "/browse/PROJ-1?focusedCommentId=5&page=x#comment-5",
+        "/projects/PROJ/issues/PROJ-1?filter=all",
+        "/secure/RapidBoard.jspa?rapidView=3&selectedIssue=PROJ-1",
+    ] {
+        done(&run("issue-url", &lab(&server), &["read", "issue", "show", &format!("{}{path}", server.url)]));
+        assert_eq!(
+            server.lines().last().expect("request"),
+            "GET /rest/api/2/issue/PROJ-1?expand=names%2Cschema",
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn page_search_lists_ids() {
+    let results = json!([
+        {"content": {"id": "123", "type": "page", "title": "Release notes", "space": {"key": "DEV"}},
+         "title": "@@@hl@@@Release@@@endhl@@@ notes", "entityType": "content", "lastModified": "2026-12-25T11:59:47.124Z"},
+        {"space": {"key": "OPS"}, "title": "Operations", "entityType": "space", "lastModified": "2026-12-24T00:00:00.000Z"}
+    ]);
+    let server = Server::start(move |_, _| ok(json!({"results": results, "size": 2, "totalSize": 2})));
+    let out = run("page-search", &lab(&server), &["read", "page", "search", "text ~ \"a b\""]);
+    done(&out);
+    assert_eq!(server.lines(), ["GET /rest/api/search?cql=text+%7E+%22a+b%22&limit=20&expand=content.space"]);
+    assert_eq!(
+        out.stdout,
+        "2 results on server lab
+ID | TYPE | SPACE | MODIFIED | TITLE
+123 | page | DEV | 2026-12-25T11:59:47.124Z | Release notes
+- | space | OPS | 2026-12-24T00:00:00.000Z | Operations
+"
+    );
+}
+
+const PAGE_QUERY: &str = "expand=body.storage%2Cversion%2Cspace%2Cancestors";
+
+#[test]
+fn page_show_prints_the_version_and_the_stored_body() {
+    let server = Server::start(|_, _| ok(page("123")));
+    let out = run("page-show", &lab(&server), &["read", "page", "show", "123"]);
+    done(&out);
+    assert_eq!(server.lines(), [format!("GET /rest/api/content/123?{PAGE_QUERY}")]);
+    let expected = format!(
+        "Release notes
+{}/pages/viewpage.action?pageId=123 (server lab)
+
+Id: 123
+Space: DEV (Development)
+Parent: 11 Releases
+Version: 7, 2026-12-25T02:59:51.436Z, Kim (kim)
+
+Body (Confluence storage format):
+<p>Hello <ac:emoticon ac:name=\"tick\" /></p>
+",
+        server.url
+    );
+    assert_eq!(out.stdout, expected);
+}
+
+#[test]
+fn a_page_url_gives_its_id_or_its_title() {
+    let server = Server::start(|path, _| match path.contains("/content?") {
+        true => ok(json!({"results": [page("360452")], "size": 1})),
+        false => ok(page("360452")),
+    });
+    let config = format!("[servers.lab]\nconfluence = \"{}/wiki/\"\n", server.url);
+    let by_id = format!("GET /wiki/rest/api/content/360452?{PAGE_QUERY}");
+    let by_title = format!("GET /wiki/rest/api/content?spaceKey=DEV&title=Q%26A+1%2B1+%EB%85%B8%ED%8A%B8&{PAGE_QUERY}");
+    for (path, request) in [
+        ("/pages/viewpage.action?pageId=360452&src=x#Notes-a", &by_id),
+        ("/spaces/DEV/pages/360452/Release+notes", &by_id),
+        ("/x/BIAF", &by_id),
+        ("/display/DEV/Q&A+1%2B1+%EB%85%B8%ED%8A%B8", &by_title),
+        ("/display/DEV/Q&A+1%2B1+노트?focusedCommentId=1", &by_title),
+        ("/pages/viewpage.action?spaceKey=DEV&title=Q%26A+1%2B1+%EB%85%B8%ED%8A%B8", &by_title),
+    ] {
+        let out = run("page-url", &config, &["read", "page", "show", &format!("{}/wiki{path}", server.url)]);
+        done(&out);
+        assert_eq!(server.lines().last().expect("request"), request, "{path}");
+        assert!(out.stdout.contains("\nId: 360452\n"), "{}", out.stdout);
+    }
+}
+
+#[test]
+fn a_title_that_no_page_has_is_not_found() {
+    let server = Server::start(|_, _| ok(json!({"results": [], "size": 0})));
+    let url = format!("{}/display/DEV/Gone", server.url);
+    failed(&run("no-title", &lab(&server), &["read", "page", "show", &url]), 4, &["Gone", "DEV", "server lab"]);
+}
+
+#[test]
+fn a_target_that_names_no_issue_or_page_is_refused_unsent() {
+    let server = Server::start(|_, _| ok(issue()));
+    let url = |path: &str| format!("{}{path}", server.url);
+    for issue in ["PROJ", "PROJ-", "PROJ-1x", "../../myself", "PROJ-1/../..", "12", "", &url("/browse/PROJ"), &url("/")]
+    {
+        failed(&run("bad-issue", &lab(&server), &["read", "issue", "show", issue]), 2, &["issue key"]);
+    }
+    for page in [
+        "Release notes",
+        "12x",
+        "",
+        "../space",
+        &url("/display/DEV"),
+        &url("/display/DEV/2026/12/25/News"),
+        &url("/x/"),
+        &url("/x/%%%"),
+        &url("/pages/viewpage.action?pageId=1/2"),
+    ] {
+        failed(&run("bad-page", &lab(&server), &["read", "page", "show", page]), 2, &["page id"]);
+    }
+    failed(&run("bad-limit", &lab(&server), &["read", "issue", "search", "x", "--limit", "0"]), 2, &["--limit"]);
+    assert_eq!(server.lines(), [""; 0]);
+}
+
+#[test]
+fn json_is_the_answer_of_the_server_with_its_name() {
+    let server = Server::start(|_, _| ok(page("123")));
+    let out = run("json", &lab(&server), &["read", "page", "show", "123", "--json"]);
+    done(&out);
+    let printed: Value = serde_json::from_str(&out.stdout).expect("JSON");
+    assert_eq!(printed, json!({"server": "lab", "response": page("123")}));
+}
+
+#[test]
+fn a_refused_token_is_not_a_missing_page() {
+    let server = Server::start(|_, _| Reply { body: "<status/>".into(), ..status(401, json!(0)) });
+    let words = ["server lab does not accept the token ATLDC_LAB_CONFLUENCE_TOKEN"];
+    failed(&run("401", &lab(&server), &["read", "page", "show", "1"]), 3, &words);
+}
+
+/// Confluence 7.19 answers a wrong token with 404 or 403 and without the header that names the user.
+#[test]
+fn a_token_that_an_older_version_ignores_is_refused() {
+    let anonymous = |reply: Reply| Reply { headers: vec![], ..reply };
+    let server = Server::start(move |path, _| {
+        anonymous(match path {
+            "/rest/api/user/current" => ok(json!({"type": "anonymous", "displayName": "Anonymous"})),
+            "/rest/api/2/myself" => status(401, json!({})),
+            path if path.contains("cql=") => status(403, json!({"message": "Not permitted to use confluence"})),
+            path if path.contains("jql=") => ok(json!({"issues": [], "total": 0})),
+            _ => status(404, json!({"statusCode": 404, "message": "No content found"})),
+        })
+    });
+    for args in [["read", "page", "show", "1"], ["read", "page", "search", "x"], ["read", "issue", "search", "x"]] {
+        failed(&run("anonymous", &lab(&server), &args), 3, &["server lab does not accept the token"]);
+    }
+}
+
+#[test]
+fn a_proxy_may_drop_the_user_name() {
+    let server = Server::start(|path, _| {
+        let reply = if path.ends_with("/current") { ok(json!({"type": "known"})) } else { ok(page("1")) };
+        Reply { headers: vec![], ..reply }
+    });
+    done(&run("proxy", &lab(&server), &["read", "page", "show", "1"]));
+}
+
+#[test]
+fn each_failure_has_its_code_and_the_words_of_the_server() {
+    let cases: [(u16, Value, i32, &[&str]); 5] = [
+        (
+            404,
+            json!({"errorMessages": ["Issue Does Not Exist"], "errors": {}}),
+            4,
+            &["Issue Does Not Exist", "server lab"],
+        ),
+        (403, json!({"message": "No permission"}), 4, &["No permission"]),
+        (
+            400,
+            json!({"errorMessages": ["Bad JQL"], "errors": {"jql": "near x"}}),
+            1,
+            &["400", "Bad JQL", "jql: near x"],
+        ),
+        (500, json!({"message": "Boom"}), 1, &["500", "Boom"]),
+        (503, json!(null), 1, &["503"]),
+    ];
+    for (code, body, exit, words) in cases {
+        let server = Server::start(move |_, _| status(code, body.clone()));
+        failed(&run("codes", &lab(&server), &["read", "issue", "show", "PROJ-1"]), exit, words);
+        assert_eq!(server.lines().len(), 1);
+    }
+}
+
+#[test]
+fn an_answer_that_is_not_json_is_named() {
+    let server = Server::start(|_, _| Reply { body: "<html>Sign in</html>".into(), ..ok(json!(0)) });
+    failed(&run("html", &lab(&server), &["read", "issue", "show", "PROJ-1"]), 1, &["not JSON", "server lab"]);
+}
+
+#[test]
+fn a_redirect_is_not_followed() {
+    let other = Server::start(|_, _| ok(issue()));
+    let target = format!("{}/login?to=x", other.url);
+    let server = Server::start(move |_, _| status(302, json!(0)).header("Location", &target));
+    failed(&run("redirect", &lab(&server), &["read", "issue", "show", "PROJ-1"]), 1, &["redirect", &other.url]);
+    assert_eq!((server.lines().len(), other.lines().len()), (1, 0));
+}
+
+#[test]
+fn a_rate_limit_is_waited_out_a_few_times() {
+    let busy = || status(429, json!({"message": "Rate limit exceeded"}));
+    let server =
+        Server::start(move |_, before| if before < 2 { busy().header("Retry-After", "0") } else { ok(issue()) });
+    done(&run("retry", &lab(&server), &["read", "issue", "show", "PROJ-1"]));
+    assert_eq!(server.lines().len(), 3);
+
+    let server = Server::start(move |_, _| busy().header("Retry-After", "0"));
+    failed(&run("retry", &lab(&server), &["read", "issue", "show", "PROJ-1"]), 5, &["rate limit", "server lab"]);
+    assert_eq!(server.lines().len(), 3);
+
+    let server = Server::start(move |_, _| busy().header("Retry-After", "3600"));
+    failed(&run("retry", &lab(&server), &["read", "issue", "show", "PROJ-1"]), 5, &["3600"]);
+    assert_eq!(server.lines().len(), 1);
+}
+
+#[test]
+fn an_unreachable_server_is_named() {
+    let port = TcpListener::bind("127.0.0.1:0").expect("bind").local_addr().expect("address").port();
+    let config = format!("[servers.lab]\njira = \"http://127.0.0.1:{port}\"\n");
+    failed(&run("down", &config, &["read", "issue", "show", "PROJ-1"]), 1, &["cannot reach server lab", "127.0.0.1"]);
+}
+
+#[test]
+fn each_server_gets_its_own_token() {
+    let (lab, corp) = (Server::start(|_, _| ok(issue())), Server::start(|_, _| ok(issue())));
+    let config = format!("[servers.lab]\njira = \"{}\"\n[servers.corp]\njira = \"{}\"\n", lab.url, corp.url);
+    for (name, server, token) in [("lab", &lab, TOKEN), ("corp", &corp, "OtherToken")] {
+        done(&run("own-token", &config, &["read", "issue", "show", "PROJ-1", "--server", name]));
+        let requests = server.requests.lock().expect("requests");
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].head.contains(&format!("uthorization: Bearer {token}\r\n")), "{}", requests[0].head);
+    }
+}
+
+/// An agent often pipes into `head`, which closes the pipe early.
+#[test]
+fn a_closed_pipe_is_no_error() {
+    let mut long = page("1");
+    long["body"]["storage"]["value"] = json!("x\n".repeat(200_000));
+    let server = Server::start(move |_, _| ok(long.clone()));
+    run("pipe", &lab(&server), &["read", "page", "show", "1"]);
+    let home = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("read-pipe");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_atldc"))
+        .args(["read", "page", "show", "1"])
+        .env("XDG_CONFIG_HOME", home)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("run");
+    let mut first = [0; 10];
+    child.stdout.take().expect("stdout").read_exact(&mut first).expect("start of the output");
+    let out = child.wait_with_output().expect("exit");
+    assert_eq!((out.status.code(), String::from_utf8_lossy(&out.stderr).as_ref()), (Some(0), ""));
+}
+
+#[test]
+fn a_private_ca_is_trusted_only_when_the_config_names_it() {
+    let ca = rcgen::generate_simple_self_signed(["localhost".to_owned()]).expect("certificate");
+    let key = rustls::pki_types::PrivateKeyDer::try_from(ca.signing_key.serialize_der()).expect("key");
+    let tls = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+        .with_safe_default_protocol_versions()
+        .expect("TLS versions")
+        .with_no_client_auth()
+        .with_single_cert(vec![ca.cert.der().clone()], key)
+        .expect("TLS config");
+    let tls = Arc::new(tls);
+    let server = Server::accept(
+        "https",
+        |_, _| ok(issue()),
+        move |stream, handle| {
+            let connection = rustls::ServerConnection::new(Arc::clone(&tls)).expect("TLS");
+            handle(&mut rustls::StreamOwned::new(connection, stream));
+        },
+    );
+    let show = ["read", "issue", "show", "PROJ-1"];
+    failed(&run("ca", &lab(&server), &show), 1, &["server lab", "certificate"]);
+
+    let file = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("ca.pem");
+    fs::write(&file, ca.cert.pem()).expect("ca.pem");
+    let with_ca = |path: &str| format!("{}ca_file = \"{path}\"\n", lab(&server));
+    done(&run("ca", &with_ca(file.to_str().expect("path")), &show));
+    failed(&run("ca", &with_ca("/nonexistent/ca.pem"), &show), 2, &["/nonexistent/ca.pem"]);
+    let config =
+        format!("{}ca_file = \"{}\"\n", lab(&server), file.with_file_name("read-ca/atldc/config.toml").display());
+    failed(&run("ca", &config, &show), 2, &["no certificate"]);
+}

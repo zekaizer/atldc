@@ -30,7 +30,8 @@ fn with_env(name: &str, env: &str, mode: u32, args: &[&str]) -> Out {
     let _ = fs::remove_file(dir.join(".env"));
     fs::write(dir.join(".env"), env).expect(".env");
     fs::set_permissions(dir.join(".env"), fs::Permissions::from_mode(mode)).expect("mode");
-    atldc(name, Some(TWO), args)
+    // Nothing listens on port 1.
+    atldc(name, Some("[servers.lab]\njira = \"http://127.0.0.1:1\"\n"), args)
 }
 
 struct Out {
@@ -268,11 +269,11 @@ fn help_goes_to_stdout() {
 
 const LAB_ISSUE: [&str; 6] = ["read", "issue", "show", "PROJ-1", "--server", "lab"];
 
-/// The token was found: the call gets as far as the missing implementation.
+/// The token was found: the call gets as far as the server, which is not there.
 #[track_caller]
 fn has_token(out: &Out) {
     assert_eq!(out.code, Some(1), "stderr: {}", out.stderr);
-    assert!(out.stderr.contains("not implemented yet"), "stderr: {}", out.stderr);
+    assert!(out.stderr.contains("cannot reach server lab"), "stderr: {}", out.stderr);
 }
 
 #[test]
@@ -302,7 +303,8 @@ fn a_missing_env_file_is_named() {
 #[test]
 fn a_preview_needs_no_token() {
     let args = ["preview", "issue", "comment", "PROJ-1", "--body-file", "n.md", "--server", "lab"];
-    has_token(&atldc("preview", Some(TWO), &args));
+    let out = atldc("preview", Some(TWO), &args);
+    assert_eq!(out.code, Some(1), "stderr: {}", out.stderr);
 }
 
 #[test]

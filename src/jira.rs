@@ -1,0 +1,162 @@
+use serde_json::Value;
+use url::Url;
+
+use crate::http::{Client, Failure};
+
+/// The key in `target`, which is a key or the URL of an issue.
+pub fn key(target: &str) -> Result<String, String> {
+    let found = match Url::parse(target) {
+        Ok(url) => {
+            let selected = url.query_pairs().find(|(name, _)| name == "selectedIssue").map(|(_, key)| key.into_owned());
+            let segments: Vec<&str> = url.path_segments().into_iter().flatten().collect();
+            let last = match segments[..] {
+                [.., "browse" | "issues", key] => Some(key.to_owned()),
+                _ => None,
+            };
+            last.or(selected)
+        }
+        Err(_) => Some(target.to_owned()),
+    };
+    found
+        .filter(|key| is_key(key))
+        .ok_or_else(|| format!("{target:?} is not an issue key such as PROJ-123, or its URL"))
+}
+
+fn is_key(text: &str) -> bool {
+    text.split_once('-').is_some_and(|(project, number)| {
+        !project.is_empty()
+            && project.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            && !number.is_empty()
+            && number.bytes().all(|b| b.is_ascii_digit())
+    })
+}
+
+pub fn search(client: &Client<'_>, jql: &str, limit: u32) -> Result<Value, Failure> {
+    let query = [("jql", jql), ("maxResults", &limit.to_string()), ("fields", "summary,status,assignee")];
+    client.get(&["rest", "api", "2", "search"], &query)
+}
+
+pub fn search_text(client: &Client<'_>, found: &Value) -> String {
+    let issues = found["issues"].as_array().map_or(&[][..], Vec::as_slice);
+    let mut out = crate::count(issues.len(), &found["total"], "issue", client.server);
+    if !issues.is_empty() {
+        out += "KEY | STATUS | ASSIGNEE | SUMMARY\n";
+    }
+    for issue in issues {
+        let fields = &issue["fields"];
+        let cell = |value| plain(value).unwrap_or_else(|| "-".to_owned());
+        let [key, status, assignee, summary] =
+            [&issue["key"], &fields["status"], &fields["assignee"], &fields["summary"]].map(cell);
+        out += &format!("{key} | {status} | {assignee} | {summary}\n");
+    }
+    out
+}
+
+pub fn show(client: &Client<'_>, key: &str) -> Result<Value, Failure> {
+    client.get(&["rest", "api", "2", "issue", key], &[("expand", "names,schema")])
+}
+
+/// Shown elsewhere in the text, or of no use in it.
+const APART: [&str; 13] = [
+    "summary",
+    "description",
+    "comment",
+    "project",
+    "votes",
+    "watches",
+    "worklog",
+    "workratio",
+    "progress",
+    "aggregateprogress",
+    "timetracking",
+    "thumbnail",
+    "lastViewed",
+];
+/// Kinds of custom field that hold values for Jira itself. Their names depend on the language of the user.
+const INTERNAL: [&str; 2] = [
+    "com.atlassian.jira.plugins.jira-development-integration-plugin:devsummary",
+    "com.pyxis.greenhopper.jira:gh-lexo-rank",
+];
+const FIRST: [&str; 11] = [
+    "issuetype",
+    "status",
+    "resolution",
+    "priority",
+    "assignee",
+    "reporter",
+    "created",
+    "updated",
+    "duedate",
+    "parent",
+    "labels",
+];
+
+pub fn show_text(client: &Client<'_>, issue: &Value) -> String {
+    let fields = &issue["fields"];
+    let text = |value: &Value| value.as_str().unwrap_or_default().replace("\r\n", "\n");
+    let key = text(&issue["key"]);
+    let mut out =
+        format!("{key} {}\n{} (server {})\n\n", text(&fields["summary"]), client.url(&["browse", &key]), client.server);
+
+    let mut names: Vec<(usize, &str, &str)> = issue["names"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(id, _)| !APART.contains(&id.as_str()))
+        .filter(|(id, _)| !issue["schema"][id]["custom"].as_str().is_some_and(|kind| INTERNAL.contains(&kind)))
+        .map(|(id, name)| {
+            let place = FIRST.iter().position(|first| first == id).unwrap_or(FIRST.len());
+            (place, name.as_str().unwrap_or(id), id.as_str())
+        })
+        .collect();
+    names.sort_unstable();
+    for (_, name, id) in names {
+        if let Some(value) = plain(&fields[id]) {
+            out += &format!("{name}: {value}\n");
+        }
+    }
+
+    if let Some(description) = plain(&fields["description"]) {
+        out += &format!("\nDescription (Jira wiki markup):\n{description}\n");
+    }
+    let comments = fields["comment"]["comments"].as_array().map_or(&[][..], Vec::as_slice);
+    out += &format!("\nComments: {}\n", fields["comment"]["total"].as_u64().unwrap_or(comments.len() as u64));
+    for comment in comments {
+        let author = plain(&comment["author"]).unwrap_or_else(|| "-".to_owned());
+        let [id, created, body] = [&comment["id"], &comment["created"], &comment["body"]].map(text);
+        out += &format!("\n[{id}] {author}, {created}\n{body}\n");
+    }
+    out
+}
+
+/// A field value as one would read it. `None` if the field is empty.
+fn plain(value: &Value) -> Option<String> {
+    match value {
+        Value::Null => None,
+        Value::String(text) => Some(text.trim_end().replace("\r\n", "\n")).filter(|text| !text.is_empty()),
+        Value::Array(items) => {
+            Some(items.iter().filter_map(plain).collect::<Vec<_>>().join(", ")).filter(|text| !text.is_empty())
+        }
+        Value::Object(_) => Some(object(value).unwrap_or_else(|| "(only in --json)".to_owned())),
+        other => Some(other.to_string()),
+    }
+}
+
+fn object(value: &Value) -> Option<String> {
+    let text = |name: &str| value[name].as_str();
+    for (direction, issue) in [("outward", "outwardIssue"), ("inward", "inwardIssue")] {
+        if value[issue].is_object() {
+            return Some(format!("{} {}", value["type"][direction].as_str()?, object(&value[issue])?));
+        }
+    }
+    if let Some(shown) = text("displayName") {
+        return Some(text("name").map_or(shown.to_owned(), |name| format!("{shown} ({name})")));
+    }
+    if let (Some(key), Some(summary)) = (text("key"), value["fields"]["summary"].as_str()) {
+        return Some(format!("{key} {summary}"));
+    }
+    if let (Some(parent), Some(child)) = (text("value"), value["child"]["value"].as_str()) {
+        return Some(format!("{parent} > {child}"));
+    }
+    ["name", "value", "filename"].iter().find_map(|name| text(name)).map(str::to_owned)
+}

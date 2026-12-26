@@ -5,18 +5,25 @@ use std::path::Path;
 
 use crate::servers::{Product, Selected};
 
+pub struct Token {
+    /// The line of `.env` it is from.
+    pub variable: String,
+    pub value: String,
+}
+
 /// The token of one server and product, from the `.env` beside the config. Errors name the line and never its text.
-pub fn load(config: &Path, server: &Selected<'_>, product: Product) -> Result<String, String> {
+pub fn load(config: &Path, server: &Selected<'_>, product: Product) -> Result<Token, String> {
     let path = config.with_file_name(".env");
     let variable = variable(server.name, product);
-    let token = match File::open(&path) {
+    let value = match File::open(&path) {
         Ok(file) => find(&read_private(file, &path)?, &variable).map_err(|e| format!("{} {e}", path.display()))?,
         Err(e) if e.kind() == ErrorKind::NotFound => None,
         Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
     };
-    token.ok_or_else(|| {
-        format!("no token for {product} on server {}; set {variable} in {}", server.name, path.display())
-    })
+    match value {
+        Some(value) => Ok(Token { variable, value }),
+        None => Err(format!("no token for {product} on server {}; set {variable} in {}", server.name, path.display())),
+    }
 }
 
 /// Unique per server, as server names have neither upper case nor `_`.
