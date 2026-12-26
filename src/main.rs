@@ -60,7 +60,7 @@ fn read(command: &Read, client: &Client<'_>, json: bool) -> Result<Output, Failu
         }
         Read::Issue(ReadIssue::Search { query, paging, .. }) => {
             let found = jira::search(client, query, paging.limit)?;
-            let shown = whole(jira::search_text(client, &found));
+            let shown = whole(jira::search_text(client, &found, paging.limit));
             (found, shown)
         }
         Read::Page(ReadPage::Show { page, cut, .. }) => {
@@ -75,7 +75,7 @@ fn read(command: &Read, client: &Client<'_>, json: bool) -> Result<Output, Failu
         }
         Read::Page(ReadPage::Search { query, paging, .. }) => {
             let found = confluence::search(client, query, paging.limit)?;
-            let shown = whole(confluence::search_text(client, &found));
+            let shown = whole(confluence::search_text(client, &found, paging.limit));
             (found, shown)
         }
     };
@@ -86,14 +86,19 @@ fn read(command: &Read, client: &Client<'_>, json: bool) -> Result<Output, Failu
     shown.map_err(|message| Failure::new(Failure::OTHER, message))
 }
 
-/// The first line of a search: how much is shown, and of how much.
-fn count(shown: usize, total: &Value, what: &str, server: &str) -> String {
+/// The first line of a search: how much is shown, and of how much. `most` is the limit that the server used, which can
+/// be below `limit`.
+fn count(shown: usize, total: &Value, limit: u32, most: &Value, what: &str, server: &str) -> String {
     let total = total.as_u64().unwrap_or(shown as u64);
     let plural = if total == 1 { "" } else { "s" };
     if shown as u64 >= total {
         return format!("{total} {what}{plural} on server {server}\n");
     }
-    format!("{shown} of {total} {what}{plural} on server {server}; raise --limit or narrow the query for the rest\n")
+    let advice = match most.as_u64() {
+        Some(most) if most < u64::from(limit) => "the server returns no more at once, so narrow the query",
+        _ => "raise --limit or narrow the query",
+    };
+    format!("{shown} of {total} {what}{plural} on server {server}; {advice} for the rest\n")
 }
 
 /// `text` without the control characters that command a terminal. Other users wrote much of it.

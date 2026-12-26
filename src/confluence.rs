@@ -82,9 +82,9 @@ pub fn search(client: &Client<'_>, cql: &str, limit: u32) -> Result<Value, Failu
     client.get(&["rest", "api", "search"], &query)
 }
 
-pub fn search_text(client: &Client<'_>, found: &Value) -> String {
+pub fn search_text(client: &Client<'_>, found: &Value, limit: u32) -> String {
     let results = found["results"].as_array().map_or(&[][..], Vec::as_slice);
-    let mut out = crate::count(results.len(), &found["totalSize"], "result", client.server);
+    let mut out = crate::count(results.len(), &found["totalSize"], limit, &found["limit"], "result", client.server);
     if !results.is_empty() {
         out += "ID | TYPE | SPACE | MODIFIED | TITLE\n";
     }

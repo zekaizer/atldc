@@ -41,9 +41,9 @@ pub fn search(client: &Client<'_>, jql: &str, limit: u32) -> Result<Value, Failu
     client.get(&["rest", "api", "2", "search"], &query)
 }
 
-pub fn search_text(client: &Client<'_>, found: &Value) -> String {
+pub fn search_text(client: &Client<'_>, found: &Value, limit: u32) -> String {
     let issues = found["issues"].as_array().map_or(&[][..], Vec::as_slice);
-    let mut out = crate::count(issues.len(), &found["total"], "issue", client.server);
+    let mut out = crate::count(issues.len(), &found["total"], limit, &found["maxResults"], "issue", client.server);
     if !issues.is_empty() {
         out += "KEY | STATUS | ASSIGNEE | SUMMARY\n";
     }

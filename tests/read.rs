@@ -83,6 +83,28 @@ fn issue_search_lists_the_issues_and_the_total() {
     );
 }
 
+/// Jira returns 1000 issues at most, whatever the limit in the request.
+#[test]
+fn a_search_does_not_advise_a_limit_above_that_of_the_server() {
+    let server = Server::start(|path, _| match path.contains("/rest/api/2/") {
+        true => ok(json!({"maxResults": 1, "total": 9, "issues": [{"key": "PROJ-1"}]})),
+        false => ok(json!({"limit": 1, "totalSize": 9, "results": [{"title": "a"}]})),
+    });
+    for (what, noun) in [("issue", "issues"), ("page", "results")] {
+        let first = |limit| {
+            let out = run("most", &lab(&server), &["read", what, "search", "x", "--limit", limit]);
+            done(&out);
+            out.stdout.lines().next().expect("line").to_owned()
+        };
+        let shown = format!("1 of 9 {noun} on server lab; ");
+        assert_eq!(first("1"), format!("{shown}raise --limit or narrow the query for the rest"));
+        assert_eq!(
+            first("5000"),
+            format!("{shown}the server returns no more at once, so narrow the query for the rest")
+        );
+    }
+}
+
 #[test]
 fn an_empty_search_says_so() {
     let server = Server::start(|path, _| match path.contains("/rest/api/2/") {
