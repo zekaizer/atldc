@@ -1,0 +1,109 @@
+[package]
+name = "dc-markup-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+arbitrary = { version = "1", features = ["derive"] }
+dc-markup = { path = ".." }
+libfuzzer-sys = "0.4"
+quick-xml = { version = "0.43", features = ["escape-html"] }
+roxmltree = "0.21"
+serde_json = "1"
+url = "2"
+
+# The product does not know this crate.
+[workspace]
+
+[profile.release]
+debug = "line-tables-only"
+debug-assertions = true
+overflow-checks = true
+
+[[bin]]
+name = "write"
+path = "fuzz_targets/write.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "write_raw"
+path = "fuzz_targets/write_raw.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "read"
+path = "fuzz_targets/read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "read_raw"
+path = "fuzz_targets/read_raw.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "round_trip"
+path = "fuzz_targets/round_trip.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "round_trip_raw"
+path = "fuzz_targets/round_trip_raw.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wiki_read"
+path = "fuzz_targets/wiki_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wiki_read_raw"
+path = "fuzz_targets/wiki_read_raw.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wiki_round_trip"
+path = "fuzz_targets/wiki_round_trip.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wiki_round_trip_raw"
+path = "fuzz_targets/wiki_round_trip_raw.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wiki_write"
+path = "fuzz_targets/wiki_write.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wiki_write_raw"
+path = "fuzz_targets/wiki_write_raw.rs"
+test = false
+doc = false
+bench = false

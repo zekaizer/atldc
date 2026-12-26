@@ -20,6 +20,7 @@ workspace = true
 
 [workspace]
 members = ["crates/dc-markup"]
+exclude = ["crates/dc-markup/fuzz"]
 default-members = [".", "crates/dc-markup"]
 
 [workspace.lints.rust]

@@ -1,0 +1,393 @@
+//! What has to be true of every result. A panic is a wrong one.
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+
+use dc_markup::{Body, markdown_to_storage, storage_to_markdown};
+use url::Url;
+
+use crate::known;
+use crate::shown::{is_letter, letters, shown};
+use crate::tree::{Element, Node, parse};
+
+/// Of the converters.
+const DEEPEST: usize = 200;
+
+/// The files that a text can have images of. The path says what is in one.
+pub fn file(path: &str) -> Option<String> {
+    match path {
+        _ if path.contains("none") => None,
+        _ if path.contains("broken") => Some("<svg>".to_owned()),
+        _ => Some(format!("<svg><title>{}</title></svg>", quick_xml::escape::escape(path))),
+    }
+}
+
+fn write(markdown: &str) -> Option<Body> {
+    write_with(markdown, &file)
+}
+
+/// The body that the Markdown of a page gives. No page may name a file of the one who reads it.
+fn write_page(markdown: &str) -> Option<Body> {
+    write_with(markdown, &|path| panic!("a page asks for the file {path:?}\n{markdown}"))
+}
+
+fn write_with(markdown: &str, file: &dyn Fn(&str) -> Option<String>) -> Option<Body> {
+    match markdown_to_storage(markdown, file) {
+        Ok(body) => Some(body),
+        Err(problem) => {
+            assert!(problem.contains("nested deeper"), "{problem}\n{markdown}");
+            None
+        }
+    }
+}
+
+/// The Markdown of a body, and what is lost.
+fn read(storage: &str) -> Result<(String, String), String> {
+    let base = Url::parse("https://wiki.example.com").expect("URL");
+    storage_to_markdown(storage, &base, "DEV", &|_| None).map(|got| (got.text, got.lost.to_string()))
+}
+
+/// As `read`, for a body that is well-formed and not nested too deep. `None` is one with too large tables.
+fn read_page(storage: &str) -> Option<(String, String)> {
+    let got = read(storage);
+    if let Err(problem) = &got {
+        assert!(problem.contains("cells"), "{problem}\n{storage}");
+    }
+    got.ok()
+}
+
+/// The attributes that each element of the writer can have.
+const ELEMENTS: &[(&str, &[&str])] = &[
+    ("a", &["href"]),
+    ("ac:image", &["ac:alt", "ac:title", "ac:width"]),
+    ("ac:link", &["ac:anchor"]),
+    ("ac:link-body", &[]),
+    ("ac:parameter", &["ac:name"]),
+    ("ac:plain-text-body", &[]),
+    ("ac:rich-text-body", &[]),
+    ("ac:structured-macro", &["ac:name"]),
+    ("ac:task", &[]),
+    ("ac:task-body", &[]),
+    ("ac:task-id", &[]),
+    ("ac:task-list", &[]),
+    ("ac:task-status", &[]),
+    ("blockquote", &[]),
+    ("br", &[]),
+    ("code", &[]),
+    ("del", &[]),
+    ("em", &[]),
+    ("h1", &[]),
+    ("h2", &[]),
+    ("h3", &[]),
+    ("h4", &[]),
+    ("h5", &[]),
+    ("h6", &[]),
+    ("hr", &[]),
+    ("li", &[]),
+    ("ol", &[]),
+    ("p", &[]),
+    ("ri:attachment", &["ri:filename"]),
+    ("ri:url", &["ri:value"]),
+    ("small", &[]),
+    ("strong", &[]),
+    ("sub", &[]),
+    ("sup", &[]),
+    ("table", &[]),
+    ("tbody", &[]),
+    ("td", &["style"]),
+    ("th", &["style"]),
+    ("thead", &[]),
+    ("tr", &[]),
+    ("u", &[]),
+    ("ul", &[]),
+];
+const MACROS: &[&str] = &["anchor", "code", "expand", "info", "note", "panel", "tip", "warning"];
+const SCHEMES: &[&str] = &["http", "https", "ftp", "mailto", "file"];
+
+/// Markdown to storage format.
+pub fn written(markdown: &str) {
+    let Some(Body { text: body, lost, images }) = write(markdown) else { return };
+    let lost = lost.to_string();
+    let nodes = strict(&body).unwrap_or_else(|e| panic!("not well-formed, {e}\n{markdown}\n{body}"));
+    let names = body_has(&nodes, markdown, &body);
+    for (_, rest) in
+        body.match_indices("<ac:link ac:anchor=\"fn").map(|(place, start)| body.split_at(place + start.len() - 2))
+    {
+        let name = rest.split('"').next().unwrap_or_default();
+        let has_place = body.contains(&format!("<ac:parameter ac:name=\"\">{name}</ac:parameter>"));
+        assert!(has_place || !is_note(name), "a link to {name} goes nowhere\n{markdown}\n{body}");
+    }
+
+    let mut own = HashSet::new();
+    for image in &images {
+        assert!(own.insert(image.name.clone()), "two images {}\n{markdown}", image.name);
+        assert!(names.contains(&image.name), "the body does not show {}\n{markdown}\n{body}", image.name);
+        let document = roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() };
+        if let Err(e) = roxmltree::Document::parse_with_options(&image.content, document) {
+            panic!("broken image, {e}\n{markdown}\n{}", image.content);
+        }
+    }
+    for name in names.difference(&own) {
+        assert!(lost.contains(&format!("attachment {name}")), "no image {name}, lost: {lost}\n{markdown}\n{body}");
+    }
+    let has_mark = |text: &str| text.split("svg:").skip(1).any(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
+    // An escape in it hides that the text has a mark of its own.
+    let source = markdown.replace(|c: char| c.is_ascii_control(), "");
+    assert!(
+        !has_mark(&body) || has_mark(&source) || source.contains(['&', '\\']),
+        "a mark is left\n{markdown}\n{body}"
+    );
+
+    for (place, c) in once(markdown) {
+        let is_shown = body.contains(c) || images.iter().any(|image| image.content.contains(c));
+        assert!(is_shown || is_named(markdown, place, &lost), "{c} is gone, lost: {lost}\n{markdown}\n{body}");
+    }
+}
+
+/// The names of the images in a body, which has only the elements that the writer makes.
+pub fn body_has(nodes: &[Node], markdown: &str, body: &str) -> HashSet<String> {
+    let mut names = HashSet::new();
+    nodes.iter().for_each(|node| known(node, markdown, body, &mut names));
+    nodes.iter().for_each(|node| no_link_in_a_link(node, false, markdown, body));
+    names
+}
+
+/// The letters that a text has once, with their places.
+pub fn once(text: &str) -> Vec<(usize, char)> {
+    let mut counts: HashMap<char, usize> = HashMap::new();
+    let letters = || text.char_indices().filter(|(_, c)| is_letter(*c));
+    letters().for_each(|(_, c)| *counts.entry(c).or_default() += 1);
+    letters().filter(|(_, c)| counts[c] == 1).collect()
+}
+
+/// By a reader that takes nothing but XML. The body then goes through that of the product.
+pub fn strict(body: &str) -> Result<Vec<Node>, String> {
+    let document = format!("<x xmlns:ac=\"a\" xmlns:ri=\"r\">{body}</x>");
+    roxmltree::Document::parse(&document).map_err(|e| e.to_string())?;
+    parse(body, usize::MAX - 1).ok_or_else(|| "for the reader of the product".to_owned())
+}
+
+fn known(node: &Node, markdown: &str, body: &str, names: &mut HashSet<String>) {
+    let Node::Element(element) = node else { return };
+    let Element { name, attributes, children } = element;
+    let allowed = ELEMENTS.iter().find(|(known, _)| known == name).map(|(_, attributes)| *attributes);
+    let is_known = allowed.is_some_and(|allowed| attributes.iter().all(|(name, _)| allowed.contains(&name.as_str())));
+    let scheme = |url: &str| url.split(':').next().unwrap_or_default().to_ascii_lowercase();
+    let is_fine = is_known
+        && match name.as_str() {
+            "ac:structured-macro" => MACROS.contains(&element.attribute("ac:name")),
+            "a" => SCHEMES.contains(&scheme(element.attribute("href")).as_str()),
+            "ri:url" => matches!(scheme(element.attribute("ri:value")).as_str(), "http" | "https"),
+            "ac:image" => {
+                element.attributes.iter().all(|(name, value)| name != "ac:width" || value.parse::<u32>().is_ok())
+            }
+            _ => true,
+        };
+    assert!(is_fine, "an element that is not allowed: {name} {attributes:?}\n{markdown}\n{body}");
+    // Only a link can go to any file, so a file name in one is no image.
+    if name == "ri:attachment" && is_own(element.attribute("ri:filename")) {
+        names.insert(element.attribute("ri:filename").to_owned());
+    }
+    children.iter().for_each(|node| known(node, markdown, body, names));
+}
+
+/// Whether this is the name of an anchor that the writer makes for a footnote.
+fn is_note(name: &str) -> bool {
+    let number = name.strip_prefix("fnref-").or_else(|| name.strip_prefix("fn-"));
+    number.is_some_and(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn no_link_in_a_link(node: &Node, is_inside: bool, markdown: &str, body: &str) {
+    let Node::Element(element) = node else { return };
+    // A footnote can be there.
+    let is_link = element.name == "a" || element.name == "ac:link" && !is_note(element.attribute("ac:anchor"));
+    assert!(!is_link || !is_inside, "a link in a link\n{markdown}\n{body}");
+    element.children.iter().for_each(|node| no_link_in_a_link(node, is_inside || is_link, markdown, body));
+}
+
+/// Whether this is the name of an image as the writer makes it.
+fn is_own(name: &str) -> bool {
+    let hash = name.strip_suffix(".svg").and_then(|name| name.rsplit_once('-')).map(|(_, hash)| hash);
+    hash.is_some_and(|hash| hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// Whether `lost` names something that can have the letter at `place`, by what is around it.
+pub fn is_named(markdown: &str, place: usize, lost: &str) -> bool {
+    let (before, after) = markdown.split_at(place);
+    let line =
+        [before.rsplit(['\n', '\r']).next().unwrap_or_default(), after.split(['\n', '\r']).next().unwrap_or_default()]
+            .concat();
+    // An SVG in a row can have line breaks.
+    let row = before.rsplit("\n\n").next().unwrap_or_default().to_owned() + &line;
+    let lower = before.to_ascii_lowercase();
+    let has_tag = before.contains('<') && after.contains('>');
+    let is_target = ["](", "]:", "<"].iter().any(|start| before.contains(start));
+    let names: &[(&str, bool)] = &[
+        ("HTML comment", before.contains("<!--")),
+        ("<script>", lower.contains("<script")),
+        ("<style>", lower.contains("<style")),
+        ("<iframe>", lower.contains("<iframe")),
+        ("table cell", row.contains('|')),
+        ("unused footnote", before.contains("[^")),
+        ("unused link definition", before.contains('[') && markdown.contains("]:")),
+        ("HTML attribute", has_tag),
+        ("<", has_tag),
+        ("link title", is_target),
+        ("code block option", before.contains("```") || before.contains("~~~")),
+        ("callout metadata", line.contains("[!")),
+        ("link ", is_target),
+        ("relative link", is_target),
+        ("image ", is_target),
+        ("data image", is_target),
+        ("relative image", is_target),
+        ("broken SVG", is_target),
+        // The start is the name that the writer of wiki markup has for it.
+        ("title format", before.contains("[!") || lower.contains("<summary")),
+    ];
+    // Of two attributes with the same name HTML has the first.
+    let tags = ["<img", "<a"].map(|start| lower.rsplit_once(start).map_or("", |(_, tag)| tag));
+    let is_repeated = |name: &str| has_tag && tags.iter().any(|tag| tag.matches(name).count() > 1);
+    let is_repeated = ["alt", "title", "src", "width", "href"].into_iter().any(is_repeated);
+    // An end tag has no attributes.
+    let is_end = lower.rsplit_once("</").is_some_and(|(_, tag)| tag.contains([' ', '\t', '\n']) && !tag.contains('>'));
+    names.iter().any(|(name, fits)| *fits && lost.contains(name)) || is_repeated || is_end || is_name(before, after)
+}
+
+/// Whether this is where a link or a footnote has only a name, which a reader does not see.
+fn is_name(before: &str, after: &str) -> bool {
+    let is_note = before.rsplit('[').next().is_some_and(|name| name.starts_with('^') && !name.contains(']'));
+    let is_label = before.contains('[') && after.contains(']');
+    // Of a link in the text of an image only the text is left, and an image has no place in a file.
+    let line = before.rsplit("\n\n").next().unwrap_or_default();
+    // A target ends at the first `)` that has no `(` in it.
+    let is_open = |target: &str| {
+        let mut depth = 1;
+        target.chars().for_each(|c| depth += if depth > 0 { i32::from(c == '(') - i32::from(c == ')') } else { 0 });
+        depth > 0
+    };
+    let is_target = line.match_indices("](").any(|(start, _)| is_open(&line[start + 2..]));
+    let is_part = line.split_once("![").is_some_and(|(_, image)| {
+        is_target && image.contains('[') || image.contains("](") && image.contains(['#', '?'])
+    });
+    // What is between the type and the data has no meaning for an SVG.
+    let is_part = is_part || is_target && line.contains("data:image/svg");
+    // The target of such a link can be in a definition.
+    let is_part = is_part || line.trim_start().starts_with('[') && line.contains("]:") && after.contains("![");
+    is_note || is_part || is_label && (before.contains("][") || after.contains("]:"))
+}
+
+/// Storage format to Markdown.
+pub fn is_read(storage: &str) {
+    let Some(nodes) = parse(storage, DEEPEST) else {
+        drop(read(storage));
+        return;
+    };
+    let Some((markdown, lost)) = read_page(storage) else { return };
+    // Also what is known to change may not name a file.
+    let Some(Body { text: body, .. }) = write_page(&markdown) else { return };
+    if known::changes(&nodes) {
+        return;
+    }
+    let after = parse(&body, usize::MAX - 1).unwrap_or_else(|| panic!("not well-formed\n{storage}\n{body}"));
+
+    let context = || format!("lost: {lost}\n{storage}\n---\n{markdown}\n---\n{body}");
+    let (before, after) = (letters(&nodes), letters(&after));
+    let places: HashMap<char, &crate::shown::Place> = after.iter().map(|(c, place)| (*c, place)).collect();
+    let in_attributes = |c: char| storage.matches(c).count() > 1;
+    for (c, place) in &before {
+        assert!(markdown.contains(*c), "{c} is gone, {}", context());
+        assert!(body.contains(*c), "{c} is gone when it is written again, {}", context());
+        let Some(now) = places.get(c) else { continue };
+        if !place.is_plain || in_attributes(*c) {
+            continue;
+        }
+        // An anchor in the text is one of Markdown if a link goes to it.
+        if lost.contains("text like an anchor") {
+            continue;
+        }
+        assert!(place.formats == now.formats, "{c} has {:?}, not {:?}, {}", now.formats, place.formats, context());
+        assert!(place.blocks == now.blocks, "{c} is in {:?}, not {:?}, {}", now.blocks, place.blocks, context());
+    }
+}
+
+/// A body of only what the writer makes shows the same after it was read and written again.
+pub fn page_stays(storage: &str) {
+    let nodes = parse(storage, DEEPEST).unwrap_or_else(|| panic!("the input is not well-formed\n{storage}"));
+    let Some((markdown, lost)) = read_page(storage) else { return };
+    let Some(Body { text: body, .. }) = write_page(&markdown) else { return };
+    if lost.contains("text like an anchor") || known::changes(&nodes) {
+        return;
+    }
+    let after = parse(&body, usize::MAX - 1).unwrap_or_else(|| panic!("not well-formed\n{storage}\n{body}"));
+    same(storage, &nodes, &markdown, &body, &after);
+}
+
+fn same(from: &str, before: &[Node], markdown: &str, to: &str, after: &[Node]) {
+    let (want, got) = (shown(before), shown(after));
+    if want != got {
+        let place = want.iter().zip(&got).take_while(|(a, b)| a == b).count();
+        let near =
+            |parts: &[crate::shown::Part]| format!("{:?}", &parts[place.min(parts.len())..parts.len().min(place + 4)]);
+        panic!("not the same: want {}\ngot {}\n{from}\n---\n{markdown}\n---\n{to}", near(&want), near(&got));
+    }
+}
+
+/// What the writer made shows the same after it was read and written again.
+pub fn written_stays(markdown: &str) {
+    let Some(Body { text: body, lost, .. }) = write(markdown) else { return };
+    // An anchor in a title is lost, but not the links to it.
+    if lost.to_string().contains("title formatting") && body.contains("ac:anchor=") {
+        return;
+    }
+    let nodes = parse(&body, usize::MAX - 1).unwrap_or_else(|| panic!("not well-formed\n{markdown}\n{body}"));
+    if parse(&body, DEEPEST).is_none() {
+        drop(read(&body));
+        return;
+    }
+    let Some((again, lost)) = read_page(&body) else { return };
+    let Some(Body { text: second, .. }) = write_page(&again) else { return };
+    if lost.contains("text like an anchor") || known::changes(&nodes) {
+        return;
+    }
+    let after = parse(&second, usize::MAX - 1).unwrap_or_else(|| panic!("not well-formed\n{again}\n{second}"));
+    same(&body, &nodes, &again, &second, &after);
+    settles(&second);
+}
+
+/// The second time that a body is read and written again shows what the first one did.
+pub fn settles(storage: &str) {
+    let again = |storage: &str| {
+        let nodes = parse(storage, DEEPEST)?;
+        let (markdown, _) = read_page(storage)?;
+        let body = write_page(&markdown)?.text;
+        (!known::changes(&nodes)).then_some((nodes, body))
+    };
+    let Some((_, first)) = again(storage) else { return };
+    let Some((before, second)) = again(&first) else { return };
+    let after = parse(&second, usize::MAX - 1).unwrap_or_else(|| panic!("not well-formed\n{first}\n{second}"));
+    same(&format!("{storage}\n---\n{first}"), &before, "", &second, &after);
+}
+
+/// The path of a file in the Markdown is the one that the reader got, and there is no other, also not in what is known to
+/// change.
+pub fn files_stay(storage: &str) {
+    let Some(nodes) = parse(storage, DEEPEST) else { return };
+    let (given, asked) = (RefCell::new(HashSet::new()), RefCell::new(HashSet::new()));
+    let base = Url::parse("https://wiki.example.com").expect("URL");
+    let path_of = |name: &str| {
+        let path = name.ends_with(".svg").then(|| format!("img/{name}"))?;
+        given.borrow_mut().insert(path.clone());
+        Some(path)
+    };
+    let Ok(got) = storage_to_markdown(storage, &base, "DEV", &path_of) else { return };
+    let ask = |path: &str| {
+        asked.borrow_mut().insert(path.to_owned());
+        file(path)
+    };
+    if markdown_to_storage(&got.text, &ask).is_err() {
+        return;
+    }
+    let (given, asked) = (given.into_inner(), asked.into_inner());
+    let is_right = given == asked || asked.is_subset(&given) && known::changes(&nodes);
+    assert!(is_right, "asks for {asked:?}, not {given:?}\n{storage}\n---\n{}", got.text);
+}
