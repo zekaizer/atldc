@@ -5,6 +5,7 @@ use quick_xml::events::{BytesStart, Event};
 use url::Url;
 use url::form_urlencoded::byte_serialize;
 
+use crate::model::pixels;
 use crate::{Converted, Lost};
 
 /// The Markdown of a Confluence page. An error is a body that is not well-formed or nested too deep.
@@ -319,12 +320,12 @@ impl Writer<'_> {
                 let text = self.page_link(element);
                 push(out, &text);
             }
-            "img" => push(out, &format!("!{}", bracket(attribute("alt"), attribute("src")))),
+            "img" => push(out, &image(attribute("alt"), attribute("width"), attribute("src"))),
             "ac:image" => {
                 let (_, target) = self.resource(element);
                 let caption = element.child("ac:caption").map(|caption| self.line(&caption.children));
                 let label = caption.as_deref().or(element.attribute("ac:title")).unwrap_or(attribute("ac:alt"));
-                push(out, &format!("!{}", bracket(label, &target)));
+                push(out, &image(label, attribute("ac:width"), &target));
             }
             "ac:emoticon" => push(out, &format!(":{}:", attribute("ac:name"))),
             "time" if !attribute("datetime").is_empty() => push(out, attribute("datetime")),
@@ -551,6 +552,12 @@ fn bracket(label: &str, target: &str) -> String {
     }
 }
 
+/// The width is in the form of Obsidian, which `markdown_to_storage` and `markdown_to_wiki` accept.
+fn image(label: &str, width: &str, target: &str) -> String {
+    let width = pixels(width).map_or(String::new(), |width| format!("|{width}"));
+    format!("!{}", bracket(&format!("{label}{width}"), target))
+}
+
 fn longest_ticks(text: &str) -> usize {
     text.split(|c| c != '`').map(str::len).max().unwrap_or(0)
 }
@@ -735,8 +742,13 @@ mod tests {
     fn images_and_signs() {
         check(
             "<ac:image ac:width=\"9\" ac:alt=\"Alt\"><ri:attachment ri:filename=\"a.png\" /></ac:image>",
-            "![Alt](attachment:a.png)",
+            "![Alt|9](attachment:a.png)",
         );
+        check(
+            "<table><tbody><tr><td><img src=\"https://x.y/a.svg\" width=\"20.5px\"/></td></tr></tbody></table>",
+            "|  |\n| --- |\n| ![\\|21](https://x.y/a.svg) |",
+        );
+        check("<img src=\"https://x.y/a.png\" width=\"50%\" alt=\"A\"/>", "![A](https://x.y/a.png)");
         check(
             "<ac:image ac:title=\"Cap\"><ri:url ri:value=\"https://x.y/a.png\" /></ac:image>",
             "![Cap](https://x.y/a.png)",
