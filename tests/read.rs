@@ -1,153 +1,18 @@
 //! Runs the built binary against servers of the test's own. The answers have the shape that Jira 9.12 and
 //! Confluence 9.2 give.
 
+mod common;
+
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::Read;
 use std::net::TcpListener;
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::{Arc, Mutex};
-use std::thread;
+use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-const TOKEN: &str = "T0kenOfTheLabServer";
-
-struct Reply {
-    status: u16,
-    headers: Vec<(&'static str, String)>,
-    body: String,
-}
-
-fn ok(body: Value) -> Reply {
-    Reply { status: 200, headers: vec![("X-AUSERNAME", "kim".into())], body: body.to_string() }
-}
-
-fn status(status: u16, body: Value) -> Reply {
-    Reply { status, ..ok(body) }
-}
-
-impl Reply {
-    fn header(mut self, name: &'static str, value: &str) -> Self {
-        self.headers.retain(|(known, _)| *known != name);
-        self.headers.push((name, value.to_owned()));
-        self
-    }
-}
-
-struct Request {
-    line: String,
-    head: String,
-}
-
-struct Server {
-    url: String,
-    requests: Arc<Mutex<Vec<Request>>>,
-}
-
-impl Server {
-    fn start(answer: impl Fn(&str, usize) -> Reply + Send + 'static) -> Self {
-        Self::accept("http", answer, |stream, handle| handle(&mut { stream }))
-    }
-
-    /// `answer` gets the path with its query, and how many requests came before.
-    fn accept(
-        scheme: &str,
-        answer: impl Fn(&str, usize) -> Reply + Send + 'static,
-        wrap: impl Fn(std::net::TcpStream, &mut dyn FnMut(&mut dyn Stream)) + Send + 'static,
-    ) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
-        let url = format!("{scheme}://localhost:{}", listener.local_addr().expect("address").port());
-        let requests = Arc::new(Mutex::new(Vec::new()));
-        let seen = Arc::clone(&requests);
-        thread::spawn(move || {
-            for stream in listener.incoming() {
-                wrap(stream.expect("connection"), &mut |stream| serve(stream, &answer, &seen));
-            }
-        });
-        Self { url, requests }
-    }
-
-    fn lines(&self) -> Vec<String> {
-        self.requests.lock().expect("requests").iter().map(|r| r.line.clone()).collect()
-    }
-}
-
-trait Stream: Read + Write {}
-impl<T: Read + Write> Stream for T {}
-
-fn serve(stream: &mut dyn Stream, answer: &impl Fn(&str, usize) -> Reply, seen: &Mutex<Vec<Request>>) {
-    let mut head = String::new();
-    let mut reader = BufReader::new(&mut *stream);
-    while !head.ends_with("\r\n\r\n") {
-        // A client that refuses the certificate leaves without a request.
-        if !matches!(reader.read_line(&mut head), Ok(1..)) {
-            return;
-        }
-    }
-    let line = head.lines().next().expect("request line").trim_end_matches(" HTTP/1.1").to_owned();
-    let path = line.split_once(' ').expect("path").1.to_owned();
-    let mut seen = seen.lock().expect("requests");
-    let reply = answer(&path, seen.len());
-    seen.push(Request { line, head });
-    let mut out =
-        format!("HTTP/1.1 {} X\r\nConnection: close\r\nContent-Length: {}\r\n", reply.status, reply.body.len());
-    for (name, value) in reply.headers {
-        out += &format!("{name}: {value}\r\n");
-    }
-    let _ = stream.write_all(format!("{out}\r\n{}", reply.body).as_bytes());
-    let _ = stream.flush();
-}
-
-struct Out {
-    code: Option<i32>,
-    stdout: String,
-    stderr: String,
-}
-
-fn run(name: &str, config: &str, args: &[&str]) -> Out {
-    let home = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("read-{name}"));
-    fs::create_dir_all(home.join("atldc")).expect("config dir");
-    fs::write(home.join("atldc/config.toml"), config).expect("config");
-    let env = home.join("atldc/.env");
-    let tokens = "ATLDC_LAB_JIRA_TOKEN=T\nATLDC_LAB_CONFLUENCE_TOKEN=T\nATLDC_CORP_JIRA_TOKEN=OtherToken\n";
-    fs::write(&env, tokens.replace("=T\n", &format!("={TOKEN}\n"))).expect(".env");
-    fs::set_permissions(&env, fs::Permissions::from_mode(0o600)).expect("mode");
-    let out = Command::new(env!("CARGO_BIN_EXE_atldc"))
-        .args(args)
-        .env_clear()
-        .env("XDG_CONFIG_HOME", &home)
-        .output()
-        .expect("run");
-    let out = Out {
-        code: out.status.code(),
-        stdout: String::from_utf8(out.stdout).expect("utf-8"),
-        stderr: String::from_utf8(out.stderr).expect("utf-8"),
-    };
-    for text in [&out.stdout, &out.stderr] {
-        assert!(!text.contains(TOKEN) && !text.contains("OtherToken"), "a token is in the output: {text}");
-    }
-    out
-}
-
-fn lab(server: &Server) -> String {
-    format!("[servers.lab]\njira = \"{0}\"\nconfluence = \"{0}\"\n", server.url)
-}
-
-#[track_caller]
-fn done(out: &Out) {
-    assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""), "stdout: {}", out.stdout);
-}
-
-#[track_caller]
-fn failed(out: &Out, code: i32, words: &[&str]) {
-    assert_eq!(out.code, Some(code), "stderr: {}", out.stderr);
-    assert_eq!(out.stdout, "");
-    for word in words {
-        assert!(out.stderr.contains(word), "{word:?} not in stderr: {}", out.stderr);
-    }
-}
+use common::{Reply, Server, TOKEN, done, failed, lab, ok, run, status};
 
 fn issue() -> Value {
     let kim = json!({"name": "kim", "displayName": "Kim", "active": true});
