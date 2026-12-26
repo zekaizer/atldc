@@ -72,7 +72,7 @@ impl Line {
         Line { has_lines, ..Line::default() }
     }
 
-    /// `text` is that of HTML, where any white space is one space.
+    /// White space of any length and kind becomes one space. `exactly` keeps an ideographic space.
     pub fn text(&mut self, text: &str) {
         if text.starts_with(char::is_whitespace) {
             self.one_space();
