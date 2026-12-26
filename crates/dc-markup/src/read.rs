@@ -648,29 +648,32 @@ impl Writer<'_> {
             return self.flat(line, element.child("ac:rich-text-body").map_or(&[], |body| &body.children));
         }
         match element.name.as_str() {
-            "ul" | "ol" | "ac:task-list" => lost("list"),
-            "pre" => lost("code"),
-            "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => lost("heading"),
-            "blockquote" => lost("quote"),
-            "table" => lost("table"),
-            "hr" => lost("line"),
-            _ => {}
-        }
-        self.note(element);
-        match element.name.as_str() {
-            "ul" | "ol" | "ac:task-list" => self.flat_list(line, element, depth),
+            "ul" | "ol" | "ac:task-list" => {
+                lost("list");
+                self.flat_list(line, element, depth);
+            }
             "pre" => {
+                lost("code");
                 let mut code = String::new();
                 self.code_text(&mut code, children);
                 code_lines(line, &code);
             }
             "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+                lost("heading");
                 line.start(Style::Strong);
                 self.flat(line, children);
                 line.end();
             }
-            "hr" => line.text("---"),
+            "blockquote" => {
+                lost("quote");
+                self.flat(line, children);
+            }
+            "hr" => {
+                lost("line");
+                line.text("---");
+            }
             "table" => {
+                lost("table");
                 let (mut rows, mut outside) = (Vec::new(), Vec::new());
                 sort_out(element, &mut rows, &mut outside);
                 for node in outside {
@@ -687,6 +690,7 @@ impl Writer<'_> {
             }
             _ => self.formatted(line, element),
         }
+        self.note(element);
     }
 
     fn flat_list(&mut self, line: &mut Line, list: &Element, depth: usize) {
@@ -747,9 +751,6 @@ impl Writer<'_> {
             }
             Node::Element(element) => element,
         };
-        if is_block(node) {
-            return self.flat(line, std::slice::from_ref(node));
-        }
         if let Some(name) = element.macro_name() {
             return self.macro_inline(line, element, name);
         }
