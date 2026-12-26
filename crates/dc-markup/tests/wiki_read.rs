@@ -347,9 +347,8 @@ fn a_long_text_takes_no_longer_than_its_length() {
     ];
     std::thread::scope(|scope| {
         // The text after a piece can count for each of the pieces.
-        for (piece, end) in
-            pieces.map(|piece| (piece, "")).into_iter().chain([("<", "{{a@b.c>}}"), ("!a.png|", "{anchor:x}!")])
-        {
+        let with_end = [("<", "{{a@b.c>}}"), ("!a.png|", "{anchor:x}!"), ("\n{a", "}")];
+        for (piece, end) in pieces.map(|piece| (piece, "")).into_iter().chain(with_end) {
             scope.spawn(move || {
                 let text = piece.repeat(100_000 / piece.len()) + end;
                 let time = time(|| drop(convert(&text)));
