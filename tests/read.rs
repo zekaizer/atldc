@@ -721,6 +721,23 @@ fn a_closed_pipe_is_no_error() {
     assert_eq!((out.status.code(), String::from_utf8_lossy(&out.stderr).as_ref()), (Some(0), ""));
 }
 
+/// A full disk, for example. With the code 0 the caller would take a part of the output for all of it.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_output_that_cannot_be_written_is_an_error() {
+    let server = Server::start(|_, _| ok(page("1")));
+    run("full", &lab(&server), &["read", "page", "show", "1"]);
+    let out = Command::new(env!("CARGO_BIN_EXE_atldc"))
+        .args(["read", "page", "show", "1"])
+        .env("XDG_CONFIG_HOME", common::home("full"))
+        .stdout(fs::File::create("/dev/full").expect("/dev/full"))
+        .output()
+        .expect("run");
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{error}");
+    assert!(error.contains("cannot write the result"), "{error}");
+}
+
 #[test]
 fn a_private_ca_is_trusted_only_when_the_config_names_it() {
     let ca = rcgen::generate_simple_self_signed(["localhost".to_owned()]).expect("certificate");
