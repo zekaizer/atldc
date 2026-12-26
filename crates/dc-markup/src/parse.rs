@@ -880,7 +880,7 @@ impl Parser<'_> {
         let url = self.clean(&link.url);
         match self.target(&url) {
             Ok((to, name)) => {
-                let line = if line.is_empty() { vec![Inline::Text(name)] } else { line };
+                let line = if line.is_empty() { vec![Inline::Text(name)] } else { self.unlinked(line) };
                 content.push(Inline::Link { to, title: self.clean(&link.title), content: line });
             }
             // `<std::string>` is a link by the rules of Markdown.
@@ -894,6 +894,22 @@ impl Parser<'_> {
                 line.into_iter().for_each(|inline| content.push(inline));
             }
         }
+    }
+
+    /// The text of a link without the links in it. Markdown has only addresses in angle brackets there.
+    fn unlinked(&mut self, line: Vec<Inline>) -> Vec<Inline> {
+        let mut found = Vec::new();
+        for inline in line {
+            match inline {
+                Inline::Link { content, .. } => {
+                    self.lost.add("link in a link");
+                    found.extend(content);
+                }
+                Inline::Styled(style, line) => found.push(Inline::Styled(style, self.unlinked(line))),
+                inline => found.push(inline),
+            }
+        }
+        found
     }
 
     /// With what a link shows that has no text of its own. An error is what is lost with the link.

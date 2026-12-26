@@ -1592,5 +1592,11 @@
         "<svg xmlns=\"http://www.w3.org/2000/svg\" a=\"b\"></svg>"
       ]
     ]
+  },
+  {
+    "name": "link-in-a-link",
+    "markdown": "[a <https://x.y/> *<b@x.y>*](https://z.y) [<https://x.y/>](c.md)",
+    "storage": "<p><a href=\"https://z.y\">a https://x.y/ <em>b@x.y</em></a> <a href=\"https://x.y/\">https://x.y/</a></p>",
+    "lost": "link in a link (2), relative link"
   }
 ]
