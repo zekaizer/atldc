@@ -606,12 +606,14 @@ impl Writer<'_> {
             nodes.next().filter(|first| nodes.all(|align| align == *first)).flatten()
         };
         let align = alignment(cell).or_else(of_paragraphs);
-        let around = std::mem::replace(&mut self.around, if is_bold { vec![Style::Strong] } else { Vec::new() });
+        self.around.extend(is_bold.then_some(Style::Strong));
         let mut line = self.new_line();
         (self.place, self.alignment) = ("a table cell", align);
         self.flat(&mut line, &cell.children);
         (self.place, self.alignment) = ("", None);
-        self.around = around;
+        if is_bold {
+            self.around.pop();
+        }
         (self.written(&finish(line), Role::Cell), align)
     }
 
@@ -1686,6 +1688,10 @@ mod tests {
             "<table><tbody><tr><th>A</th><th colspan=\"2\">B</th></tr><tr><td rowspan=\"2\">a</td><td>b</td><td>c</td></tr><tr><td>d</td><td>e</td></tr></tbody></table>",
             "| A | B |  |\n| --- | --- | --- |\n| a | b | c |\n|  | d | e |",
             &[("merged cell", 2)],
+        );
+        check(
+            "<em><table><tbody><tr><th>A</th><td>1</td></tr></tbody></table></em>",
+            "|  |  |\n| --- | --- |\n| _**A**_ | *1* |",
         );
     }
 
