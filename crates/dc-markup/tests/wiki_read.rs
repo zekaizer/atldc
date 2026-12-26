@@ -377,3 +377,17 @@ fn deep_nesting_is_read() {
         assert!(to_wiki(&markdown).contains('a'), "{}", &wiki[..40]);
     }
 }
+
+/// A name in other capitals does not end a macro, so a quote can be in a quote. With too many levels around it, the sign
+/// of a list is text.
+#[test]
+fn deep_macros_in_lists_are_read() {
+    let capitals = |bits: u32| {
+        let letter = |(i, c): (usize, char)| if bits >> i & 1 == 1 { c.to_ascii_uppercase() } else { c };
+        format!("{{{}}}", "quote".chars().enumerate().map(letter).collect::<String>())
+    };
+    let starts: String = (0..32).map(|bits| format!("** b {}\n", capitals(bits))).collect();
+    let ends: String = (0..32).rev().map(capitals).collect();
+    let wiki = to_wiki(&convert(&format!("{starts}a{ends}")).text);
+    assert!(wiki.contains('a') && !wiki.contains('-'), "{wiki}");
+}

@@ -2140,7 +2140,9 @@ mod tests {
         for storage in ["<p>a", "<p>a</b>", "a &nosuch; b", "<p a=\"&nosuch;\">x</p>", &"<div>".repeat(100_000)] {
             assert!(convert(storage).is_err(), "{}", &storage[..storage.len().min(40)]);
         }
-        let deep = format!("{}x{}", "<div>".repeat(100_000), "</div>".repeat(100_000));
-        assert!(convert(&deep).is_err());
+        for levels in [1_000, 100_000] {
+            let deep = format!("{}x{}", "<div>".repeat(levels), "</div>".repeat(levels));
+            assert!(convert(&deep).is_err(), "{levels}");
+        }
     }
 }

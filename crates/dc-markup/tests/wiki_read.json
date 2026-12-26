@@ -150,6 +150,12 @@
     "lost": ""
   },
   {
+    "name": "list-with-too-many-levels",
+    "wiki": "*********** a",
+    "markdown": "-\n  -\n    -\n      -\n        -\n          -\n            -\n              -\n                -\n                  - a",
+    "lost": "list level"
+  },
+  {
     "name": "code-in-an-item",
     "wiki": "# a\n{code:bash}\nls\n\nid\n{code}\nb\n# c",
     "markdown": "1. a\n   ```bash\n   ls\n\n   id\n   ```\n   b\n2. c",
