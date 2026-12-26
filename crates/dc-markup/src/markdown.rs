@@ -407,8 +407,9 @@ fn bits(pieces: &[Piece], role: Role) -> Vec<(Bit<'_>, usize)> {
     for (i, piece) in pieces.iter().enumerate() {
         match piece {
             Piece::Text(text) => bits.push((Bit::Text(text), link)),
-            // In a cell the first backslash would escape the second one, and the bar end the cell.
-            Piece::Code(text) if role == Role::Cell && text.contains("\\|") => {
+            // In a cell the first backslash would escape the second one, and the bar end the cell. In a link the bracket
+            // would make it a definition, and nothing in code can be escaped.
+            Piece::Code(text) if role == Role::Cell && text.contains("\\|") || link > 0 && text.contains("]:") => {
                 bits.push((Bit::Mark("<code>", true), link));
                 bits.push((Bit::Text(text), link));
                 bits.push((Bit::Mark("</code>", false), link));

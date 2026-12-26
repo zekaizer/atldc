@@ -1423,6 +1423,12 @@ mod tests {
     }
 
     #[test]
+    fn a_code_in_a_link_starts_no_definition() {
+        check("<p><a href=\"https://x.y\"><code>a]:b</code></a></p>", "[<code>a\\]:b</code>](https://x.y)");
+        check("<p><a href=\"https://x.y\">^<code>a[b]:c</code></a></p>", "[\\^<code>a[b]:c</code>](https://x.y)");
+    }
+
+    #[test]
     fn a_text_with_formats_starts_no_footnote() {
         check("<p>[^a<strong>b</strong>]: c d</p>", "\\[^a**b**]: c d");
         check("<p>a<br/>[^<code>b</code>]: c</p>", "a\n\\[^`b`]: c");
