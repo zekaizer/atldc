@@ -1152,6 +1152,8 @@ pub(crate) fn document(parts: &[Part]) -> String {
     let text = join(parts, false);
     match text.strip_prefix('\u{feff}') {
         Some(rest) => format!("&#65279;{rest}"),
+        // Viewers hide what is between two of these at the start of a file.
+        None if matches!(parts.first(), Some(Part { shape: Shape::Rule, .. })) => text.replacen("---", "***", 1),
         None => text,
     }
 }

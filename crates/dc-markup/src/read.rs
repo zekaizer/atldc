@@ -1444,6 +1444,13 @@ mod tests {
         check("<ul><li><br/></li><li><p>a</p></li><li><p>b</p></li></ul>", "-\n\n- a\n\n- b");
     }
 
+    /// Between two `---` the text would be the properties of the file, which a viewer does not show.
+    #[test]
+    fn a_line_at_the_start_begins_no_properties() {
+        check("<hr/><p>a: b</p><hr/><p>c</p>", "***\n\na: b\n\n---\n\nc");
+        check("<p>a</p><hr/>", "a\n\n---");
+    }
+
     /// Without a blank line or a marker of another kind, the parser takes them for one block.
     #[test]
     fn blocks_next_to_each_other() {
