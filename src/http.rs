@@ -214,9 +214,19 @@ impl<'a> Client<'a> {
         if header(response, "X-AUSERNAME").is_some_and(|user| user != "anonymous") {
             return Ok(true);
         }
-        let mut me = self.send(&self.me())?;
-        let user: Option<Value> = me.body_mut().read_to_vec().ok().and_then(|body| serde_json::from_slice(&body).ok());
-        Ok(me.status() == 200 && user.is_some_and(|user| user.is_object() && user["type"] != "anonymous"))
+        let me = self.patiently(|| self.send(&self.me()))?;
+        let user = match me.status().as_u16() {
+            401 | 403 => return Ok(false),
+            404 => Value::Null,
+            _ => self.answer(me)?,
+        };
+        // Confluence has a `type`, Jira a `name`.
+        if !user["type"].is_string() && !user["name"].is_string() {
+            let message =
+                format!("server {} does not say who the user is; is {} the right URL?", self.server, self.base);
+            return Err(Failure::new(Failure::OTHER, message));
+        }
+        Ok(user["type"] != "anonymous")
     }
 
     fn unreachable(&self, error: &ureq::Error) -> Failure {

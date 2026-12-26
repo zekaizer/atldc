@@ -554,6 +554,28 @@ fn a_proxy_may_drop_the_user_name() {
     done(&run("proxy", &lab(&server), &["read", "page", "show", "1"]));
 }
 
+/// The server is asked for the user when an answer does not name one, and that can fail without a wrong token.
+#[test]
+fn a_user_that_cannot_be_asked_for_is_not_a_refused_token() {
+    let cases: [(u16, &str, i32, &[&str]); 5] = [
+        (429, "{}", 5, &["rate limit"]),
+        (503, "{}", 1, &["503"]),
+        // Nothing of the product is at the base URL: its context path is missing in the config.
+        (404, "<html>Not found</html>", 1, &["right URL"]),
+        (200, "<html>Welcome</html>", 1, &["not JSON", "right URL"]),
+        (200, "{\"code\": \"E401\", \"message\": \"Log in\"}", 1, &["right URL"]),
+    ];
+    for (code, body, exit, words) in cases {
+        let server = Server::start(move |path, _| {
+            let user = || Reply { body: body.into(), ..status(code, json!(0)) }.header("Retry-After", "0");
+            let mut reply = if path.ends_with("/current") { user() } else { ok(page("1")) };
+            reply.headers.retain(|(name, _)| *name != "X-AUSERNAME");
+            reply
+        });
+        failed(&run("no-user", &lab(&server), &["read", "page", "show", "1"]), exit, words);
+    }
+}
+
 #[test]
 fn each_failure_has_its_code_and_the_words_of_the_server() {
     let cases: [(u16, Value, i32, &[&str]); 5] = [
