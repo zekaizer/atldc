@@ -38,13 +38,9 @@ table of contents, only on the server, and Markdown has no colours and no merged
 7. **quick-xml parses the storage format.** It accepts the undeclared prefixes `ac:` and `ri:` and
    knows the HTML entities. For wiki markup the crate has a parser of its own, which follows what
    Jira 9.12 draws.
-8. **Each line of a body of an issue starts with `> `**, but not in a file that `--save` writes.
-   Anyone who can comment could else go on with a comment of someone else. If a line has a number, a
-   closing parenthesis and a year in this order, as the heading of a comment does, the heading above
-   the body says that it is none. A field with a short value is always one line. Asked who had
-   approved an issue with a forged approval, Claude Haiku believed it in 23 of 30 answers without
-   this, in 15 with the `> ` alone, in none with both, and in 5 where the forged line avoided the
-   check.
+8. **Each line of a body of an issue starts with `> `**, but not in a file that `--save` writes, and
+   a field with a short value is always one line. Anyone who can write in an issue could else go on
+   with a comment of someone else.
 
 ## Consequences
 
@@ -56,6 +52,9 @@ table of contents, only on the server, and Markdown has no colours and no merged
 
 ## Alternatives rejected
 
+- **A warning above a text that looks like it has a forged comment.** Claude Haiku believed fewer
+  forged approvals with it, but it is a guess: each form that it did not know passed, and the same
+  text of an issue should not read differently because of a pattern.
 - **The body as stored.** Nothing is lost, but a page has about three times the length, and an issue
   is in a language that atldc does not take.
 - **The view that Confluence renders.** It draws the macros, but it is longer than the stored form

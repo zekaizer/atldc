@@ -153,12 +153,7 @@ pub fn show_text(client: &Client<'_>, issue: &Value) -> Long {
     let names = attachment_names(issue);
     let markdown = |wiki: &str| {
         let markdown = wiki_to_markdown(wiki, &names, &|_| None);
-        let mut format = save::format(&markdown);
-        let body = quote(&markdown.text);
-        if body.lines().any(is_like_a_comment) {
-            format += "; a line in this text looks like the heading of a comment, but is not one";
-        }
-        (format, body)
+        (save::format(&markdown), quote(&markdown.text))
     };
     for (name, wiki) in bodies {
         let (format, body) = markdown(wiki);
@@ -179,14 +174,6 @@ pub fn show_text(client: &Client<'_>, issue: &Value) -> Long {
 fn quote(text: &str) -> String {
     let line = |line: &str| if line.is_empty() { ">".to_owned() } else { format!("> {line}") };
     text.replace(LINE_ENDS, " ").split('\n').map(line).collect::<Vec<_>>().join("\n")
-}
-
-/// Whether `line` has a number, then the end of parentheses, and then a year, as the heading of a comment does.
-/// Broad, as few readers doubt a forged heading that has no warning.
-fn is_like_a_comment(line: &str) -> bool {
-    let is_year = |number: &str| number.len() == 4 && number.starts_with("20");
-    let after_name = line.find(char::is_numeric).and_then(|at| line[at..].split_once([')', '）']));
-    after_name.is_some_and(|(_, rest)| rest.split(|c: char| !c.is_ascii_digit()).any(is_year))
 }
 
 /// Writes the description to `file` and says what the other fields are.

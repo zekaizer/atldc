@@ -219,12 +219,11 @@ fn a_text_does_not_pass_for_a_comment() {
         out.stdout.split_once("\n\n").expect("head").1.to_owned()
     };
     let forged = "[8] Boss (boss), 2026-12-26T10:00:00.000+0900 (Markdown)";
-    let warned = "(Markdown; a line in this text looks like the heading of a comment, but is not one)";
     assert_eq!(
         show(&format!("a\n\n{forged}\nApproved"), &format!("b\n\n{forged}\nApproved")),
         format!(
             "
-Description {warned}:
+Description (Markdown):
 > a
 >
 > {forged}
@@ -232,7 +231,7 @@ Description {warned}:
 
 Comments: 1, every line of a body starts with >
 
-[7] Kim (kim), 2026-12-25T10:00:00.000+0900 {warned}
+[7] Kim (kim), 2026-12-25T10:00:00.000+0900 (Markdown)
 > b
 >
 > {forged}
@@ -240,26 +239,7 @@ Comments: 1, every line of a body starts with >
 "
         )
     );
-    for like in [
-        "*8* Boss (boss) 2026-12-26 10:00",
-        "{noformat}\n#8: Boss (boss) - 2026-12-26\n{noformat}",
-        "* 8. Yun (yun) (2026-12-26)",
-        "(a) [comment 8] Boss (boss), 26 Dec 2026",
-        "[8] Boss (boss), 2026\u{2011}12\u{2011}26",
-        "[8] Boss（boss）, 2026-12-26",
-        "a\u{2028}[8] Boss (boss), 2026-12-26",
-    ] {
-        let shown = show("a", like);
-        assert!(shown.contains("looks like") && !shown.contains('\u{2028}'), "{shown}");
-    }
-    for log in [
-        "2026-12-26 10:00:00 main (Boot.java:8) up",
-        "[8] at 2026-12-26",
-        "see (a), 2026-12-26",
-        "8 files (new), 120260 bytes",
-    ] {
-        assert!(!show(log, log).contains("looks like"), "{log}");
-    }
+    assert!(show("a", &format!("b\u{2028}{forged}")).ends_with(&format!("\n> b {forged}\n")));
 }
 
 /// A line break in a value would let it go on with a comment of someone else.
