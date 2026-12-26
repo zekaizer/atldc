@@ -11,6 +11,11 @@ pub enum Block {
         text: String,
     },
     Quote(Vec<Block>),
+    Callout {
+        kind: Kind,
+        title: Vec<Inline>,
+        body: Vec<Block>,
+    },
     List {
         ordered: bool,
         items: Vec<Vec<Block>>,
@@ -22,6 +27,19 @@ pub enum Block {
         rows: Vec<Vec<Cell>>,
     },
     Rule,
+    /// The notes that `Inline::Footnote` refers to, from number 1. Only the last block of a text can be this.
+    Footnotes(Vec<Vec<Block>>),
+}
+
+/// Named as the macros of Confluence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Info,
+    Tip,
+    Note,
+    Warning,
+    Panel,
+    Expand,
 }
 
 #[derive(Debug)]
@@ -45,11 +63,45 @@ pub enum Inline {
     Code(String),
     Break,
     Styled(Style, Vec<Inline>),
-    /// The URL is absolute and has no white space.
     Link {
-        url: String,
+        to: Target,
+        /// Empty if there is none.
+        title: String,
         content: Vec<Inline>,
     },
+    Image {
+        from: Source,
+        alt: String,
+        /// Empty if there is none.
+        title: String,
+    },
+    /// A place that a link of the same text can go to.
+    Anchor(String),
+    Footnote {
+        number: usize,
+        /// Of several references to one note, the first.
+        first: bool,
+    },
+}
+
+#[derive(Debug)]
+pub enum Target {
+    /// Absolute, with one of the schemes that both servers keep, and without white space.
+    Url(String),
+    /// A heading of the same text: what it says, and how many earlier headings say the same.
+    Heading { text: String, earlier: usize },
+    /// The name of an `Inline::Anchor`.
+    Anchor(String),
+    /// The file name of an attachment.
+    Attachment(String),
+}
+
+#[derive(Debug)]
+pub enum Source {
+    /// As `Target::Url`.
+    Url(String),
+    /// The file name of an attachment.
+    Attachment(String),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -57,4 +109,20 @@ pub enum Style {
     Strong,
     Emphasis,
     Deleted,
+    Underlined,
+    Subscript,
+    Superscript,
+    Small,
+}
+
+/// What a line says without its marks. A line break is a space, and an image is its `alt` text.
+pub fn plain(line: &[Inline]) -> String {
+    let text = line.iter().map(|inline| match inline {
+        Inline::Text(text) | Inline::Code(text) => text.clone(),
+        Inline::Break => " ".to_owned(),
+        Inline::Styled(_, line) | Inline::Link { content: line, .. } => plain(line),
+        Inline::Image { alt, .. } => alt.clone(),
+        Inline::Anchor(_) | Inline::Footnote { .. } => String::new(),
+    });
+    text.collect()
 }

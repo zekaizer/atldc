@@ -394,5 +394,539 @@
     "markdown": " \n\n",
     "storage": "",
     "lost": ""
+  },
+  {
+    "name": "link-heading",
+    "markdown": "## 설치 방법 (1.2)\n\n[보기](#설치-방법-12)",
+    "storage": "<h2>설치 방법 (1.2)</h2><p><ac:link ac:anchor=\"설치 방법 (1.2)\"><ac:link-body>보기</ac:link-body></ac:link></p>",
+    "lost": ""
+  },
+  {
+    "name": "link-heading-duplicate",
+    "markdown": "## 개요\n\n## 개요\n\n[첫째](#개요) [둘째](#개요-1)",
+    "storage": "<h2>개요</h2><h2>개요</h2><p><ac:link ac:anchor=\"개요\"><ac:link-body>첫째</ac:link-body></ac:link> <ac:link ac:anchor=\"개요.1\"><ac:link-body>둘째</ac:link-body></ac:link></p>",
+    "lost": ""
+  },
+  {
+    "name": "link-heading-markup",
+    "markdown": "## `a_b` *쓰기*\n\n[보기](#a_b-쓰기)",
+    "storage": "<h2><code>a_b</code> <em>쓰기</em></h2><p><ac:link ac:anchor=\"a_b 쓰기\"><ac:link-body>보기</ac:link-body></ac:link></p>",
+    "lost": ""
+  },
+  {
+    "name": "link-heading-missing",
+    "markdown": "[보기](#없는-제목)",
+    "storage": "<p>보기</p>",
+    "lost": "link to a missing heading"
+  },
+  {
+    "name": "image-web",
+    "markdown": "![대체 \"글\"](https://example.invalid/a.png?b&c)",
+    "storage": "<p><ac:image ac:alt=\"대체 &quot;글&quot;\"><ri:url ri:value=\"https://example.invalid/a.png?b&amp;c\" /></ac:image></p>",
+    "lost": ""
+  },
+  {
+    "name": "image-title",
+    "markdown": "![a](https://example.invalid/a.png \"캡션\")",
+    "storage": "<p><ac:image ac:alt=\"a\" ac:title=\"캡션\"><ri:url ri:value=\"https://example.invalid/a.png\" /></ac:image></p>",
+    "lost": ""
+  },
+  {
+    "name": "image-in-link",
+    "markdown": "[![a](https://example.invalid/a.png)](https://example.invalid/)",
+    "storage": "<p><a href=\"https://example.invalid/\"><ac:image ac:alt=\"a\"><ri:url ri:value=\"https://example.invalid/a.png\" /></ac:image></a></p>",
+    "lost": ""
+  },
+  {
+    "name": "image-relative",
+    "markdown": "앞 ![구조도](img/a.png) 뒤",
+    "storage": "<p>앞 구조도 뒤</p>",
+    "lost": "relative image"
+  },
+  {
+    "name": "image-data",
+    "markdown": "![점](data:image/png;base64,iVBORw0KGgo=)",
+    "storage": "<p>점</p>",
+    "lost": "data image"
+  },
+  {
+    "name": "footnotes",
+    "markdown": "가[^x] 나[^y] 다[^x]\n\n[^x]: 설명\n[^y]: 둘째\n\n    문단",
+    "storage": "<p>가<ac:structured-macro ac:name=\"anchor\"><ac:parameter ac:name=\"\">fnref-1</ac:parameter></ac:structured-macro><ac:link ac:anchor=\"fn-1\"><ac:link-body><sup>[1]</sup></ac:link-body></ac:link> 나<ac:structured-macro ac:name=\"anchor\"><ac:parameter ac:name=\"\">fnref-2</ac:parameter></ac:structured-macro><ac:link ac:anchor=\"fn-2\"><ac:link-body><sup>[2]</sup></ac:link-body></ac:link> 다<ac:link ac:anchor=\"fn-1\"><ac:link-body><sup>[1]</sup></ac:link-body></ac:link></p><hr /><ol><li><p><ac:structured-macro ac:name=\"anchor\"><ac:parameter ac:name=\"\">fn-1</ac:parameter></ac:structured-macro>설명 <ac:link ac:anchor=\"fnref-1\"><ac:link-body>↩</ac:link-body></ac:link></p></li><li><p><ac:structured-macro ac:name=\"anchor\"><ac:parameter ac:name=\"\">fn-2</ac:parameter></ac:structured-macro>둘째</p><p>문단 <ac:link ac:anchor=\"fnref-2\"><ac:link-body>↩</ac:link-body></ac:link></p></li></ol>",
+    "lost": ""
+  },
+  {
+    "name": "html-inline",
+    "markdown": "H<sub>2</sub>O x<sup>2</sup> <u>a</u> <b>b</b> <i>c</i> <s>d</s> <small>e</small> f<br>g",
+    "storage": "<p>H<sub>2</sub>O x<sup>2</sup> <u>a</u> <strong>b</strong> <em>c</em> <del>d</del> <small>e</small> f<br />g</p>",
+    "lost": ""
+  },
+  {
+    "name": "html-kbd",
+    "markdown": "<kbd>Ctrl</kbd>+<kbd>C</kbd>",
+    "storage": "<p><code>Ctrl</code>+<code>C</code></p>",
+    "lost": ""
+  },
+  {
+    "name": "html-mark",
+    "markdown": "a <mark>b</mark>",
+    "storage": "<p>a b</p>",
+    "lost": "<mark>"
+  },
+  {
+    "name": "html-details",
+    "markdown": "<details>\n<summary>제목</summary>\n\n- a\n\n</details>",
+    "storage": "<ac:structured-macro ac:name=\"expand\"><ac:parameter ac:name=\"title\">제목</ac:parameter><ac:rich-text-body><ul><li>a</li></ul></ac:rich-text-body></ac:structured-macro>",
+    "lost": ""
+  },
+  {
+    "name": "html-details-one-block",
+    "markdown": "<details><summary>제목</summary>a &lt; b</details>",
+    "storage": "<ac:structured-macro ac:name=\"expand\"><ac:parameter ac:name=\"title\">제목</ac:parameter><ac:rich-text-body><p>a &lt; b</p></ac:rich-text-body></ac:structured-macro>",
+    "lost": ""
+  },
+  {
+    "name": "html-details-no-summary",
+    "markdown": "<details>\n\na\n\n</details>",
+    "storage": "<ac:structured-macro ac:name=\"expand\"><ac:rich-text-body><p>a</p></ac:rich-text-body></ac:structured-macro>",
+    "lost": ""
+  },
+  {
+    "name": "html-div",
+    "markdown": "<div align=\"center\">\n\n**a**\n\n</div>",
+    "storage": "<p><strong>a</strong></p>",
+    "lost": "<div>"
+  },
+  {
+    "name": "html-comment",
+    "markdown": "a <!-- b --> c",
+    "storage": "<p>a  c</p>",
+    "lost": "HTML comment"
+  },
+  {
+    "name": "html-script",
+    "markdown": "<script>alert(1)</script>\n\na",
+    "storage": "<p>a</p>",
+    "lost": "<script>"
+  },
+  {
+    "name": "callout-info",
+    "markdown": "> [!info] 제목\n> 본문",
+    "storage": "<ac:structured-macro ac:name=\"info\"><ac:parameter ac:name=\"title\">제목</ac:parameter><ac:rich-text-body><p>본문</p></ac:rich-text-body></ac:structured-macro>",
+    "lost": ""
+  },
+  {
+    "name": "callout-tip",
+    "markdown": "> [!tip]\n> a",
+    "storage": "<ac:structured-macro ac:name=\"tip\"><ac:rich-text-body><p>a</p></ac:rich-text-body></ac:structured-macro>",
+    "lost": ""
+  },
+  {
+    "name": "callout-note",
+    "markdown": "> [!note] A & B\n> a",
+    "storage": "<ac:structured-macro ac:name=\"note\"><ac:parameter ac:name=\"title\">A &amp; B</ac:parameter><ac:rich-text-body><p>a</p></ac:rich-text-body></ac:structured-macro>",
+    "lost": ""
+  },
+  {
+    "name": "callout-warning",
+    "markdown": "> [!warning] W\n> - a\n>\n> > [!info] I\n> > b",
+    "storage": "<ac:structured-macro ac:name=\"warning\"><ac:parameter ac:name=\"title\">W</ac:parameter><ac:rich-text-body><ul><li>a</li></ul><ac:structured-macro ac:name=\"info\"><ac:parameter ac:name=\"title\">I</ac:parameter><ac:rich-text-body><p>b</p></ac:rich-text-body></ac:structured-macro></ac:rich-text-body></ac:structured-macro>",
+    "lost": ""
+  },
+  {
+    "name": "callout-panel",
+    "markdown": "> [!panel] P\n> a",
+    "storage": "<ac:structured-macro ac:name=\"panel\"><ac:parameter ac:name=\"title\">P</ac:parameter><ac:rich-text-body><p>a</p></ac:rich-text-body></ac:structured-macro>",
+    "lost": ""
+  },
+  {
+    "name": "callout-expand",
+    "markdown": "> [!expand] E\n> a\n>\n> ```sh\n> ls\n> ```",
+    "storage": "<ac:structured-macro ac:name=\"expand\"><ac:parameter ac:name=\"title\">E</ac:parameter><ac:rich-text-body><p>a</p><ac:structured-macro ac:name=\"code\"><ac:parameter ac:name=\"language\">sh</ac:parameter><ac:plain-text-body><![CDATA[ls]]></ac:plain-text-body></ac:structured-macro></ac:rich-text-body></ac:structured-macro>",
+    "lost": ""
+  },
+  {
+    "name": "callout-title-markup",
+    "markdown": "> [!info] a `b`\n> c",
+    "storage": "<ac:structured-macro ac:name=\"info\"><ac:rich-text-body><p><strong>a <code>b</code></strong></p><p>c</p></ac:rich-text-body></ac:structured-macro>",
+    "lost": ""
+  },
+  {
+    "name": "callout-empty",
+    "markdown": "> [!info] 제목만",
+    "storage": "<ac:structured-macro ac:name=\"info\"><ac:parameter ac:name=\"title\">제목만</ac:parameter><ac:rich-text-body /></ac:structured-macro>",
+    "lost": ""
+  },
+  {
+    "name": "callout-unknown",
+    "markdown": "> [!madeup] a\n> b",
+    "storage": "<blockquote><p>[!madeup] a<br />b</p></blockquote>",
+    "lost": ""
+  },
+  {
+    "name": "callout-github",
+    "markdown": "> [!IMPORTANT]\n> a\n\n> [!CAUTION]\n> b",
+    "storage": "<ac:structured-macro ac:name=\"note\"><ac:rich-text-body><p>a</p></ac:rich-text-body></ac:structured-macro><ac:structured-macro ac:name=\"warning\"><ac:rich-text-body><p>b</p></ac:rich-text-body></ac:structured-macro>",
+    "lost": ""
+  },
+  {
+    "name": "read-macro",
+    "markdown": "[macro toc] [macro jira: key=A-1, server=x]",
+    "storage": "<p>[macro toc] [macro jira: key=A-1, server=x]</p>",
+    "lost": "macro jira, macro toc"
+  },
+  {
+    "name": "read-anchor",
+    "markdown": "{#here}여기 [이동](#here)",
+    "storage": "<p><ac:structured-macro ac:name=\"anchor\"><ac:parameter ac:name=\"\">here</ac:parameter></ac:structured-macro>여기 <ac:link ac:anchor=\"here\"><ac:link-body>이동</ac:link-body></ac:link></p>",
+    "lost": ""
+  },
+  {
+    "name": "read-attachment-image",
+    "markdown": "![그림](<attachment:a b.png>)",
+    "storage": "<p><ac:image ac:alt=\"그림\"><ri:attachment ri:filename=\"a b.png\" /></ac:image></p>",
+    "lost": "attachment a b.png"
+  },
+  {
+    "name": "read-attachment-link",
+    "markdown": "[파일](attachment:a.pdf)",
+    "storage": "<p><ac:link><ri:attachment ri:filename=\"a.pdf\" /><ac:link-body>파일</ac:link-body></ac:link></p>",
+    "lost": "attachment a.pdf"
+  },
+  {
+    "name": "link-heading-as-it-is",
+    "markdown": "## 설치 방법 (1.2)\n\n[보기](<#설치 방법 (1.2)>)",
+    "storage": "<h2>설치 방법 (1.2)</h2><p><ac:link ac:anchor=\"설치 방법 (1.2)\"><ac:link-body>보기</ac:link-body></ac:link></p>",
+    "lost": ""
+  },
+  {
+    "name": "link-heading-below",
+    "markdown": "[보기](#a-b)\n\n## A & \"B\"\n\n[없음](#A-B)",
+    "storage": "<p>보기</p><h2>A &amp; &quot;B&quot;</h2><p>없음</p>",
+    "lost": "link to a missing heading (2)"
+  },
+  {
+    "name": "link-heading-with-signs",
+    "markdown": "[보기](#a--b)\n\n## A & \"B\"",
+    "storage": "<p><ac:link ac:anchor=\"A &amp; &quot;B&quot;\"><ac:link-body>보기</ac:link-body></ac:link></p><h2>A &amp; &quot;B&quot;</h2>",
+    "lost": ""
+  },
+  {
+    "name": "link-heading-without-text",
+    "markdown": "# 하나\n\n[](#하나)",
+    "storage": "<h1>하나</h1><p><ac:link ac:anchor=\"하나\"><ac:link-body>하나</ac:link-body></ac:link></p>",
+    "lost": ""
+  },
+  {
+    "name": "link-heading-third-of-its-name",
+    "markdown": "# a\n\n# b\n\n> # a\n\n# a\n\n[x](#a-2)",
+    "storage": "<h1>a</h1><h1>b</h1><blockquote><h1>a</h1></blockquote><h1>a</h1><p><ac:link ac:anchor=\"a.2\"><ac:link-body>x</ac:link-body></ac:link></p>",
+    "lost": ""
+  },
+  {
+    "name": "link-heading-title",
+    "markdown": "# a\n\n[x](#a \"t\")",
+    "storage": "<h1>a</h1><p><ac:link ac:anchor=\"a\"><ac:link-body>x</ac:link-body></ac:link></p>",
+    "lost": "link title"
+  },
+  {
+    "name": "anchor-that-nothing-links-to",
+    "markdown": "{#here}여기 {#if x}",
+    "storage": "<p>{#here}여기 {#if x}</p>",
+    "lost": ""
+  },
+  {
+    "name": "anchor-with-a-space",
+    "markdown": "## {#p 1}제목\n\n{# [이동](<#p 1>) {#p",
+    "storage": "<h2><ac:structured-macro ac:name=\"anchor\"><ac:parameter ac:name=\"\">p 1</ac:parameter></ac:structured-macro>제목</h2><p>{# <ac:link ac:anchor=\"p 1\"><ac:link-body>이동</ac:link-body></ac:link> {#p</p>",
+    "lost": ""
+  },
+  {
+    "name": "anchor-in-code",
+    "markdown": "`{#here}` [이동](#here)",
+    "storage": "<p><code>{#here}</code> 이동</p>",
+    "lost": "link to a missing heading"
+  },
+  {
+    "name": "image-other-schemes",
+    "markdown": "![a](file:///x.png) ![b](//example.invalid/b.png) ![](ftp://x/y)",
+    "storage": "<p>a b </p>",
+    "lost": "image file:, image ftp:, relative image"
+  },
+  {
+    "name": "image-without-alt",
+    "markdown": "![](https://example.invalid/a.png)",
+    "storage": "<p><ac:image><ri:url ri:value=\"https://example.invalid/a.png\" /></ac:image></p>",
+    "lost": ""
+  },
+  {
+    "name": "image-alt-markup",
+    "markdown": "![10~20 30~40 **b** `c` <i> [d](https://x.y/)[^1]](a.png)\n\n[^1]: e",
+    "storage": "<p>10~20 30~40 b c &lt;i&gt; d[^1]</p>",
+    "lost": "relative image, unused footnote"
+  },
+  {
+    "name": "attachment-link-without-text",
+    "markdown": "[](<attachment:a b.pdf>) [x](attachment:)",
+    "storage": "<p><ac:link><ri:attachment ri:filename=\"a b.pdf\" /><ac:link-body>a b.pdf</ac:link-body></ac:link> x</p>",
+    "lost": "attachment a b.pdf, link attachment:"
+  },
+  {
+    "name": "footnote-without-a-definition",
+    "markdown": "a[^b] [^c]: d",
+    "storage": "<p>a[^b] [^c]: d</p>",
+    "lost": ""
+  },
+  {
+    "name": "footnote-that-nothing-uses",
+    "markdown": "a\n\n[^1]: b[^2]\n[^2]: c",
+    "storage": "<p>a</p>",
+    "lost": "unused footnote (2)"
+  },
+  {
+    "name": "footnote-defined-twice",
+    "markdown": "a[^1]\n\n[^1]: b\n[^1]: c",
+    "storage": "<p>a<ac:structured-macro ac:name=\"anchor\"><ac:parameter ac:name=\"\">fnref-1</ac:parameter></ac:structured-macro><ac:link ac:anchor=\"fn-1\"><ac:link-body><sup>[1]</sup></ac:link-body></ac:link></p><hr /><ol><li><p><ac:structured-macro ac:name=\"anchor\"><ac:parameter ac:name=\"\">fn-1</ac:parameter></ac:structured-macro>b <ac:link ac:anchor=\"fnref-1\"><ac:link-body>↩</ac:link-body></ac:link></p></li></ol>",
+    "lost": "unused footnote"
+  },
+  {
+    "name": "footnote-numbers",
+    "markdown": "a[^z] b[^y]\n\n[^x]: unused\n[^y]: 둘\n[^z]: 하나",
+    "storage": "<p>a<ac:structured-macro ac:name=\"anchor\"><ac:parameter ac:name=\"\">fnref-1</ac:parameter></ac:structured-macro><ac:link ac:anchor=\"fn-1\"><ac:link-body><sup>[1]</sup></ac:link-body></ac:link> b<ac:structured-macro ac:name=\"anchor\"><ac:parameter ac:name=\"\">fnref-2</ac:parameter></ac:structured-macro><ac:link ac:anchor=\"fn-2\"><ac:link-body><sup>[2]</sup></ac:link-body></ac:link></p><hr /><ol><li><p><ac:structured-macro ac:name=\"anchor\"><ac:parameter ac:name=\"\">fn-1</ac:parameter></ac:structured-macro>하나 <ac:link ac:anchor=\"fnref-1\"><ac:link-body>↩</ac:link-body></ac:link></p></li><li><p><ac:structured-macro ac:name=\"anchor\"><ac:parameter ac:name=\"\">fn-2</ac:parameter></ac:structured-macro>둘 <ac:link ac:anchor=\"fnref-2\"><ac:link-body>↩</ac:link-body></ac:link></p></li></ol>",
+    "lost": "unused footnote"
+  },
+  {
+    "name": "footnote-in-a-footnote",
+    "markdown": "[^2]: b[^1]\n[^1]: a[^2][^3]\n[^3]: c\n\nx[^1]",
+    "storage": "<p>x<ac:structured-macro ac:name=\"anchor\"><ac:parameter ac:name=\"\">fnref-1</ac:parameter></ac:structured-macro><ac:link ac:anchor=\"fn-1\"><ac:link-body><sup>[1]</sup></ac:link-body></ac:link></p><hr /><ol><li><p><ac:structured-macro ac:name=\"anchor\"><ac:parameter ac:name=\"\">fn-1</ac:parameter></ac:structured-macro>a<ac:structured-macro ac:name=\"anchor\"><ac:parameter ac:name=\"\">fnref-2</ac:parameter></ac:structured-macro><ac:link ac:anchor=\"fn-2\"><ac:link-body><sup>[2]</sup></ac:link-body></ac:link><ac:structured-macro ac:name=\"anchor\"><ac:parameter ac:name=\"\">fnref-3</ac:parameter></ac:structured-macro><ac:link ac:anchor=\"fn-3\"><ac:link-body><sup>[3]</sup></ac:link-body></ac:link> <ac:link ac:anchor=\"fnref-1\"><ac:link-body>↩</ac:link-body></ac:link></p></li><li><p><ac:structured-macro ac:name=\"anchor\"><ac:parameter ac:name=\"\">fn-2</ac:parameter></ac:structured-macro>b<ac:link ac:anchor=\"fn-1\"><ac:link-body><sup>[1]</sup></ac:link-body></ac:link> <ac:link ac:anchor=\"fnref-2\"><ac:link-body>↩</ac:link-body></ac:link></p></li><li><p><ac:structured-macro ac:name=\"anchor\"><ac:parameter ac:name=\"\">fn-3</ac:parameter></ac:structured-macro>c <ac:link ac:anchor=\"fnref-3\"><ac:link-body>↩</ac:link-body></ac:link></p></li></ol>",
+    "lost": ""
+  },
+  {
+    "name": "footnotes-in-other-forms",
+    "markdown": "# a[^1]\n\n| b[^2] |\n|---|\n| c[^3] |\n\n> [!info] d[^4]\n> e[^5]\n\n[^1]: 1\n[^2]: 2\n[^3]: 3\n[^4]: 4\n[^5]: 5",
+    "storage": "<h1>a<ac:structured-macro ac:name=\"anchor\"><ac:parameter ac:name=\"\">fnref-1</ac:parameter></ac:structured-macro><ac:link ac:anchor=\"fn-1\"><ac:link-body><sup>[1]</sup></ac:link-body></ac:link></h1><table><thead><tr><th>b<ac:structured-macro ac:name=\"anchor\"><ac:parameter ac:name=\"\">fnref-2</ac:parameter></ac:structured-macro><ac:link ac:anchor=\"fn-2\"><ac:link-body><sup>[2]</sup></ac:link-body></ac:link></th></tr></thead><tbody><tr><td>c<ac:structured-macro ac:name=\"anchor\"><ac:parameter ac:name=\"\">fnref-3</ac:parameter></ac:structured-macro><ac:link ac:anchor=\"fn-3\"><ac:link-body><sup>[3]</sup></ac:link-body></ac:link></td></tr></tbody></table><ac:structured-macro ac:name=\"info\"><ac:rich-text-body><p><strong>d<ac:structured-macro ac:name=\"anchor\"><ac:parameter ac:name=\"\">fnref-4</ac:parameter></ac:structured-macro><ac:link ac:anchor=\"fn-4\"><ac:link-body><sup>[4]</sup></ac:link-body></ac:link></strong></p><p>e<ac:structured-macro ac:name=\"anchor\"><ac:parameter ac:name=\"\">fnref-5</ac:parameter></ac:structured-macro><ac:link ac:anchor=\"fn-5\"><ac:link-body><sup>[5]</sup></ac:link-body></ac:link></p></ac:rich-text-body></ac:structured-macro><hr /><ol><li><p><ac:structured-macro ac:name=\"anchor\"><ac:parameter ac:name=\"\">fn-1</ac:parameter></ac:structured-macro>1 <ac:link ac:anchor=\"fnref-1\"><ac:link-body>↩</ac:link-body></ac:link></p></li><li><p><ac:structured-macro ac:name=\"anchor\"><ac:parameter ac:name=\"\">fn-2</ac:parameter></ac:structured-macro>2 <ac:link ac:anchor=\"fnref-2\"><ac:link-body>↩</ac:link-body></ac:link></p></li><li><p><ac:structured-macro ac:name=\"anchor\"><ac:parameter ac:name=\"\">fn-3</ac:parameter></ac:structured-macro>3 <ac:link ac:anchor=\"fnref-3\"><ac:link-body>↩</ac:link-body></ac:link></p></li><li><p><ac:structured-macro ac:name=\"anchor\"><ac:parameter ac:name=\"\">fn-4</ac:parameter></ac:structured-macro>4 <ac:link ac:anchor=\"fnref-4\"><ac:link-body>↩</ac:link-body></ac:link></p></li><li><p><ac:structured-macro ac:name=\"anchor\"><ac:parameter ac:name=\"\">fn-5</ac:parameter></ac:structured-macro>5 <ac:link ac:anchor=\"fnref-5\"><ac:link-body>↩</ac:link-body></ac:link></p></li></ol>",
+    "lost": ""
+  },
+  {
+    "name": "footnote-without-a-paragraph",
+    "markdown": "a[^1][^2]\n\n[^1]:\n    ```\n    b\n    ```\n[^2]:",
+    "storage": "<p>a<ac:structured-macro ac:name=\"anchor\"><ac:parameter ac:name=\"\">fnref-1</ac:parameter></ac:structured-macro><ac:link ac:anchor=\"fn-1\"><ac:link-body><sup>[1]</sup></ac:link-body></ac:link><ac:structured-macro ac:name=\"anchor\"><ac:parameter ac:name=\"\">fnref-2</ac:parameter></ac:structured-macro><ac:link ac:anchor=\"fn-2\"><ac:link-body><sup>[2]</sup></ac:link-body></ac:link></p><hr /><ol><li><p><ac:structured-macro ac:name=\"anchor\"><ac:parameter ac:name=\"\">fn-1</ac:parameter></ac:structured-macro></p><ac:structured-macro ac:name=\"code\"><ac:parameter ac:name=\"language\">text</ac:parameter><ac:plain-text-body><![CDATA[b]]></ac:plain-text-body></ac:structured-macro><p><ac:link ac:anchor=\"fnref-1\"><ac:link-body>↩</ac:link-body></ac:link></p></li><li><p><ac:structured-macro ac:name=\"anchor\"><ac:parameter ac:name=\"\">fn-2</ac:parameter></ac:structured-macro><ac:link ac:anchor=\"fnref-2\"><ac:link-body>↩</ac:link-body></ac:link></p></li></ol>",
+    "lost": ""
+  },
+  {
+    "name": "footnote-heading",
+    "markdown": "[x](#a) [^1]\n\n[^1]: # a",
+    "storage": "<p><ac:link ac:anchor=\"a\"><ac:link-body>x</ac:link-body></ac:link> <ac:structured-macro ac:name=\"anchor\"><ac:parameter ac:name=\"\">fnref-1</ac:parameter></ac:structured-macro><ac:link ac:anchor=\"fn-1\"><ac:link-body><sup>[1]</sup></ac:link-body></ac:link></p><hr /><ol><li><p><ac:structured-macro ac:name=\"anchor\"><ac:parameter ac:name=\"\">fn-1</ac:parameter></ac:structured-macro></p><h1>a</h1><p><ac:link ac:anchor=\"fnref-1\"><ac:link-body>↩</ac:link-body></ac:link></p></li></ol>",
+    "lost": ""
+  },
+  {
+    "name": "footnote-in-a-list",
+    "markdown": "- a[^1]\n\n  [^1]: b\n- c",
+    "storage": "<ul><li><p>a<ac:structured-macro ac:name=\"anchor\"><ac:parameter ac:name=\"\">fnref-1</ac:parameter></ac:structured-macro><ac:link ac:anchor=\"fn-1\"><ac:link-body><sup>[1]</sup></ac:link-body></ac:link></p></li><li><p>c</p></li></ul><hr /><ol><li><p><ac:structured-macro ac:name=\"anchor\"><ac:parameter ac:name=\"\">fn-1</ac:parameter></ac:structured-macro>b <ac:link ac:anchor=\"fnref-1\"><ac:link-body>↩</ac:link-body></ac:link></p></li></ol>",
+    "lost": ""
+  },
+  {
+    "name": "callout-other-spellings",
+    "markdown": "> [! Info ]\n> a",
+    "storage": "<ac:structured-macro ac:name=\"info\"><ac:rich-text-body><p>a</p></ac:rich-text-body></ac:structured-macro>",
+    "lost": ""
+  },
+  {
+    "name": "callout-fold",
+    "markdown": "> [!note]- a\n> b\n\n> [!expand]- c\n> d\n\n> [!expand]+\n> e",
+    "storage": "<ac:structured-macro ac:name=\"note\"><ac:parameter ac:name=\"title\">a</ac:parameter><ac:rich-text-body><p>b</p></ac:rich-text-body></ac:structured-macro><ac:structured-macro ac:name=\"expand\"><ac:parameter ac:name=\"title\">c</ac:parameter><ac:rich-text-body><p>d</p></ac:rich-text-body></ac:structured-macro><ac:structured-macro ac:name=\"expand\"><ac:rich-text-body><p>e</p></ac:rich-text-body></ac:structured-macro>",
+    "lost": "callout fold (2)"
+  },
+  {
+    "name": "callout-metadata",
+    "markdown": "> [!tip|red] a\n> b\n\n> [!tip|]\n> c",
+    "storage": "<ac:structured-macro ac:name=\"tip\"><ac:parameter ac:name=\"title\">a</ac:parameter><ac:rich-text-body><p>b</p></ac:rich-text-body></ac:structured-macro><ac:structured-macro ac:name=\"tip\"><ac:rich-text-body><p>c</p></ac:rich-text-body></ac:structured-macro>",
+    "lost": "callout metadata"
+  },
+  {
+    "name": "callout-expand-title-markup",
+    "markdown": "> [!expand] a **b**\n> c",
+    "storage": "<ac:structured-macro ac:name=\"expand\"><ac:parameter ac:name=\"title\">a b</ac:parameter><ac:rich-text-body><p>c</p></ac:rich-text-body></ac:structured-macro>",
+    "lost": "title formatting"
+  },
+  {
+    "name": "callout-title-block",
+    "markdown": "> [!info] # a\n> b\n\n> [!tip] 1. c",
+    "storage": "<ac:structured-macro ac:name=\"info\"><ac:rich-text-body><h1>a</h1><p>b</p></ac:rich-text-body></ac:structured-macro><ac:structured-macro ac:name=\"tip\"><ac:rich-text-body><ol><li>c</li></ol></ac:rich-text-body></ac:structured-macro>",
+    "lost": ""
+  },
+  {
+    "name": "callout-below-another-in-a-list",
+    "markdown": "- a\n  > [!warning] b\n  > c",
+    "storage": "<ul><li>a<ac:structured-macro ac:name=\"warning\"><ac:parameter ac:name=\"title\">b</ac:parameter><ac:rich-text-body><p>c</p></ac:rich-text-body></ac:structured-macro></li></ul>",
+    "lost": ""
+  },
+  {
+    "name": "callout-unknown-as-written",
+    "markdown": "- > [!My  Kind|x]- a *b*\n  >\n  > c\n\n> [!foo]\n\n> [!foo]+\n> - d\n\n> [!foo] # e\nf",
+    "storage": "<ul><li><blockquote><p>[!My  Kind|x]- a <em>b</em></p><p>c</p></blockquote></li></ul><blockquote><p>[!foo]</p></blockquote><blockquote><p>[!foo]+</p><ul><li>d</li></ul></blockquote><blockquote><p>[!foo]</p><h1>e</h1><p>f</p></blockquote>",
+    "lost": ""
+  },
+  {
+    "name": "callout-title-like-a-definition",
+    "markdown": "> [!info] [a]: b\n> c\n\n> [!foo] [a]: b",
+    "storage": "<ac:structured-macro ac:name=\"info\"><ac:parameter ac:name=\"title\">[a]: b</ac:parameter><ac:rich-text-body><p>c</p></ac:rich-text-body></ac:structured-macro><blockquote><p>[!foo] [a]: b</p></blockquote>",
+    "lost": ""
+  },
+  {
+    "name": "callout-not-quite",
+    "markdown": "> [!info]a\n> b\n\n> a [!info]\n\n[!info] c",
+    "storage": "<blockquote><p>[!info]a<br />b</p></blockquote><blockquote><p>a [!info]</p></blockquote><p>[!info] c</p>",
+    "lost": ""
+  },
+  {
+    "name": "callout-of-an-image",
+    "markdown": "> [![a](https://example.invalid/a.png)](https://example.invalid/)",
+    "storage": "<blockquote><p><a href=\"https://example.invalid/\"><ac:image ac:alt=\"a\"><ri:url ri:value=\"https://example.invalid/a.png\" /></ac:image></a></p></blockquote>",
+    "lost": ""
+  },
+  {
+    "name": "html-synonyms",
+    "markdown": "<strong>a</strong> <em>b</em> <strike>c</strike> <del>d</del> <ins>e</ins> <tt>f</tt> <samp>g</samp> <CODE>h *i*</CODE> <kbd>`j`</kbd>",
+    "storage": "<p><strong>a</strong> <em>b</em> <del>c</del> <del>d</del> <u>e</u> <code>f</code> <code>g</code> h <em>i</em> <code>j</code></p>",
+    "lost": "<code>"
+  },
+  {
+    "name": "html-around-markdown",
+    "markdown": "<b>a **b** [c](https://x.y/)</b> <sup>[^1]</sup>\n\n[^1]: d",
+    "storage": "<p><strong>a <strong>b</strong> <a href=\"https://x.y/\">c</a></strong> <sup><ac:structured-macro ac:name=\"anchor\"><ac:parameter ac:name=\"\">fnref-1</ac:parameter></ac:structured-macro><ac:link ac:anchor=\"fn-1\"><ac:link-body><sup>[1]</sup></ac:link-body></ac:link></sup></p><hr /><ol><li><p><ac:structured-macro ac:name=\"anchor\"><ac:parameter ac:name=\"\">fn-1</ac:parameter></ac:structured-macro>d <ac:link ac:anchor=\"fnref-1\"><ac:link-body>↩</ac:link-body></ac:link></p></li></ol>",
+    "lost": ""
+  },
+  {
+    "name": "html-overlapping",
+    "markdown": "<b>a<i>b</b>c</i> </u> *d<b>*</b>",
+    "storage": "<p><strong>a&lt;i&gt;b</strong>c&lt;/i&gt; &lt;/u&gt; <em>d&lt;b&gt;</em>&lt;/b&gt;</p>",
+    "lost": ""
+  },
+  {
+    "name": "html-attributes",
+    "markdown": "<sup id=\"x>y\">a</sup> <br clear=\"all\"/>b <span class=\"c\">d</span>",
+    "storage": "<p><sup>a</sup> <br />b d</p>",
+    "lost": "<span>, HTML attribute (2)"
+  },
+  {
+    "name": "html-generics",
+    "markdown": "Vec<Input> List<Object> Option<Vec<T>> <Button/> <항상 / 일부> Map<K, V> a<b && c>d",
+    "storage": "<p>Vec&lt;Input&gt; List&lt;Object&gt; Option&lt;Vec&lt;T&gt;&gt; &lt;Button/&gt; &lt;항상 / 일부&gt; Map&lt;K, V&gt; a&lt;b &amp;&amp; c&gt;d</p>",
+    "lost": ""
+  },
+  {
+    "name": "html-unknown-block",
+    "markdown": "<foo>\n**a** &amp; &nosuch; & <b>b</b>\n</foo>\n\nc",
+    "storage": "<p>&lt;foo&gt;<br />**a** &amp; &amp;nosuch; &amp; <strong>b</strong><br />&lt;/foo&gt;</p><p>c</p>",
+    "lost": ""
+  },
+  {
+    "name": "html-storage-block",
+    "markdown": "<div>\n<ac:structured-macro ac:name=\"html\"><ac:plain-text-body><![CDATA[x]]></ac:plain-text-body></ac:structured-macro>\n</div>",
+    "storage": "<p>&lt;ac:structured-macro ac:name=&quot;html&quot;&gt;&lt;ac:plain-text-body&gt;&lt;![CDATA[x]]&gt;&lt;/ac:plain-text-body&gt;&lt;/ac:structured-macro&gt;</p>",
+    "lost": "<div>"
+  },
+  {
+    "name": "html-table",
+    "markdown": "<table>\n  <tr><th>a</th><th>b</th></tr>\n  <tr><td>c</td><td>d <b>e</b></td></tr>\n</table>",
+    "storage": "<p>a<br />b<br />c<br />d <strong>e</strong></p>",
+    "lost": "<table>, <td> (2), <th> (2), <tr> (2)"
+  },
+  {
+    "name": "html-list-in-a-cell",
+    "markdown": "| a |\n|---|\n| <ul><li>b</li><li>c</li></ul> |",
+    "storage": "<table><thead><tr><th>a</th></tr></thead><tbody><tr><td>b<br />c</td></tr></tbody></table>",
+    "lost": "<li> (2), <ul>"
+  },
+  {
+    "name": "html-structure",
+    "markdown": "<h2>a</h2>\n<p align=\"center\">\n  <a href=\"https://x.y/\">b</a>\n  <img src=\"c.png\" alt=\"d\">\n</p>\n<hr>\n<p>e",
+    "storage": "<p>a<br />b<br />&lt;p&gt;e</p>",
+    "lost": "<a>, <h2>, <hr>, <img>, <p>"
+  },
+  {
+    "name": "html-blocks",
+    "markdown": "<p>a</p>\n\n<p>b</p>\n\n<b>\n\nc\n\n</b>",
+    "storage": "<p>a</p><p>b</p><p>c</p>",
+    "lost": "<b>, <p> (2)"
+  },
+  {
+    "name": "html-in-a-tight-list",
+    "markdown": "- a\n  <div>b</div>\n- <center>c</center>",
+    "storage": "<ul><li>a<p>b</p></li><li>c</li></ul>",
+    "lost": "<center>, <div>"
+  },
+  {
+    "name": "html-comment-block",
+    "markdown": "a\n\n<!-- b\n\n**c** <b> -->\n\nd <!---->e\n\n<!-- f",
+    "storage": "<p>a</p><p>d e</p><p>&lt;!-- f</p>",
+    "lost": "HTML comment (2)"
+  },
+  {
+    "name": "html-dropped-content",
+    "markdown": "<style>\np { a: \"<b>\" }\n</style>\n\na <script>b *c* [^1]</script>\n\n<iframe src=\"x\">\n\nd\n\n</iframe>\n\n[^1]: e",
+    "storage": "<p>a </p>",
+    "lost": "<iframe>, <script>, <style>, unused footnote"
+  },
+  {
+    "name": "html-script-that-does-not-end",
+    "markdown": "a <script>b",
+    "storage": "<p>a &lt;script&gt;b</p>",
+    "lost": ""
+  },
+  {
+    "name": "html-details-around-a-list",
+    "markdown": "<details>\n<summary><b>a</b> &amp; b</summary>\nc **d**\n\n- e\n</details>\nf",
+    "storage": "<ac:structured-macro ac:name=\"expand\"><ac:parameter ac:name=\"title\">a &amp; b</ac:parameter><ac:rich-text-body><p>c **d**</p><ul><li>e</li></ul></ac:rich-text-body></ac:structured-macro><p>f</p>",
+    "lost": "title formatting"
+  },
+  {
+    "name": "html-details-nested",
+    "markdown": "<details open>\n<summary>\na\n</summary>\n\n<details><summary>b</summary>\n\nc\n\n</details>\n\n</details>",
+    "storage": "<ac:structured-macro ac:name=\"expand\"><ac:parameter ac:name=\"title\">a</ac:parameter><ac:rich-text-body><ac:structured-macro ac:name=\"expand\"><ac:parameter ac:name=\"title\">b</ac:parameter><ac:rich-text-body><p>c</p></ac:rich-text-body></ac:structured-macro></ac:rich-text-body></ac:structured-macro>",
+    "lost": "HTML attribute"
+  },
+  {
+    "name": "html-details-in-a-line",
+    "markdown": "a <details><summary>b</summary>c</details>",
+    "storage": "<p>a <br />b<br />c</p>",
+    "lost": "<details>, <summary>"
+  },
+  {
+    "name": "html-details-that-does-not-end",
+    "markdown": "<details>\n<summary>a</summary>\n\nb",
+    "storage": "<p>&lt;details&gt;<br />a</p><p>b</p>",
+    "lost": "<summary>"
+  },
+  {
+    "name": "html-summary-with-blocks",
+    "markdown": "<details>\n<summary>\n\n## a\n\n</summary>\n\nb\n\n</details>",
+    "storage": "<ac:structured-macro ac:name=\"expand\"><ac:rich-text-body><h2>a</h2><p>b</p></ac:rich-text-body></ac:structured-macro>",
+    "lost": "<summary>"
+  },
+  {
+    "name": "html-heading",
+    "markdown": "## <a name=\"x\"></a> 하나 <!-- y -->\n\n[a](#하나)",
+    "storage": "<h2> 하나 </h2><p><ac:link ac:anchor=\"하나\"><ac:link-body>a</ac:link-body></ac:link></p>",
+    "lost": "<a>, HTML comment"
+  },
+  {
+    "name": "html-pre",
+    "markdown": "<pre>\na\n  b &lt;c&gt;\n</pre>",
+    "storage": "<p>a<br />b &lt;c&gt;</p>",
+    "lost": "<pre>"
+  },
+  {
+    "name": "macro-in-other-places",
+    "markdown": "[macro] [macro a b] [macro include: [A](https://x.y/)] `[macro toc]`\n\n<p>[macro toc]</p>",
+    "storage": "<p>[macro] [macro a b] [macro include: <a href=\"https://x.y/\">A</a>] <code>[macro toc]</code></p><p>[macro toc]</p>",
+    "lost": "<p>, macro include, macro toc"
+  },
+  {
+    "name": "break-tag-at-the-end-of-a-line",
+    "markdown": "a<br>\nb<br><br>\nc\n\nd<br>",
+    "storage": "<p>a<br />b<br /><br />c</p><p>d<br /></p>",
+    "lost": ""
   }
 ]

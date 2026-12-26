@@ -1,23 +1,24 @@
 //! Writes the storage format of Confluence.
 
-use crate::Converted;
-use crate::model::{Align, Block, Cell, Inline, Style};
+use crate::model::{Align, Block, Cell, Inline, Kind, Source, Style, Target, plain};
 use crate::parse::parse;
+use crate::{Converted, Lost};
 
 /// The body of a Confluence page or comment in storage format. An error is Markdown that is nested too deep.
 ///
 /// The result is well-formed whatever the text, and no text becomes a macro.
 pub fn markdown_to_storage(markdown: &str) -> Result<Converted, String> {
     let (blocks, lost) = parse(markdown)?;
-    let mut writer = Writer { text: String::new(), tasks: 0 };
+    let mut writer = Writer { text: String::new(), tasks: 0, lost };
     writer.blocks(&blocks);
-    Ok(Converted { text: writer.text, lost })
+    Ok(Converted { text: writer.text, lost: writer.lost })
 }
 
 struct Writer {
     text: String,
     /// The number of the last task: a page cannot have two tasks of one number.
     tasks: usize,
+    lost: Lost,
 }
 
 impl Writer {
@@ -67,6 +68,82 @@ impl Writer {
                 });
             }),
             Block::Rule => self.text += "<hr />",
+            Block::Callout { kind, title, body } => self.callout(*kind, title, body),
+            Block::Footnotes(notes) => {
+                self.text += "<hr />";
+                self.element("ol", |w| {
+                    for (note, number) in notes.iter().zip(1..) {
+                        w.element("li", |w| w.note(note, number));
+                    }
+                });
+            }
+        }
+    }
+
+    fn callout(&mut self, kind: Kind, title: &[Inline], body: &[Block]) {
+        let name = match kind {
+            Kind::Info => "info",
+            Kind::Tip => "tip",
+            Kind::Note => "note",
+            Kind::Warning => "warning",
+            Kind::Panel => "panel",
+            Kind::Expand => "expand",
+        };
+        let text = plain(title);
+        let formatted = title.iter().any(|inline| !matches!(inline, Inline::Text(_)));
+        // `expand` hides its body, so a title there would not show.
+        let in_body = formatted && kind != Kind::Expand;
+        if formatted && !in_body {
+            self.lost.add("title formatting");
+        }
+        self.element(&format!("ac:structured-macro ac:name=\"{name}\""), |w| {
+            if !in_body && !text.trim().is_empty() {
+                w.element("ac:parameter ac:name=\"title\"", |w| w.escaped(text.trim()));
+            }
+            if !in_body && body.is_empty() {
+                w.text += "<ac:rich-text-body />";
+                return;
+            }
+            w.element("ac:rich-text-body", |w| {
+                if in_body {
+                    w.element("p", |w| w.element("strong", |w| w.line(title)));
+                }
+                w.blocks(body);
+            });
+        });
+    }
+
+    /// The way back is at the end of the text.
+    fn note(&mut self, note: &[Block], number: usize) {
+        let (first, rest) = match note {
+            [Block::Paragraph(line), rest @ ..] => (&line[..], rest),
+            _ => (&[][..], note),
+        };
+        let back = |w: &mut Self| w.link_to(&format!("fnref-{number}"), |w| w.text += "↩");
+        self.element("p", |w| {
+            w.anchor(&format!("fn-{number}"));
+            w.line(first);
+            if rest.is_empty() {
+                if !first.is_empty() {
+                    w.text.push(' ');
+                }
+                back(w);
+            }
+        });
+        match rest {
+            [] => {}
+            [middle @ .., Block::Paragraph(line)] => {
+                self.blocks(middle);
+                self.element("p", |w| {
+                    w.line(line);
+                    w.text.push(' ');
+                    back(w);
+                });
+            }
+            _ => {
+                self.blocks(rest);
+                self.element("p", back);
+            }
         }
     }
 
@@ -95,14 +172,69 @@ impl Writer {
                         Style::Strong => "strong",
                         Style::Emphasis => "em",
                         Style::Deleted => "del",
+                        Style::Underlined => "u",
+                        Style::Subscript => "sub",
+                        Style::Superscript => "sup",
+                        Style::Small => "small",
                     };
                     self.element(tag, |w| w.line(line));
                 }
-                Inline::Link { url, content } => {
-                    self.element(&format!("a href=\"{}\"", escape(url)), |w| w.line(content));
+                Inline::Link { to, title, content } => {
+                    if !title.is_empty() {
+                        self.lost.add("link title");
+                    }
+                    match to {
+                        Target::Url(url) => {
+                            self.element(&format!("a href=\"{}\"", escape(url)), |w| w.line(content));
+                        }
+                        Target::Heading { text, earlier: 0 } | Target::Anchor(text) => {
+                            self.link_to(text, |w| w.line(content));
+                        }
+                        Target::Heading { text, earlier } => {
+                            self.link_to(&format!("{text}.{earlier}"), |w| w.line(content));
+                        }
+                        Target::Attachment(name) => self.element("ac:link", |w| {
+                            w.attachment(name);
+                            w.element("ac:link-body", |w| w.line(content));
+                        }),
+                    }
+                }
+                Inline::Image { from, alt, title } => {
+                    let mut tag = "ac:image".to_owned();
+                    for (name, value) in [("alt", alt), ("title", title)] {
+                        if !value.is_empty() {
+                            tag += &format!(" ac:{name}=\"{}\"", escape(value));
+                        }
+                    }
+                    self.element(&tag, |w| match from {
+                        Source::Url(url) => w.text += &format!("<ri:url ri:value=\"{}\" />", escape(url)),
+                        Source::Attachment(name) => w.attachment(name),
+                    });
+                }
+                Inline::Anchor(name) => self.anchor(name),
+                Inline::Footnote { number, first } => {
+                    if *first {
+                        self.anchor(&format!("fnref-{number}"));
+                    }
+                    self.link_to(&format!("fn-{number}"), |w| w.element("sup", |w| w.text += &format!("[{number}]")));
                 }
             }
         }
+    }
+
+    /// `anchor` is the name of an anchor or the text of a heading.
+    fn link_to(&mut self, anchor: &str, content: impl FnOnce(&mut Self)) {
+        self.element(&format!("ac:link ac:anchor=\"{}\"", escape(anchor)), |w| w.element("ac:link-body", content));
+    }
+
+    fn anchor(&mut self, name: &str) {
+        self.element("ac:structured-macro ac:name=\"anchor\"", |w| {
+            w.element("ac:parameter ac:name=\"\"", |w| w.escaped(name));
+        });
+    }
+
+    fn attachment(&mut self, name: &str) {
+        self.text += &format!("<ri:attachment ri:filename=\"{}\" />", escape(name));
     }
 
     /// `tag` is the name of the element and its attributes.

@@ -33,8 +33,12 @@ fn every_form_has_its_storage_format() {
 
 const ELEMENTS: &[&str] = &[
     "a",
+    "ac:image",
+    "ac:link",
+    "ac:link-body",
     "ac:parameter",
     "ac:plain-text-body",
+    "ac:rich-text-body",
     "ac:structured-macro",
     "ac:task",
     "ac:task-body",
@@ -52,15 +56,22 @@ const ELEMENTS: &[&str] = &[
     "li",
     "ol",
     "p",
+    "ri:attachment",
+    "ri:url",
+    "small",
     "strong",
+    "sub",
+    "sup",
     "table",
     "tbody",
     "td",
     "th",
     "thead",
     "tr",
+    "u",
     "ul",
 ];
+const MACROS: &[&str] = &["anchor", "code", "expand", "info", "note", "panel", "tip", "warning"];
 const PIECES: &[&str] = &[
     "\n",
     "\n\n",
@@ -93,15 +104,42 @@ const PIECES: &[&str] = &[
     ")",
     "\\",
     "\u{1b}",
+    "![",
+    "attachment:a",
+    "[a](#a)",
+    "{#a}",
+    "[^1]",
+    "[^1]: ",
+    "[macro a]",
+    "> [!info] ",
+    "> [!other]- ",
+    "<details>",
+    "</details>",
+    "<summary>",
+    "</summary>",
+    "<br>",
+    "<div>",
+    "</div>",
+    "</b>",
+    "<!--",
+    "-->",
+    "<script>",
+    "</script>",
 ];
 
-/// Whatever the text, the body is well-formed, and only what the converter knows becomes an element or a macro.
+/// Whatever the text, the body is well-formed, only what the converter knows becomes an element or a macro, and a
+/// text that is not in the body is not lost in silence.
 #[test]
 fn no_text_becomes_markup() {
     let base = Url::parse("https://wiki.example.com").expect("URL");
     let check = |markdown: String| {
-        let body = markdown_to_storage(&markdown).expect("storage format").text;
+        let got = markdown_to_storage(&markdown).expect("storage format");
+        let body = got.text;
         assert!(storage_to_markdown(&body, &base, "DEV").is_ok(), "{markdown:?} gives {body}");
+        assert!(
+            !got.lost.is_empty() || body.matches("끝").count() >= markdown.matches("끝").count(),
+            "{markdown:?} gives {body}"
+        );
         let mut rest = body.as_str();
         while let Some((_, tag)) = rest.split_once('<') {
             if let Some(data) = tag.strip_prefix("![CDATA[") {
@@ -111,18 +149,18 @@ fn no_text_becomes_markup() {
             let (tag, after) = tag.split_once('>').expect("end of the tag");
             let name = tag.trim_start_matches('/').split([' ', '/']).next().unwrap_or_default();
             assert!(ELEMENTS.contains(&name), "{markdown:?} gives <{tag}>");
-            assert!(
-                name != "ac:structured-macro"
-                    || matches!(tag, "/ac:structured-macro" | "ac:structured-macro ac:name=\"code\"")
-            );
+            if let Some(attributes) = tag.strip_prefix("ac:structured-macro ") {
+                let name = attributes.strip_prefix("ac:name=\"").and_then(|name| name.strip_suffix('"'));
+                assert!(name.is_some_and(|name| MACROS.contains(&name)), "{markdown:?} gives <{tag}>");
+            }
             rest = after;
         }
     };
     for a in PIECES {
         for b in PIECES {
+            check(["끝\n\n", *a, *b, *a, "끝", *b].concat());
             for c in PIECES {
-                check([*a, *b, *c, "x"].concat());
-                check(["x\n\n", *a, *b, *a, *c, "x", *b].concat());
+                check([*a, *b, *c, "끝"].concat());
             }
         }
     }
@@ -131,6 +169,15 @@ fn no_text_becomes_markup() {
 #[test]
 fn deep_nesting_is_an_error() {
     let error = |markdown: String| markdown_to_storage(&markdown).err().unwrap_or_default();
+    let too_deep = "the Markdown is nested deeper than 200 levels";
+    let around = |open: &str, close: &str, count| open.repeat(count) + "a" + &close.repeat(count);
     assert_eq!(error("> ".repeat(150) + "a"), "");
-    assert_eq!(error("> ".repeat(100_000) + "a"), "the Markdown is nested deeper than 200 levels");
+    assert_eq!(error("> ".repeat(100_000) + "a"), too_deep);
+    for (open, close) in [("<b>", "</b>"), ("<details>\n\n", "\n\n</details>"), ("<div><i>", "</i></div>")] {
+        assert_eq!(error(around(open, close, 150)), "", "{open}");
+        assert_eq!(error(around(open, close, 20_000)), too_deep, "{open}");
+        assert_eq!(error(around(open, "", 20_000)), "", "{open}");
+    }
+    assert_eq!(error("> ".repeat(110) + &around("<b>", "</b>", 110)), too_deep);
+    assert_eq!(error(around("<div>", "</div>", 100_000)), "");
 }

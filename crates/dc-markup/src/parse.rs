@@ -1,33 +1,60 @@
 //! Reads Markdown into the model. No other file knows the parser.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::mem::take;
 
-use comrak::nodes::{ListType, Node, NodeCodeBlock, NodeLink, NodeList, NodeTable, NodeValue, TableAlignment};
-use comrak::{Arena, Options, parse_document};
+use comrak::arena_tree::NodeEdge;
+use comrak::nodes::{
+    CalloutFold, ListType, Node, NodeCallout, NodeCodeBlock, NodeLink, NodeList, NodeTable, NodeValue, TableAlignment,
+};
+use comrak::{Anchorizer, Arena, Options, parse_document};
+use quick_xml::escape::{resolve_html5_entity, unescape_with};
 
 use crate::Lost;
-use crate::model::{Align, Block, Cell, Inline, Style, Task};
+use crate::model::{Align, Block, Cell, Inline, Kind, Source, Style, Target, Task, plain};
 
 const LEVELS: usize = 200;
 
 /// Both servers keep links with these schemes. They drop others, or show an error in their place.
 const SCHEMES: &[&str] = &["http", "https", "ftp", "mailto", "file"];
 
+/// The elements of HTML that start and end a line.
+const LINES: &str = "address article aside blockquote body caption center colgroup dd details dialog dir div dl dt \
+    fieldset figcaption figure footer form h1 h2 h3 h4 h5 h6 head header hgroup hr html legend li main menu nav ol \
+    optgroup option p pre search section summary table tbody td tfoot th thead title tr ul";
+
+/// The elements of HTML that stay in a line.
+const IN_LINES: &str = "a abbr acronym audio b bdi bdo big blink button canvas cite code data datalist del dfn em font \
+    i iframe ins kbd label map mark marquee meter nobr noscript object output picture progress q rp rt ruby s samp \
+    script select slot small span strike strong style sub sup template textarea time tt u var video";
+
+/// The elements of HTML that have no end tag.
+const EMPTY: &str = "area base br col embed hr img input link meta source track wbr";
+
 /// An error is a text that is nested too deep.
 pub fn parse(markdown: &str) -> Result<(Vec<Block>, Lost), String> {
+    let too_deep = || Err(format!("the Markdown is nested deeper than {LEVELS} levels"));
     let source = markdown.replace("\r\n", "\n").replace('\r', "\n");
     let arena = Arena::new();
     let root = parse_document(&arena, &source, &options());
     if depth(root) > LEVELS {
-        return Err(format!("the Markdown is nested deeper than {LEVELS} levels"));
+        return too_deep();
     }
-    let references = root.descendants().filter_map(|node| match &node.data().value {
-        NodeValue::Link(link) | NodeValue::Image(link) => link.reference.clone(),
-        _ => None,
-    });
-    let mut parser =
-        Parser { lines: source.split('\n').collect(), references: references.collect(), lost: Lost::default() };
-    let blocks = parser.blocks(root, false);
+    let mut first = Parser { lines: source.split('\n').collect(), ..Parser::default() };
+    for node in root.descendants() {
+        if let NodeValue::Link(link) | NodeValue::Image(link) = &node.data().value {
+            first.references.extend(link.reference.clone());
+            first.linked.extend(link.url.strip_prefix('#').map(str::to_owned));
+        }
+    }
+    // A link can go to a heading below it, so the first reading finds the targets for the second.
+    first.document(root);
+    if first.too_deep {
+        return too_deep();
+    }
+    let Parser { lines, references, linked, found: targets, .. } = first;
+    let mut parser = Parser { lines, references, linked, targets, ..Parser::default() };
+    let blocks = parser.document(root);
     Ok((blocks, parser.lost))
 }
 
@@ -41,14 +68,16 @@ fn options() -> Options<'static> {
     extension.subscript = true;
     extension.autolink = true;
     extension.cjk_friendly_emphasis = true;
-    // Without this a line like `[INFO]: done` goes away and leaves no trace.
+    extension.ofm_callouts = true;
+    extension.footnotes = true;
+    // Without these a line like `[INFO]: done` goes away and leaves no trace.
     options.parse.leave_link_reference_definitions = true;
+    options.parse.leave_footnote_definitions = true;
     options
 }
 
 /// Does not recurse, so no text is too deep for it.
 fn depth(root: Node<'_>) -> usize {
-    use comrak::arena_tree::NodeEdge;
     let mut depth = 0;
     let mut deepest = 0;
     for edge in root.traverse() {
@@ -61,53 +90,422 @@ fn depth(root: Node<'_>) -> usize {
     deepest
 }
 
+/// A child of a node, or a part of one that is raw HTML.
+enum Piece<'a> {
+    Node(Node<'a>),
+    Text(String),
+    Comment,
+    /// A tag of `EMPTY`.
+    Single(Tag),
+    /// With the number of pieces before its end tag.
+    Start(Tag, usize),
+    End(Tag),
+    /// The end of a block of raw HTML.
+    Edge,
+}
+
+struct Tag {
+    name: &'static str,
+    attributes: bool,
+    source: String,
+}
+
+fn pieces<'a>(parent: Node<'a>) -> Vec<Piece<'a>> {
+    let mut pieces = Vec::new();
+    for node in parent.children() {
+        match &node.data().value {
+            NodeValue::HtmlInline(html) => take_apart(html, &mut pieces),
+            NodeValue::HtmlBlock(html) => {
+                take_apart(&html.literal, &mut pieces);
+                pieces.push(Piece::Edge);
+            }
+            _ => pieces.push(Piece::Node(node)),
+        }
+    }
+    pair(&mut pieces);
+    pieces
+}
+
+/// What only looks like a tag is text.
+fn take_apart(html: &str, pieces: &mut Vec<Piece<'_>>) {
+    let mut comments = true;
+    let (mut start, mut at) = (0, 0);
+    while let Some(next) = html[at..].find('<') {
+        let open = at + next;
+        let rest = &html[open..];
+        let found = if comments && rest.starts_with("<!--") {
+            let end = rest[2..].find("-->");
+            comments = end.is_some();
+            end.map(|end| (2 + end + 3, Piece::Comment))
+        } else {
+            tag(rest)
+        };
+        at = open + 1;
+        if let Some((length, piece)) = found {
+            pieces.push(Piece::Text(decode(&html[start..open])));
+            pieces.push(piece);
+            start = open + length;
+            at = start;
+        }
+    }
+    pieces.push(Piece::Text(decode(&html[start..])));
+}
+
+/// The tag that `html` starts with, and its length.
+fn tag<'a>(html: &str) -> Option<(usize, Piece<'a>)> {
+    let inner = html.strip_prefix('<')?;
+    let (is_end, inner) = inner.strip_prefix('/').map_or((false, inner), |inner| (true, inner));
+    let (name, rest) = inner.split_at(inner.find(|c: char| !c.is_ascii_alphanumeric())?);
+    let name =
+        [LINES, IN_LINES, EMPTY].iter().flat_map(|names| names.split(' ')).find(|n| n.eq_ignore_ascii_case(name))?;
+    if !rest.starts_with(['>', '/', ' ', '\t', '\n']) {
+        return None;
+    }
+    let mut end = 0;
+    loop {
+        end += rest[end..].find(['"', '\'', '<', '>'])?;
+        match rest.as_bytes()[end] {
+            b'>' => break,
+            b'<' => return None,
+            quote => end += 2 + rest[end + 1..].find(char::from(quote))?,
+        }
+    }
+    let attributes = !rest[..end].trim_end_matches('/').trim().is_empty();
+    let length = html.len() - rest.len() + end + 1;
+    let tag = Tag { name, attributes, source: html[..length].to_owned() };
+    match (is_end, is_one_of(EMPTY, name)) {
+        (true, true) => None,
+        (true, false) => Some((length, Piece::End(tag))),
+        // `Vec<Input>` is text: such an element does nothing without attributes.
+        (false, true) if !attributes && !matches!(name, "br" | "hr" | "wbr") => None,
+        (false, true) => Some((length, Piece::Single(tag))),
+        (false, false) => Some((length, Piece::Start(tag, 0))),
+    }
+}
+
+fn is_one_of(names: &str, name: &str) -> bool {
+    names.split(' ').any(|known| known == name)
+}
+
+/// What HTML does not know as an entity stays as it is.
+fn decode(html: &str) -> String {
+    let mut parts = html.split('&');
+    let mut text = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let entity = part.split_once(';').map(|(name, rest)| (format!("&{name};"), rest));
+        match entity.as_ref().map(|(entity, rest)| (unescape_with(entity, resolve_html5_entity), rest)) {
+            Some((Ok(character), rest)) => text.extend([&*character, rest]),
+            _ => text.extend(["&", part]),
+        }
+    }
+    text
+}
+
+/// A tag that has no other half becomes text.
+fn pair(pieces: &mut [Piece<'_>]) {
+    let mut open = Vec::new();
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    for i in 0..pieces.len() {
+        match &mut pieces[i] {
+            Piece::Start(tag, _) => {
+                *counts.entry(tag.name).or_default() += 1;
+                open.push(i);
+            }
+            Piece::End(tag) if counts.get(tag.name).is_none_or(|count| *count == 0) => {
+                pieces[i] = Piece::Text(take(&mut tag.source));
+            }
+            Piece::End(tag) => {
+                let name = tag.name;
+                while let Some(start) = open.pop() {
+                    let Piece::Start(tag, length) = &mut pieces[start] else { continue };
+                    *counts.entry(tag.name).or_default() -= 1;
+                    if tag.name == name {
+                        *length = i - start - 1;
+                        break;
+                    }
+                    pieces[start] = Piece::Text(take(&mut tag.source));
+                }
+            }
+            _ => {}
+        }
+    }
+    for start in open {
+        if let Piece::Start(tag, _) = &mut pieces[start] {
+            pieces[start] = Piece::Text(take(&mut tag.source));
+        }
+    }
+}
+
+/// Where text goes.
+#[derive(Clone, Copy, PartialEq)]
+enum Place {
+    /// In a line, which cannot have blocks.
+    Line,
+    /// In a list without blank lines.
+    Tight,
+    Loose,
+}
+
+#[derive(Default)]
+struct Content {
+    blocks: Vec<Block>,
+    /// What comes after the last block.
+    line: Vec<Inline>,
+    /// Text that follows starts on a new line.
+    apart: bool,
+}
+
+impl Content {
+    fn push(&mut self, inline: Inline) {
+        self.settle();
+        self.line.push(inline);
+    }
+
+    fn settle(&mut self) {
+        if take(&mut self.apart) && !matches!(self.line.last(), None | Some(Inline::Break)) {
+            self.line.push(Inline::Break);
+        }
+    }
+
+    fn end_line(&mut self, place: Place) {
+        self.apart = false;
+        let line = take(&mut self.line);
+        if line.is_empty() {
+            return;
+        }
+        // Two plain lines in a row would be one.
+        let plain = place == Place::Tight && !matches!(self.blocks.last(), Some(Block::Plain(_)));
+        self.blocks.push(if plain { Block::Plain(line) } else { Block::Paragraph(line) });
+    }
+}
+
+#[derive(Default)]
 struct Parser<'s> {
     lines: Vec<&'s str>,
     /// The labels of link definitions that are in use.
     references: HashSet<String>,
+    /// What the links into the text name.
+    linked: HashSet<String>,
+    /// What such a name can mean: an anchor, or what a heading says and how many earlier headings say the same.
+    targets: HashMap<String, Option<(String, usize)>>,
+    /// The targets that this reading found.
+    found: HashMap<String, Option<(String, usize)>>,
+    headings: HashMap<String, usize>,
+    slugs: Anchorizer,
+    /// The numbers of the footnotes, and their names in this order.
+    numbers: HashMap<String, usize>,
+    names: Vec<String>,
+    depth: usize,
+    /// If so, what was read is not complete.
+    too_deep: bool,
     lost: Lost,
 }
 
 impl Parser<'_> {
-    fn blocks(&mut self, parent: Node<'_>, tight: bool) -> Vec<Block> {
-        let paragraph = |line| if tight { Block::Plain(line) } else { Block::Paragraph(line) };
-        let mut blocks = Vec::new();
-        for node in parent.children() {
-            match &node.data().value {
-                NodeValue::Paragraph => blocks.push(paragraph(self.inlines(node))),
-                NodeValue::Heading(heading) => {
-                    let line = self.inlines(node);
-                    if !line.is_empty() {
-                        blocks.push(Block::Heading(heading.level, line));
-                    }
-                }
-                NodeValue::CodeBlock(code) => blocks.push(self.code(code)),
-                NodeValue::HtmlBlock(html) => {
-                    let mut line = Vec::new();
-                    for text in html.literal.trim_end().split('\n') {
-                        if !line.is_empty() {
-                            line.push(Inline::Break);
-                        }
-                        line.push(self.text(text));
-                    }
-                    blocks.push(paragraph(line));
-                }
-                NodeValue::BlockQuote => blocks.push(Block::Quote(self.blocks(node, false))),
-                NodeValue::List(list) => blocks.push(self.list(node, list)),
-                NodeValue::Table(table) => blocks.push(self.table(node, table)),
-                NodeValue::ThematicBreak(_) => blocks.push(Block::Rule),
-                NodeValue::LinkReferenceDefinition(definition) => {
-                    if !self.references.contains(&definition.normalized_label) {
-                        self.lost.add("unused link definition");
-                    }
-                }
-                other => {
-                    self.lost.add(other.xml_node_name());
-                    blocks.extend(self.blocks(node, tight));
-                }
+    fn document(&mut self, root: Node<'_>) -> Vec<Block> {
+        let mut blocks = self.blocks(root, Place::Loose);
+        let mut definitions = HashMap::new();
+        let mut unused = 0;
+        for node in root.descendants() {
+            if let NodeValue::FootnoteDefinition(definition) = &node.data().value {
+                definitions.entry(definition.name.clone()).or_insert(node);
+                unused += 1;
             }
         }
+        let mut notes = Vec::new();
+        // A note can refer to another one, so the names become more meanwhile.
+        while let Some(note) = self.names.get(notes.len()).and_then(|name| definitions.get(name)) {
+            notes.push(self.blocks(note, Place::Loose));
+            unused -= 1;
+        }
+        for _ in 0..unused {
+            self.lost.add("unused footnote");
+        }
+        if !notes.is_empty() {
+            blocks.push(Block::Footnotes(notes));
+        }
         blocks
+    }
+
+    fn blocks(&mut self, parent: Node<'_>, place: Place) -> Vec<Block> {
+        let mut content = Content::default();
+        self.read(&pieces(parent), place, &mut content);
+        content.end_line(place);
+        content.blocks
+    }
+
+    fn inlines(&mut self, parent: Node<'_>) -> Vec<Inline> {
+        let mut content = Content::default();
+        self.read(&pieces(parent), Place::Line, &mut content);
+        content.line
+    }
+
+    fn read(&mut self, pieces: &[Piece<'_>], place: Place, content: &mut Content) {
+        if self.depth == LEVELS {
+            self.too_deep = true;
+            return;
+        }
+        self.depth += 1;
+        let mut rest = pieces;
+        while let Some((piece, after)) = rest.split_first() {
+            rest = after;
+            if let Piece::Single(tag) | Piece::Start(tag, _) | Piece::End(tag) = piece
+                && is_one_of(LINES, tag.name)
+            {
+                content.apart = true;
+            }
+            match piece {
+                Piece::Node(node) if place == Place::Line => self.inline(node, content),
+                Piece::Node(node) => {
+                    content.end_line(place);
+                    self.block(node, place, content);
+                }
+                Piece::Text(text) => self.html_text(text, content),
+                Piece::Comment => self.lost.add("HTML comment"),
+                Piece::Single(tag) if tag.name == "br" => {
+                    self.attributes(tag);
+                    content.push(Inline::Break);
+                }
+                Piece::Single(tag) => self.lost.add(&format!("<{}>", tag.name)),
+                Piece::Start(tag, length) => {
+                    if self.element(tag, &after[..*length], place, content) {
+                        rest = &after[length + 1..];
+                    }
+                }
+                Piece::End(_) => {}
+                Piece::Edge if place == Place::Line => content.apart = true,
+                Piece::Edge => content.end_line(place),
+            }
+        }
+        self.depth -= 1;
+    }
+
+    /// Whether this took what is inside. If not, only the tags are lost.
+    fn element(&mut self, tag: &Tag, inside: &[Piece<'_>], place: Place, content: &mut Content) -> bool {
+        let lost = format!("<{}>", tag.name);
+        let style = match tag.name {
+            "b" | "strong" => Some(Style::Strong),
+            "i" | "em" => Some(Style::Emphasis),
+            "s" | "strike" | "del" => Some(Style::Deleted),
+            "u" | "ins" => Some(Style::Underlined),
+            "sub" => Some(Style::Subscript),
+            "sup" => Some(Style::Superscript),
+            "small" => Some(Style::Small),
+            "code" | "kbd" | "samp" | "tt" => None,
+            "details" if place != Place::Line => {
+                self.attributes(tag);
+                content.end_line(place);
+                self.details(inside, content);
+                return true;
+            }
+            "script" | "style" | "iframe" => {
+                self.lost.add(&lost);
+                return true;
+            }
+            _ => {
+                self.lost.add(&lost);
+                return false;
+            }
+        };
+        content.settle();
+        let (blocks, start) = (content.blocks.len(), content.line.len());
+        self.read(inside, place, content);
+        if content.blocks.len() > blocks {
+            self.lost.add(&lost);
+            return true;
+        }
+        let line = content.line.split_off(start);
+        match style {
+            _ if line.is_empty() => {}
+            Some(style) => content.line.push(Inline::Styled(style, line)),
+            None if line.iter().all(|inline| matches!(inline, Inline::Text(_) | Inline::Code(_))) => {
+                content.line.push(Inline::Code(plain(&line)))
+            }
+            None => {
+                self.lost.add(&lost);
+                content.line.extend(line);
+                return true;
+            }
+        }
+        self.attributes(tag);
+        true
+    }
+
+    fn details(&mut self, inside: &[Piece<'_>], content: &mut Content) {
+        let blank = |piece: &&Piece<'_>| matches!(piece, Piece::Text(text) if text.trim().is_empty());
+        let mut body = &inside[inside.iter().take_while(blank).count()..];
+        if let [Piece::Start(tag, length), after @ ..] = body
+            && tag.name == "summary"
+            && !after[..*length].iter().any(|piece| matches!(piece, Piece::Node(_)))
+        {
+            self.attributes(tag);
+            self.read(&after[..*length], Place::Line, content);
+            body = &after[length + 1..];
+        }
+        let title = take(&mut content.line);
+        let start = content.blocks.len();
+        self.read(body, Place::Loose, content);
+        content.end_line(Place::Loose);
+        let body = content.blocks.split_off(start);
+        content.blocks.push(Block::Callout { kind: Kind::Expand, title, body });
+    }
+
+    fn attributes(&mut self, tag: &Tag) {
+        if tag.attributes {
+            self.lost.add("HTML attribute");
+        }
+    }
+
+    fn html_text(&mut self, text: &str, content: &mut Content) {
+        for (i, line) in text.split('\n').enumerate() {
+            content.apart |= i > 0;
+            let starts = content.apart || content.line.is_empty();
+            self.text(if starts { line.trim_start_matches([' ', '\t']) } else { line }, content);
+        }
+    }
+
+    fn block(&mut self, node: Node<'_>, place: Place, content: &mut Content) {
+        let block = match &node.data().value {
+            NodeValue::Paragraph => {
+                content.line = self.inlines(node);
+                return content.end_line(place);
+            }
+            NodeValue::Heading(heading) => {
+                let line = self.inlines(node);
+                if line.is_empty() {
+                    return;
+                }
+                self.heading(plain(&line).trim());
+                Block::Heading(heading.level, line)
+            }
+            NodeValue::CodeBlock(code) => self.code(code),
+            NodeValue::BlockQuote => Block::Quote(self.blocks(node, Place::Loose)),
+            NodeValue::Callout(callout) => self.callout(node, callout),
+            NodeValue::List(list) => self.list(node, list),
+            NodeValue::Table(table) => self.table(node, table),
+            NodeValue::ThematicBreak(_) => Block::Rule,
+            NodeValue::LinkReferenceDefinition(definition) => {
+                if !self.references.contains(&definition.normalized_label) {
+                    self.lost.add("unused link definition");
+                }
+                return;
+            }
+            // `callout` and `document` read these.
+            NodeValue::CalloutTitle | NodeValue::FootnoteDefinition(_) => return,
+            other => {
+                self.lost.add(other.xml_node_name());
+                return self.read(&pieces(node), place, content);
+            }
+        };
+        content.blocks.push(block);
+    }
+
+    fn heading(&mut self, text: &str) {
+        let earlier = self.headings.entry(text.to_owned()).or_default();
+        for name in [self.slugs.anchorize(text), text.to_owned()] {
+            self.found.entry(name).or_insert_with(|| Some((text.to_owned(), *earlier)));
+        }
+        *earlier += 1;
     }
 
     fn code(&mut self, code: &NodeCodeBlock) -> Block {
@@ -118,6 +516,66 @@ impl Parser<'_> {
         }
         let text = code.literal.strip_suffix('\n').unwrap_or(&code.literal);
         Block::Code { language: (!language.is_empty()).then(|| self.clean(language)), text: self.clean(text) }
+    }
+
+    fn callout(&mut self, node: Node<'_>, callout: &NodeCallout) -> Block {
+        let start = node.data().sourcepos.start;
+        let source = self.lines.get(start.line - 1).and_then(|line| line.get(start.column - 1..)).unwrap_or_default();
+        let source = source.trim_start_matches(['>', ' ']);
+        let end = source.find(']').map_or(0, |end| end + 1) + usize::from(callout.fold != CalloutFold::None);
+        let (sign, after) = source.split_at_checked(end).unwrap_or((source, ""));
+
+        let is_title = |node: &Node<'_>| matches!(node.data().value, NodeValue::CalloutTitle);
+        let mut body = Vec::new();
+        let mut title = Vec::new();
+        if let Some(node) = node.first_child().filter(is_title) {
+            body = self.blocks(node, Place::Loose);
+            if let [Block::Paragraph(line)] = &mut body[..] {
+                title = take(line);
+                body.clear();
+            }
+        } else if !after.trim().is_empty() {
+            // The parser drops a title like `[a]: b` as the definition of a link.
+            title.push(Inline::Text(self.clean(after.trim())));
+        }
+        let kind = match callout.callout_type.as_str() {
+            "info" => Some(Kind::Info),
+            "tip" => Some(Kind::Tip),
+            "note" | "important" => Some(Kind::Note),
+            "warning" | "caution" => Some(Kind::Warning),
+            "panel" => Some(Kind::Panel),
+            "expand" => Some(Kind::Expand),
+            _ => None,
+        };
+        let Some(kind) = kind else {
+            let mut line = vec![Inline::Text(self.clean(sign))];
+            if !title.is_empty() {
+                line.push(Inline::Text(" ".to_owned()));
+                line.append(&mut title);
+            }
+            let below = node.children().find(|node| !is_title(node)).map(|node| node.data().sourcepos.start.line);
+            let mut inside = self.blocks(node, Place::Loose);
+            if let Some(Block::Paragraph(first)) = inside.first_mut()
+                && body.is_empty()
+                && below == Some(start.line + 1)
+            {
+                line.push(Inline::Break);
+                line.append(first);
+                inside.remove(0);
+            }
+            body.insert(0, Block::Paragraph(line));
+            body.extend(inside);
+            return Block::Quote(body);
+        };
+        // The macro `expand` is closed at first.
+        if callout.fold != CalloutFold::None && (kind, callout.fold) != (Kind::Expand, CalloutFold::Collapsed) {
+            self.lost.add("callout fold");
+        }
+        if callout.metadata.as_ref().is_some_and(|metadata| !metadata.trim().is_empty()) {
+            self.lost.add("callout metadata");
+        }
+        body.extend(self.blocks(node, Place::Loose));
+        Block::Callout { kind, title, body }
     }
 
     fn list(&mut self, node: Node<'_>, list: &NodeList) -> Block {
@@ -132,7 +590,7 @@ impl Parser<'_> {
                 NodeValue::TaskItem(task) => Some(task.symbol.is_some()),
                 _ => None,
             });
-            items.push(self.blocks(item, list.tight));
+            items.push(self.blocks(item, if list.tight { Place::Tight } else { Place::Loose }));
         }
         if !ordered && done.iter().all(Option::is_some) {
             let task = |(body, done): (_, Option<bool>)| Task { done: done == Some(true), body };
@@ -180,61 +638,160 @@ impl Parser<'_> {
         if line.len() > 1 && ends(line.len() - 1) { pipes } else { pipes + 1 }
     }
 
-    fn inlines(&mut self, parent: Node<'_>) -> Vec<Inline> {
-        let mut line = Vec::new();
-        for node in parent.children() {
-            match &node.data().value {
-                NodeValue::Text(text) => line.push(self.text(text)),
-                NodeValue::Code(code) => line.push(Inline::Code(self.clean(&code.literal))),
-                NodeValue::SoftBreak | NodeValue::LineBreak => line.push(Inline::Break),
-                NodeValue::HtmlInline(html) if is_break(html) => line.push(Inline::Break),
-                NodeValue::HtmlInline(html) => line.push(self.text(html)),
-                NodeValue::Strong(_) => line.push(Inline::Styled(Style::Strong, self.inlines(node))),
-                NodeValue::Emph(_) => line.push(Inline::Styled(Style::Emphasis, self.inlines(node))),
-                NodeValue::Strikethrough(_) => line.push(Inline::Styled(Style::Deleted, self.inlines(node))),
-                NodeValue::Subscript => {
-                    line.push(Inline::Text("~".to_owned()));
-                    line.extend(self.inlines(node));
-                    line.push(Inline::Text("~".to_owned()));
+    fn inline(&mut self, node: Node<'_>, content: &mut Content) {
+        match &node.data().value {
+            NodeValue::Text(text) => self.text(text, content),
+            NodeValue::Code(code) => content.push(Inline::Code(self.clean(&code.literal))),
+            // The tag `<br>` at the end of a line is the same break.
+            NodeValue::SoftBreak if matches!(content.line.last(), Some(Inline::Break)) => {}
+            NodeValue::SoftBreak | NodeValue::LineBreak => content.push(Inline::Break),
+            NodeValue::Strong(_) => content.push(Inline::Styled(Style::Strong, self.inlines(node))),
+            NodeValue::Emph(_) => content.push(Inline::Styled(Style::Emphasis, self.inlines(node))),
+            NodeValue::Strikethrough(_) => content.push(Inline::Styled(Style::Deleted, self.inlines(node))),
+            NodeValue::Subscript => {
+                content.push(Inline::Text("~".to_owned()));
+                self.read(&pieces(node), Place::Line, content);
+                content.push(Inline::Text("~".to_owned()));
+            }
+            NodeValue::Link(link) => self.link(node, link, content),
+            NodeValue::Image(link) => self.image(node, link, content),
+            NodeValue::FootnoteReference(reference) => {
+                let next = self.names.len() + 1;
+                let number = *self.numbers.entry(reference.name.clone()).or_insert(next);
+                if number == next {
+                    self.names.push(reference.name.clone());
                 }
-                NodeValue::Link(link) => self.link(node, link, &mut line),
-                other => {
-                    self.lost.add(other.xml_node_name());
-                    line.extend(self.inlines(node));
-                }
+                content.push(Inline::Footnote { number, first: number == next });
+            }
+            other => {
+                self.lost.add(other.xml_node_name());
+                self.read(&pieces(node), Place::Line, content);
             }
         }
-        line
     }
 
-    fn link(&mut self, node: Node<'_>, link: &NodeLink, line: &mut Vec<Inline>) {
-        let url = self.clean(&link.url).replace(char::is_whitespace, "%20");
-        let content = self.inlines(node);
-        let problem = match url.split_once(':') {
-            Some((scheme, _)) if SCHEMES.contains(&scheme.to_ascii_lowercase().as_str()) => None,
-            Some((scheme, _)) if is_scheme(scheme) => Some(format!("link {}:", scheme.to_ascii_lowercase())),
-            _ if url.starts_with('#') => Some("link to a heading".to_owned()),
-            _ => Some("relative link".to_owned()),
-        };
-        let Some(problem) = problem else {
-            if !link.title.is_empty() {
-                self.lost.add("link title");
+    fn link(&mut self, node: Node<'_>, link: &NodeLink, content: &mut Content) {
+        let line = self.inlines(node);
+        let url = self.clean(&link.url);
+        match self.target(&url) {
+            Ok((to, name)) => {
+                let line = if line.is_empty() { vec![Inline::Text(name)] } else { line };
+                content.push(Inline::Link { to, title: self.clean(&link.title), content: line });
             }
-            let content = if content.is_empty() { vec![Inline::Text(url.clone())] } else { content };
-            return line.push(Inline::Link { url, content });
-        };
-        // `<std::string>` is a link by the rules of Markdown.
-        if in_angle_brackets(node, link) {
-            line.push(Inline::Text("<".to_owned()));
-            line.extend(content);
-            return line.push(Inline::Text(">".to_owned()));
+            // `<std::string>` is a link by the rules of Markdown.
+            Err(_) if in_angle_brackets(node, link) => {
+                content.push(Inline::Text("<".to_owned()));
+                content.line.extend(line);
+                content.push(Inline::Text(">".to_owned()));
+            }
+            Err(problem) => {
+                self.lost.add(&problem);
+                line.into_iter().for_each(|inline| content.push(inline));
+            }
         }
-        self.lost.add(&problem);
-        line.extend(content);
     }
 
-    fn text(&mut self, text: &str) -> Inline {
-        Inline::Text(self.clean(text).replace('\n', " "))
+    /// With what a link shows that has no text of its own. An error is what is lost with the link.
+    fn target(&mut self, url: &str) -> Result<(Target, String), String> {
+        if let Some(name) = url.strip_prefix('#') {
+            return match self.targets.get(name) {
+                Some(Some((text, earlier))) => {
+                    Ok((Target::Heading { text: text.clone(), earlier: *earlier }, text.clone()))
+                }
+                Some(None) => Ok((Target::Anchor(name.to_owned()), name.to_owned())),
+                None => Err("link to a missing heading".to_owned()),
+            };
+        }
+        if let Some(name) = self.attachment(url) {
+            return Ok((Target::Attachment(name.clone()), name));
+        }
+        match scheme(url) {
+            Some(scheme) if SCHEMES.contains(&scheme.as_str()) => {
+                let url = url.replace(char::is_whitespace, "%20");
+                Ok((Target::Url(url.clone()), url))
+            }
+            Some(scheme) => Err(format!("link {scheme}:")),
+            None => Err("relative link".to_owned()),
+        }
+    }
+
+    fn image(&mut self, node: Node<'_>, link: &NodeLink, content: &mut Content) {
+        let alt = self.alt(node);
+        let url = self.clean(&link.url);
+        let from = match (self.attachment(&url), scheme(&url).as_deref()) {
+            (Some(name), _) => Source::Attachment(name),
+            (_, Some("http" | "https")) => Source::Url(url.replace(char::is_whitespace, "%20")),
+            (_, scheme) => {
+                self.lost.add(&match scheme {
+                    Some("data") => "data image".to_owned(),
+                    Some(scheme) => format!("image {scheme}:"),
+                    None => "relative image".to_owned(),
+                });
+                if !alt.is_empty() {
+                    content.push(Inline::Text(alt));
+                }
+                return;
+            }
+        };
+        content.push(Inline::Image { from, alt, title: self.clean(&link.title) });
+    }
+
+    /// The text that stands for an image, where footnotes and tags are no more than text.
+    fn alt(&mut self, image: Node<'_>) -> String {
+        let mut alt = String::new();
+        for edge in image.traverse() {
+            match edge {
+                NodeEdge::Start(node) => match &node.data().value {
+                    NodeValue::Text(text) => alt += text,
+                    NodeValue::HtmlInline(html) => alt += html,
+                    NodeValue::Code(code) => alt += &code.literal,
+                    NodeValue::SoftBreak | NodeValue::LineBreak => alt.push(' '),
+                    NodeValue::FootnoteReference(reference) => alt += &format!("[^{}]", reference.name),
+                    NodeValue::Subscript => alt.push('~'),
+                    _ => {}
+                },
+                NodeEdge::End(node) if matches!(node.data().value, NodeValue::Subscript) => alt.push('~'),
+                NodeEdge::End(_) => {}
+            }
+        }
+        self.clean(&alt).replace('\n', " ")
+    }
+
+    /// The name of an attachment. What is new has none yet, so the file is missing there.
+    fn attachment(&mut self, url: &str) -> Option<String> {
+        let name = url.strip_prefix("attachment:").filter(|name| !name.is_empty())?.replace('\n', " ");
+        self.lost.add(&format!("attachment {name}"));
+        Some(name)
+    }
+
+    /// `[macro NAME: …]` and `{#name}` are how the reader of page bodies writes a macro and an anchor.
+    fn text(&mut self, text: &str, content: &mut Content) {
+        let text = self.clean(text).replace('\n', " ");
+        for rest in text.split("[macro ").skip(1) {
+            if let Some(end) =
+                rest.find([':', ']', '[', ' ']).filter(|end| *end > 0 && rest[*end..].starts_with([':', ']']))
+            {
+                self.lost.add(&format!("macro {}", &rest[..end]));
+            }
+        }
+        let mut parts = text.split("{#");
+        let mut line = parts.next().unwrap_or_default().to_owned();
+        for part in parts {
+            match part.split_once('}').filter(|(name, _)| self.linked.contains(*name)) {
+                Some((name, rest)) => {
+                    if !line.is_empty() {
+                        content.push(Inline::Text(line));
+                    }
+                    content.push(Inline::Anchor(name.to_owned()));
+                    self.found.insert(name.to_owned(), None);
+                    line = rest.to_owned();
+                }
+                None => line.extend(["{#", part]),
+            }
+        }
+        if !line.is_empty() {
+            content.push(Inline::Text(line));
+        }
     }
 
     /// Leaves out what XML cannot have. An entity like `&#8;` can bring it in.
@@ -249,9 +806,8 @@ impl Parser<'_> {
     }
 }
 
-fn is_break(html: &str) -> bool {
-    let name = html.trim_start_matches('<').trim_end_matches('>').trim_end_matches('/').trim_end();
-    name.eq_ignore_ascii_case("br")
+fn scheme(url: &str) -> Option<String> {
+    url.split_once(':').map(|(scheme, _)| scheme.to_ascii_lowercase()).filter(|scheme| is_scheme(scheme))
 }
 
 /// A single letter is the drive of a Windows path.
