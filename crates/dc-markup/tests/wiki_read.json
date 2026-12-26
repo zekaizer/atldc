@@ -1,0 +1,590 @@
+[
+  {
+    "name": "headings",
+    "wiki": "h1. 하나\nh6.여섯\n h2. 둘 #",
+    "markdown": "# 하나\n\n###### 여섯\n\n## 둘 \\#",
+    "lost": ""
+  },
+  {
+    "name": "heading-break",
+    "wiki": "h1. a \\\\ b\nc",
+    "markdown": "# a<br>b\n\nc",
+    "lost": ""
+  },
+  {
+    "name": "not-a-heading",
+    "wiki": "h7. a\nH1. b\nh1 c",
+    "markdown": "h7. a\nH1. b\nh1 c",
+    "lost": ""
+  },
+  {
+    "name": "paragraphs",
+    "wiki": "a\nb\n\n \nc",
+    "markdown": "a\nb\n\nc",
+    "lost": ""
+  },
+  {
+    "name": "forced-breaks",
+    "wiki": "a\\\\b \\\\ c\n\\\\\nd",
+    "markdown": "a\nb\nc\nd",
+    "lost": ""
+  },
+  {
+    "name": "breaks-in-a-row",
+    "wiki": "a \\\\ \\\\ b\n\\\\ \\\\\nc",
+    "markdown": "a<br><br>b<br><br>c",
+    "lost": ""
+  },
+  {
+    "name": "indented-lines",
+    "wiki": "Traceback:\n  File \"a.py\", line 3\n    foo()\n\tat x",
+    "markdown": "Traceback:\n  File \"a.py\", line 3\n    foo()\n\tat x",
+    "lost": ""
+  },
+  {
+    "name": "windows-lines",
+    "wiki": "a\r\nb\r\n\r\n* c\r\n* d\r\n",
+    "markdown": "a\nb\n\n- c\n- d",
+    "lost": ""
+  },
+  {
+    "name": "rule",
+    "wiki": "a\n----\nb\n-----\n------",
+    "markdown": "a\n\n---\n\nb\n\n---\n\n\\------",
+    "lost": ""
+  },
+  {
+    "name": "one-line-quotes",
+    "wiki": "bq. a *b*\nbq. c\nd",
+    "markdown": "> a **b**\n\n> c\n\nd",
+    "lost": ""
+  },
+  {
+    "name": "quote",
+    "wiki": "{quote}\na\n\n* b\n{quote}\nc",
+    "markdown": "> a\n>\n> - b\n\nc",
+    "lost": ""
+  },
+  {
+    "name": "quote-in-a-line",
+    "wiki": "a {quote}b{quote} c",
+    "markdown": "a\n\n> b\n\nc",
+    "lost": ""
+  },
+  {
+    "name": "quote-in-a-quote",
+    "wiki": "{quote}\na\nbq. b\n{quote}",
+    "markdown": "> a\n>\n> > b",
+    "lost": ""
+  },
+  {
+    "name": "list",
+    "wiki": "* a\n* b\n** c\n*** d\n* e",
+    "markdown": "- a\n- b\n  - c\n    - d\n- e",
+    "lost": ""
+  },
+  {
+    "name": "mixed-list",
+    "wiki": "# a\n#* b\n#* c\n# d",
+    "markdown": "1. a\n   - b\n   - c\n2. d",
+    "lost": ""
+  },
+  {
+    "name": "list-under-another-mark",
+    "wiki": "* a\n#* b\n#* c",
+    "markdown": "- a\n  - b\n  - c",
+    "lost": ""
+  },
+  {
+    "name": "two-kinds-of-list",
+    "wiki": "* a\n# b\n- c",
+    "markdown": "- a\n\n1. b\n\n- c",
+    "lost": ""
+  },
+  {
+    "name": "two-lists",
+    "wiki": "* a\n\n* b\n\n* c\n\n# d\n\n# e",
+    "markdown": "- a\n\n* b\n\n- c\n\n1. d\n\n1) e",
+    "lost": ""
+  },
+  {
+    "name": "list-of-dashes",
+    "wiki": "- a\n- b\n-- c",
+    "markdown": "- a\n- b\n  - c",
+    "lost": ""
+  },
+  {
+    "name": "no-list-of-two-dashes",
+    "wiki": "-- a\n--- b",
+    "markdown": "– a\n— b",
+    "lost": ""
+  },
+  {
+    "name": "list-with-a-missing-level",
+    "wiki": "** a\n* b",
+    "markdown": "-\n  - a\n- b",
+    "lost": ""
+  },
+  {
+    "name": "list-items-go-on",
+    "wiki": "* a\nb\n* c\n\nd",
+    "markdown": "- a\n  b\n- c\n\nd",
+    "lost": ""
+  },
+  {
+    "name": "empty-items",
+    "wiki": "* \n* b\n** \n** c",
+    "markdown": "-\n- b\n\n  -\n  - c",
+    "lost": ""
+  },
+  {
+    "name": "no-items",
+    "wiki": "*\n*a\n*  *b*",
+    "markdown": "\\*\n*a\n\n- **b**",
+    "lost": ""
+  },
+  {
+    "name": "ten-items",
+    "wiki": "# x\n# x\n# x\n# x\n# x\n# x\n# x\n# x\n# x\n# x\n#* y",
+    "markdown": "1. x\n2. x\n3. x\n4. x\n5. x\n6. x\n7. x\n8. x\n9. x\n10. x\n    - y",
+    "lost": ""
+  },
+  {
+    "name": "code-in-an-item",
+    "wiki": "# a\n{code:bash}\nls\n\nid\n{code}\nb\n# c",
+    "markdown": "1. a\n   ```bash\n   ls\n\n   id\n   ```\n   b\n2. c",
+    "lost": ""
+  },
+  {
+    "name": "two-paragraphs-in-an-item",
+    "wiki": "* a \\\\ \\\\ b\n* c \\\\ d",
+    "markdown": "- a\n\n  b\n- c\n  d",
+    "lost": ""
+  },
+  {
+    "name": "blocks-in-items",
+    "wiki": "* h2. a\n* bq. b\n* ----",
+    "markdown": "- ## a\n-\n  > b\n-\n  ***",
+    "lost": ""
+  },
+  {
+    "name": "an-item-that-looks-like-a-block",
+    "wiki": "* # a\n* 1. b\n* [ ] c\n* - d",
+    "markdown": "- \\# a\n- 1\\. b\n- \\[ ] c\n- \\- d",
+    "lost": ""
+  },
+  {
+    "name": "tasks",
+    "wiki": "* ☐ 할 일\n* ☑ 끝",
+    "markdown": "- [ ] 할 일\n- [x] 끝",
+    "lost": ""
+  },
+  {
+    "name": "no-tasks",
+    "wiki": "* ☐ 할 일\n* 끝\n\n# ☑ 끝\n\n* ☐",
+    "markdown": "- ☐ 할 일\n- 끝\n\n1. ☑ 끝\n\n- ☐",
+    "lost": ""
+  },
+  {
+    "name": "table",
+    "wiki": "||a||b||\n|c|d|\n|e|",
+    "markdown": "| a | b |\n| --- | --- |\n| c | d |\n| e |  |",
+    "lost": ""
+  },
+  {
+    "name": "table-without-a-header",
+    "wiki": "|a| |",
+    "markdown": "|  |  |\n| --- | --- |\n| a |  |",
+    "lost": ""
+  },
+  {
+    "name": "table-with-a-first-column",
+    "wiki": "||이름|a|\n||값|b|",
+    "markdown": "|  |  |\n| --- | --- |\n| **이름** | a |\n| **값** | b |",
+    "lost": ""
+  },
+  {
+    "name": "table-between-lines",
+    "wiki": "a\n|b|\nc",
+    "markdown": "a\n\n|  |\n| --- |\n| b |\n\nc",
+    "lost": ""
+  },
+  {
+    "name": "cells-with-lines",
+    "wiki": "|a\nb \\\\ c|d\ne",
+    "markdown": "|  |  |\n| --- | --- |\n| a<br>b<br>c | d<br>e |",
+    "lost": ""
+  },
+  {
+    "name": "cells-with-bars",
+    "wiki": "|a\\|b|[c|https://x.y/z]|!d.png|width=30!|{{e|f}}|",
+    "markdown": "|  |  |  |  |  |\n| --- | --- | --- | --- | --- |\n| a\\|b | [c](https://x.y/z) | ![\\|30](attachment:d.png) | {{e | f}} |",
+    "lost": ""
+  },
+  {
+    "name": "blocks-in-cells",
+    "wiki": "|* a\n* b|{code}\nx\ny|z\n{code}|h1. c|{quote}q{quote}|",
+    "markdown": "|  |  |  |  |\n| --- | --- | --- | --- |\n| - a<br>- b | `x`<br>`y\\|z` | **c** | q |",
+    "lost": "code block in a table, heading in a table, list in a table, quote in a table"
+  },
+  {
+    "name": "code",
+    "wiki": "{code}\na\n\n  b\n{code}\n{code:java}x{code}\n{CODE:c#}\ny\n{Code}",
+    "markdown": "```\na\n\n  b\n```\n\n```java\nx\n```\n\n```c#\ny\n```",
+    "lost": ""
+  },
+  {
+    "name": "code-options",
+    "wiki": "{code:title=a_b.sh|bash|linenumbers=true}\nx\n{code}\n{code:language=xml|title=b}y{code}\n{code:none}\nz\n{code}",
+    "markdown": "**a_b.sh**\n\n```bash\nx\n```\n\n**b**\n\n```xml\ny\n```\n\n```\nz\n```",
+    "lost": "code block option"
+  },
+  {
+    "name": "code-with-ticks",
+    "wiki": "{code}\n```\na\n```\n{code}",
+    "markdown": "````\n```\na\n```\n````",
+    "lost": ""
+  },
+  {
+    "name": "code-is-as-it-is",
+    "wiki": "{noformat}\n*a* {quote} \\{x\n[b] &lt;\n{noformat}",
+    "markdown": "```\n*a* {quote} \\{x\n[b] &lt;\n```",
+    "lost": ""
+  },
+  {
+    "name": "code-between-words",
+    "wiki": "a {code}x{code} b *c*",
+    "markdown": "a\n\n```\nx\n```\n\nb **c**",
+    "lost": ""
+  },
+  {
+    "name": "code-without-an-end",
+    "wiki": "{code}\n*a*\nb_c",
+    "markdown": "```\n\n```\n\n**a**\nb_c",
+    "lost": ""
+  },
+  {
+    "name": "macros-without-an-end",
+    "wiki": "{quote}\na {color:red}b",
+    "markdown": ">\n\na b",
+    "lost": "colour"
+  },
+  {
+    "name": "panel",
+    "wiki": "{panel:title=a *b*}\nc\n\n* d\n{panel}",
+    "markdown": "> [!panel] a **b**\n> c\n>\n> - d",
+    "lost": ""
+  },
+  {
+    "name": "callouts",
+    "wiki": "{panel:title=참고|bgColor=#deebff}\na\n{panel}\n{panel:bgColor=#E3FCEF}b{panel}\n{panel:bgColor=#ffebe6}c{panel}",
+    "markdown": "> [!note] 참고\n> a\n\n> [!tip]\n> b\n\n> [!warning]\n> c",
+    "lost": ""
+  },
+  {
+    "name": "panel-options",
+    "wiki": "{panel:title=a|borderStyle=solid|titleBGColor=#eee|bgColor=red}\nb\n{panel}",
+    "markdown": "> [!panel] a\n> b",
+    "lost": "colour (2), panel option"
+  },
+  {
+    "name": "colours",
+    "wiki": "a {color:red}*b* c{color}d {color:#fff}\n* e\n{color}",
+    "markdown": "a **b** cd\n\\* e",
+    "lost": "colour (2)"
+  },
+  {
+    "name": "macros-of-other-servers",
+    "wiki": "{info:title=a_b|icon=false}\n* c\n{info}\nd {status:colour=Red}x{status}",
+    "markdown": "[macro info: title=a_b, icon=false]\n\n- c\n\nd\n\n[macro status: colour=Red]\n\nx",
+    "lost": "macro info, macro status"
+  },
+  {
+    "name": "braces",
+    "wiki": "/users/{id}/posts/{id} ${x} {a: 1} {} {toc} {{ {*}",
+    "markdown": "/users/{id}/posts/{id} ${x} {a: 1} {} {toc} {{ {*}",
+    "lost": ""
+  },
+  {
+    "name": "escaped-braces",
+    "wiki": "\\{code} \\{quote}a\\{quote}",
+    "markdown": "{code} {quote}a{quote}",
+    "lost": ""
+  },
+  {
+    "name": "anchors",
+    "wiki": "{anchor:a-b}x [y|#a-b] {anchor:unused}z",
+    "markdown": "{#a-b}x [y](#a-b) z",
+    "lost": "anchor"
+  },
+  {
+    "name": "styles",
+    "wiki": "*a* _b_ -c- +d+ ^e^ ~f~ ??g?? {{h}}",
+    "markdown": "**a** *b* ~~c~~ <u>d</u> <sup>e</sup> <sub>f</sub> *g* `h`",
+    "lost": ""
+  },
+  {
+    "name": "braces-around-marks",
+    "wiki": "H{~}2{~}O {*}굵게{*}는 {_}기울{_}임 {{{}코드{}}}를",
+    "markdown": "H<sub>2</sub>O **굵게**는 *기울*임 `코드`를",
+    "lost": ""
+  },
+  {
+    "name": "styles-in-styles",
+    "wiki": "_*a*_ *b _c_* *d*_e_ -{{f}}-",
+    "markdown": "_**a**_ **b _c_** **d**_e_ ~~`f`~~",
+    "lost": ""
+  },
+  {
+    "name": "crossed-styles",
+    "wiki": "*a _b* c_",
+    "markdown": "**a _b_** *c*",
+    "lost": ""
+  },
+  {
+    "name": "styles-next-to-signs",
+    "wiki": "{*}설정(config){*}은 *(a)* {*}{{b}}{*}는",
+    "markdown": "<strong>설정(config)</strong>은 **(a)** <strong>`b`</strong>는",
+    "lost": ""
+  },
+  {
+    "name": "no-styles",
+    "wiki": "2 * 3 * 4 a*b*c snake_case_name a-b-c C++ 10~20개, 30~40개 a^2 1.5 a[0] C# * a *",
+    "markdown": "2 * 3 * 4 a\\*b*c snake_case_name a-b-c C++ 10~20개, 30~40개 a^2 1.5 a[0] C# * a *",
+    "lost": ""
+  },
+  {
+    "name": "styles-end-with-the-line",
+    "wiki": "*a\nb* \\*c*",
+    "markdown": "\\*a\nb* \\*c*",
+    "lost": ""
+  },
+  {
+    "name": "fixed-width",
+    "wiki": "{{a_b}} {{`}} {{*c* d}} x{{e}}y",
+    "markdown": "`a_b` `` ` `` **`c`**` d` x{{e}}y",
+    "lost": ""
+  },
+  {
+    "name": "escapes",
+    "wiki": "\\*a\\* \\[b] \\{c} \\\\d C:\\dir\\new \\\\server\\share a\\",
+    "markdown": "\\*a* [b] {c}\nd C:\\dir\\new \\\\\\server\\share a\\",
+    "lost": ""
+  },
+  {
+    "name": "entities",
+    "wiki": "&lt;b&gt; &amp;amp; &#42;a&#42; &#92;* a&nbsp;b &foo; <b>",
+    "markdown": "\\<b> \\&amp; \\*a* \\\\* a b &foo; \\<b>",
+    "lost": ""
+  },
+  {
+    "name": "dashes",
+    "wiki": "a -- b --- c a--b --flag",
+    "markdown": "a – b — c a--b --flag",
+    "lost": ""
+  },
+  {
+    "name": "icons",
+    "wiki": "(/) (x) (!) (i) (?) (y) (n) (+) (-) (on) (*) (*r) (off) :) :( ;) :D :P",
+    "markdown": "✅ ❌ ⚠ ℹ ❓ 👍 👎 ➕ ⛔ 💡 ★ ★ (off) 🙂 🙁 😉 😃 😛",
+    "lost": "colour"
+  },
+  {
+    "name": "no-icons",
+    "wiki": "f(x) O(n) (x)축 \\(y) (a) std::P",
+    "markdown": "f(x) O(n) (x)축 (y) (a) std::P",
+    "lost": ""
+  },
+  {
+    "name": "links",
+    "wiki": "[a|https://x.y/z] [b *c*|http://x.y|t \"1\"] [d|mailto:e@x.y] [f|file:///g h]",
+    "markdown": "[a](https://x.y/z) [b **c**](http://x.y \"t \\\"1\\\"\") [d](mailto:e@x.y) [f](file:///g%20h)",
+    "lost": ""
+  },
+  {
+    "name": "smart-links",
+    "wiki": "[a|https://x.y|smart-link] [https://x.y/z|https://x.y/z|smart-card]",
+    "markdown": "[a](https://x.y) https://x.y/z",
+    "lost": ""
+  },
+  {
+    "name": "addresses",
+    "wiki": "[https://x.y/a_b] https://x.y/a?b=1&c=2, (http://x.y/d). [mailto:e@x.y] [https://x.y/(f)]",
+    "markdown": "https://x.y/a_b https://x.y/a?b=1&c=2, (http://x.y/d). <e@x.y> <https://x.y/(f)>",
+    "lost": ""
+  },
+  {
+    "name": "addresses-next-to-letters",
+    "wiki": "https://x.y/a를 https://x.y/b* file:///c",
+    "markdown": "<https://x.y/a>를 <https://x.y/b*> <file:///c>",
+    "lost": ""
+  },
+  {
+    "name": "attachments",
+    "wiki": "[^a b.pdf] [c|^d.txt] [^../e.svg]",
+    "markdown": "[a b.pdf](<attachment:a b.pdf>) [c](attachment:d.txt) [../e.svg](attachment:../e.svg)",
+    "lost": ""
+  },
+  {
+    "name": "users",
+    "wiki": "[~kim] [글|~kim]님",
+    "markdown": "@kim @kim님",
+    "lost": ""
+  },
+  {
+    "name": "issues",
+    "wiki": "[ABC-1] [글|ABC-1] ABC-2",
+    "markdown": "ABC-1 글 (ABC-1) ABC-2",
+    "lost": "issue link"
+  },
+  {
+    "name": "no-links",
+    "wiki": "[INFO] [a|b] [ c|https://x.y] [글|../b] [x *y* z]",
+    "markdown": "[INFO] [a|b] [ c|https\\://x.y] [글|../b] [x \\*y* z]",
+    "lost": ""
+  },
+  {
+    "name": "log-lines",
+    "wiki": "[INFO]: done\n[a](b) [c][d]\n\n[e]: https://x.y",
+    "markdown": "\\[INFO]: done\n[a\\](b) [c][d]\n\n\\[e]: <https://x.y>",
+    "lost": ""
+  },
+  {
+    "name": "log-lines-of-words",
+    "wiki": "[INFO]: done in 3 s\n[main] a",
+    "markdown": "[INFO]: done in 3 s\n[main] a",
+    "lost": ""
+  },
+  {
+    "name": "heading-links",
+    "wiki": "h2. Getting Started (v2)\n[a|#GettingStarted%28v2%29] [b|#Getting Started (v2)] [c|#nowhere]",
+    "markdown": "## Getting Started (v2)\n\n[a](<#Getting Started (v2)>) [b](<#Getting Started (v2)>) c",
+    "lost": "link to a missing heading"
+  },
+  {
+    "name": "headings-of-one-name",
+    "wiki": "h1. 같은 것\n\nh1. {anchor:Zheading2}같은 것\n\n[a|#Zheading2]",
+    "markdown": "# 같은 것\n\n# 같은 것\n\n[a](#같은-것-1)",
+    "lost": ""
+  },
+  {
+    "name": "images",
+    "wiki": "!a.png! !b c.svg|width=300,alt=설명,title=제목! !https://x.y/d.png|width=20px! !e.png|height=5!",
+    "markdown": "![](attachment:a.png) ![설명|300](<attachment:b c.svg> \"제목\") ![|20](https://x.y/d.png) ![](attachment:e.png)",
+    "lost": "image option"
+  },
+  {
+    "name": "thumbnails",
+    "wiki": "!a.png|thumbnail! !b.png|thumbnail,width=5,height=6!",
+    "markdown": "![](attachment:a.png) ![|5](attachment:b.png)",
+    "lost": "thumbnail (2)"
+  },
+  {
+    "name": "images-in-links",
+    "wiki": "[!a.png|thumbnail!|https://x.y]",
+    "markdown": "[![](attachment:a.png)](https://x.y)",
+    "lost": "thumbnail"
+  },
+  {
+    "name": "images-next-to-letters",
+    "wiki": "앞&#8203;!a.png!&#8203;뒤",
+    "markdown": "앞![](attachment:a.png)뒤",
+    "lost": ""
+  },
+  {
+    "name": "no-images",
+    "wiki": "와! 좋다! !important! a!b.png! !b!",
+    "markdown": "와! 좋다! !important! a!b.png! !b!",
+    "lost": ""
+  },
+  {
+    "name": "image-of-a-relative-path",
+    "wiki": "!../a.svg!",
+    "markdown": "![](attachment:../a.svg)",
+    "lost": ""
+  },
+  {
+    "name": "image-text",
+    "wiki": "!a.png|alt=300! !b.png|alt=a&#93;b&#92;!",
+    "markdown": "<img src=\"attachment:a.png\" alt=\"300\"> ![a\\]b\\\\](attachment:b.png)",
+    "lost": ""
+  },
+  {
+    "name": "footnotes",
+    "wiki": "본문{^}[1|#fn1]{^}은 {^}[2|#fn2]{^}\n\n----\n# {anchor:fn1}각주 \\\\ \\\\ 둘째\n# {anchor:fn2}\n{code:none}\nx\n{code}",
+    "markdown": "본문[^1]은 [^2]\n\n[^1]: 각주\n\n    둘째\n\n[^2]:\n    ```\n    x\n    ```",
+    "lost": ""
+  },
+  {
+    "name": "no-footnotes",
+    "wiki": "a^[1|#fn1]^\n\n----\n# b",
+    "markdown": "a^1^\n\n---\n\n1. b",
+    "lost": "link to a missing heading"
+  },
+  {
+    "name": "lines-that-look-like-blocks",
+    "wiki": "x\n#a\n> b\n+ c\n1. d\n2) e\n===\n---\n~~~\n```\n<div>",
+    "markdown": "x\n#a\n\\> b\n\\+ c\n1\\. d\n2) e\n\\===\n—\n\\~\\~\\~\n\\`\\`\\`\n\\<div>",
+    "lost": ""
+  },
+  {
+    "name": "a-paragraph-that-looks-like-a-block",
+    "wiki": "2026. a\n\n+\n\n===\n\n    b\n\n<!-- c -->",
+    "markdown": "2026\\. a\n\n\\+\n\n===\n\nb\n\n\\<!-- c -->",
+    "lost": ""
+  },
+  {
+    "name": "markdown-in-wiki-markup",
+    "wiki": "[a](http://a.b) **b** `c`",
+    "markdown": "[a\\](<http://a.b>) \\***b**\\* \\`c`",
+    "lost": ""
+  },
+  {
+    "name": "entities-of-an-address",
+    "wiki": "http://a.b?c&amp;d &amp;lt; &#9731;",
+    "markdown": "[http://a.b?c\\&amp;d](http://a.b?c&d) \\&lt; ☃",
+    "lost": ""
+  },
+  {
+    "name": "icons-in-code",
+    "wiki": "f(x) for (;;) std::D a(y)",
+    "markdown": "f(x) for (;;) std::D a(y)",
+    "lost": ""
+  },
+  {
+    "name": "addresses-that-are-text",
+    "wiki": "www.x.y a@x.y \"https://x.y\"",
+    "markdown": "www\\.x.y a\\@x.y \"https\\://x.y\"",
+    "lost": ""
+  },
+  {
+    "name": "code-names",
+    "wiki": "std::vector<int> List<String> <T> a < b && c > d <init> a_b_c `x \\~a~ [a] #a :tick:",
+    "markdown": "std::vector<int> List<String> <T> a < b && c > d <init> a_b_c `x ~a~ [a] #a :tick:",
+    "lost": ""
+  },
+  {
+    "name": "ticks",
+    "wiki": "`a` ``b`",
+    "markdown": "\\`a\\` ``b`",
+    "lost": ""
+  },
+  {
+    "name": "control-characters",
+    "wiki": "a\bb",
+    "markdown": "ab",
+    "lost": "control character"
+  },
+  {
+    "name": "empty",
+    "wiki": "",
+    "markdown": "",
+    "lost": ""
+  },
+  {
+    "name": "blank",
+    "wiki": "\n \n",
+    "markdown": "",
+    "lost": ""
+  }
+]

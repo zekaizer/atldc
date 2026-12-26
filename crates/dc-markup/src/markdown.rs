@@ -17,10 +17,14 @@ pub(crate) enum Piece {
     Break,
     Start(Style),
     End(Style),
-    /// What a link shows is between this and `LinkEnd`, which has the target.
+    /// What a link shows is between this and `LinkEnd`.
     LinkStart,
-    LinkEnd(String),
-    /// A link that shows its target.
+    LinkEnd {
+        target: String,
+        /// Empty if there is none.
+        title: String,
+    },
+    /// A link that shows its target, or a mail address.
     Url(String),
     Image {
         alt: String,
@@ -36,8 +40,8 @@ pub(crate) enum Piece {
 #[derive(PartialEq)]
 enum Mark {
     Style(Style),
-    /// The number keeps two links to one target apart.
-    Link(usize, String),
+    /// With its target and its title. The number keeps two links to one target apart.
+    Link(usize, String, String),
 }
 
 /// A line of text as it grows.
@@ -51,20 +55,26 @@ pub(crate) struct Line {
     open: Vec<Option<Mark>>,
     /// The marks that `pieces` has started and not ended.
     started: Vec<Mark>,
+    has_lines: bool,
     /// How often something was added.
     pub added: usize,
-    /// What is between the last piece and the next one.
-    space: bool,
+    /// What is between the last piece and the next one. The space comes after the breaks.
     breaks: usize,
+    space: String,
     /// How many of `started` have all of this inside.
     around: usize,
 }
 
 impl Line {
+    /// `has_lines` is whether a break can end a line of the source, where the space behind it is seen.
+    pub fn new(has_lines: bool) -> Self {
+        Line { has_lines, ..Line::default() }
+    }
+
     /// `text` is that of HTML, where any white space is one space.
     pub fn text(&mut self, text: &str) {
         if text.starts_with(char::is_whitespace) {
-            self.white(true, 0);
+            self.one_space();
         }
         let words: Vec<&str> = text.split_whitespace().collect();
         if words.is_empty() {
@@ -72,15 +82,34 @@ impl Line {
         }
         self.exactly(&words.join(" "));
         if text.ends_with(char::is_whitespace) {
-            self.white(true, 0);
+            self.one_space();
         }
     }
 
-    fn white(&mut self, space: bool, breaks: usize) {
-        let is_first = !self.space && self.breaks == 0;
+    /// `text` is that of a source, where the space at the start of a line shows the levels of a log.
+    pub fn with_space(&mut self, text: &str) {
+        let inside = text.trim_start();
+        self.white(&text[..text.len() - inside.len()], 0);
+        let words = inside.trim_end();
+        if !words.is_empty() {
+            self.exactly(words);
+            self.white(&inside[words.len()..], 0);
+        }
+    }
+
+    fn one_space(&mut self) {
+        let is_first = self.space.is_empty() && self.breaks == 0;
+        self.white(if is_first { " " } else { "" }, 0);
+    }
+
+    fn white(&mut self, space: &str, breaks: usize) {
+        let is_first = self.space.is_empty() && self.breaks == 0;
         let same = self.same();
         self.around = if is_first { same } else { same.min(self.around) };
-        self.space |= space;
+        if breaks > 0 {
+            self.space.clear();
+        }
+        self.space += space;
         self.breaks += breaks;
     }
 
@@ -106,7 +135,7 @@ impl Line {
         let text = text.replace(['\n', '\r'], " ");
         if text.trim().is_empty() {
             if !text.is_empty() {
-                self.white(true, 0);
+                self.one_space();
             }
             return;
         }
@@ -128,7 +157,7 @@ impl Line {
     }
 
     pub fn line_break(&mut self) {
-        self.white(false, 1);
+        self.white("", 1);
     }
 
     /// What follows is on another line than what is there.
@@ -148,7 +177,11 @@ impl Line {
 
     /// Without a target this has no effect.
     pub fn start_link(&mut self, target: &str) {
-        self.open.push((!target.is_empty()).then(|| Mark::Link(self.added, target.to_owned())));
+        self.start_titled_link(target, "");
+    }
+
+    pub fn start_titled_link(&mut self, target: &str, title: &str) {
+        self.open.push((!target.is_empty()).then(|| Mark::Link(self.added, target.to_owned(), title.to_owned())));
     }
 
     pub fn in_link(&self) -> bool {
@@ -163,19 +196,21 @@ impl Line {
     fn settle(&mut self) {
         self.added += 1;
         let (space, breaks) = (take(&mut self.space), take(&mut self.breaks));
-        let same = if space || breaks > 0 { self.same().min(self.around) } else { self.same() };
+        let same = if !space.is_empty() || breaks > 0 { self.same().min(self.around) } else { self.same() };
         self.close(same);
-        if self.pieces.is_empty() {
-            // Nothing is before it.
-        } else if breaks > 0 {
+        if !self.pieces.is_empty() {
             self.pieces.extend((0..breaks).map(|_| Piece::Break));
-        } else if space {
-            self.append(" ");
+            // Two breaks in a row are tags.
+            if !space.is_empty() && (breaks == 0 || breaks == 1 && self.has_lines) {
+                self.append(&space);
+            }
         }
         for mark in self.open.iter().flatten().skip(same) {
             let (piece, mark) = match mark {
                 Mark::Style(style) => (Piece::Start(*style), Mark::Style(*style)),
-                Mark::Link(number, target) => (Piece::LinkStart, Mark::Link(*number, target.clone())),
+                Mark::Link(number, target, title) => {
+                    (Piece::LinkStart, Mark::Link(*number, target.clone(), title.clone()))
+                }
             };
             self.pieces.push(piece);
             self.started.push(mark);
@@ -186,12 +221,16 @@ impl Line {
     fn close(&mut self, keep: usize) {
         while self.started.len() > keep {
             match self.started.pop() {
-                Some(Mark::Link(_, target)) => match &self.pieces[..] {
-                    [.., Piece::LinkStart, Piece::Text(text)] if *text == target => {
+                Some(Mark::Link(_, target, title)) => match &self.pieces[..] {
+                    [.., Piece::LinkStart, Piece::Text(text)]
+                        if title.is_empty()
+                            && (*text == target || target.strip_prefix("mailto:") == Some(text) && is_mail(text)) =>
+                    {
+                        let url = Piece::Url(text.clone());
                         self.pieces.truncate(self.pieces.len() - 2);
-                        self.pieces.push(Piece::Url(target));
+                        self.pieces.push(url);
                     }
-                    _ => self.pieces.push(Piece::LinkEnd(target)),
+                    _ => self.pieces.push(Piece::LinkEnd { target, title }),
                 },
                 Some(Mark::Style(style)) => self.pieces.push(Piece::End(style)),
                 None => {}
@@ -266,7 +305,7 @@ pub(crate) fn line(pieces: &[Piece], role: Role, has_notes: bool) -> String {
                 // In brackets that are open no address becomes a link by itself.
                 let is_bare = !has_bracket
                     && is_bare(url)
-                    && (out.is_empty() || out.ends_with([' ', '\n', '(']) || out.ends_with("<br>"))
+                    && (out.is_empty() || out.ends_with([' ', '\t', '\n', '(']) || out.ends_with("<br>"))
                     && ends_address(&bits[i + 1..]);
                 out += &if is_bare { (*url).to_owned() } else { format!("<{url}>") };
             }
@@ -283,7 +322,7 @@ pub(crate) fn line(pieces: &[Piece], role: Role, has_notes: bool) -> String {
     if role == Role::Cell { out.replace('|', "\\|") } else { out }
 }
 
-/// Whether the Markdown of a paragraph begins with the definition of a link.
+/// Whether the Markdown of a paragraph begins with what can be the definition of a link.
 fn is_definition(line: &str) -> bool {
     let Some(rest) = line.strip_prefix('[') else { return false };
     let mut is_escaped = false;
@@ -292,7 +331,13 @@ fn is_definition(line: &str) -> bool {
         is_escaped = !is_escaped && c == '\\';
         is_bracket
     });
-    end.is_some_and(|end| rest[end..].starts_with("]:") && !rest[..end].trim().is_empty())
+    let Some((label, rest)) = end.map(|end| rest.split_at(end)) else { return false };
+    let Some(rest) = rest.strip_prefix("]:").map(str::trim_ascii_start) else { return false };
+    let end = if rest.starts_with('<') { rest.find('>') } else { rest.find(|c: char| c.is_ascii_whitespace()) };
+    let after = &rest[end.unwrap_or(rest.len())..];
+    let after = after.trim_start_matches(['>', ' ', '\t']);
+    // After the target only a title can be in the line.
+    !label.trim().is_empty() && !rest.is_empty() && (after.is_empty() || after.starts_with(['\n', '"', '\'', '(']))
 }
 
 /// A piece of a line in its form.
@@ -360,9 +405,9 @@ fn bits(pieces: &[Piece], role: Role) -> Vec<(Bit<'_>, usize)> {
                 links += 1;
                 link = links;
             }
-            Piece::LinkEnd(url) => {
+            Piece::LinkEnd { target: url, title } => {
                 link = 0;
-                bits.push((Bit::Markup(format!("]({})", target(url, ""))), 0));
+                bits.push((Bit::Markup(format!("]({})", target(url, title))), 0));
             }
             Piece::Url(url) if fits_in_angles(url) => bits.push((Bit::Url(url), link)),
             Piece::Url(url) => {
@@ -431,12 +476,14 @@ fn mark(pieces: &[Piece], start: usize, end: usize, style: Style) -> (&'static s
         inside.is_some_and(|c| c.is_alphanumeric() || !c.is_whitespace() && is_apart(outside))
     };
     let (mut can_be_star, mut can_be_line) = (true, true);
-    // Parsers with `~~` look past it for the character next to a mark, others do not.
+    // Parsers with `~~` look past it for the character next to a mark, others do not. Inside it can be a tag.
     for skips in [false, true] {
         let before = side(before.clone(), true, skips);
         let after = side(after.clone(), false, skips);
-        can_be_star &= fits(before, side(inside.iter(), false, skips));
-        can_be_star &= fits(after, side(inside.iter().rev(), true, skips));
+        for skips in [false, true] {
+            can_be_star &= fits(before, side(inside.iter(), false, skips));
+            can_be_star &= fits(after, side(inside.iter().rev(), true, skips));
+        }
         can_be_line &= is_apart(before) && is_apart(after);
     }
     let is_star = |piece: Option<&Piece>| {
@@ -529,15 +576,30 @@ fn partners(bits: &[(Bit<'_>, usize)], has_notes: bool) -> Vec<String> {
     }
     // What could begin a format or code gets a backslash if an end comes after it, so the ends need none.
     let mut ends = HashSet::new();
-    // `parse` keeps what is in single tildes, but no tag that only starts or ends there.
-    let has_tags = bits.iter().any(|(bit, _)| matches!(bit, Bit::Mark(mark, _) if mark.starts_with('<')));
+    // The mark that each bit is in, or 0. `parse` keeps what is in single tildes, but no mark that only starts or ends
+    // there.
+    let mut inside = Vec::new();
+    let mut started = vec![0];
+    for (i, (bit, _)) in bits.iter().enumerate() {
+        match bit {
+            Bit::Mark(_, true) => started.push(i + 1),
+            Bit::Mark(_, false) => _ = started.pop(),
+            _ => {}
+        }
+        inside.push(started.last().copied().unwrap_or_default());
+    }
+    let mut tildes: HashMap<usize, HashSet<usize>> = HashMap::new();
     let key_of = |run: &Run, link| key(if (run.mark, run.length) == ('~', 1) { '1' } else { run.mark }, link);
     for (i, (bit, link)) in bits.iter().enumerate().rev() {
         match bit {
             Bit::Text(_) => {
                 "*_~`".chars().for_each(|sign| add(i, sign, ends.contains(&key(sign, *link))));
-                let is_mixed = has_tags || runs[i].iter().any(|run| (run.mark, run.length) == ('~', 2));
-                add(i, '~', is_mixed && ends.contains(&key('1', *link)));
+                let has_double = runs[i].iter().any(|run| (run.mark, run.length) == ('~', 2));
+                let is_crossed = tildes.get(link).is_some_and(|others| others.iter().any(|other| *other != inside[i]));
+                add(i, '~', is_crossed || has_double && ends.contains(&key('1', *link)));
+                if runs[i].iter().any(|run| run.can_close && (run.mark, run.length) == ('~', 1)) {
+                    tildes.entry(*link).or_default().insert(inside[i]);
+                }
                 ends.extend(runs[i].iter().filter(|run| run.can_close).map(|run| key_of(run, *link)));
             }
             // The start of a format can look like an end too.
@@ -625,9 +687,9 @@ pub(crate) fn escape(text: &str, place: Place<'_>) -> String {
                 can_end && (is_tag(rest) || is_link(rest, place.in_link) || is_mail)
             }
             '&' => is_entity(rest),
-            '@' if place.in_link => is_mail_end(rest),
+            '@' if is_mail_end(rest) => true,
             // Other links in a link are text.
-            ':' | '.' if place.in_link => false,
+            ':' | '.' | '@' if place.in_link => false,
             ':' => is_address(&line[..i], rest),
             '.' => is_host(&line[..i], rest, place.before),
             '@' => before.is_some_and(|c| c.is_ascii_alphanumeric() || ".+-_".contains(c)) && is_mail_host(rest),
@@ -791,14 +853,14 @@ fn is_note(rest: &[char]) -> bool {
 fn is_target(rest: &[char], goes_on: bool) -> bool {
     let Some((&'(', rest)) = rest.split_first() else { return false };
     let skip = |rest: &[char], is: &mut dyn FnMut(&char) -> bool| rest.iter().take_while(|c| is(c)).count();
-    let rest = &rest[skip(rest, &mut |c| c.is_whitespace())..];
+    let rest = &rest[skip(rest, &mut |c| c.is_ascii_whitespace())..];
     // Parsers have a limit for the brackets in each other.
     let mut depth = 0;
     let length = skip(rest, &mut |c| {
         depth += usize::from(*c == '(');
-        !c.is_whitespace() && *c != ')' && *c != '<' && depth <= 32
+        !c.is_ascii_whitespace() && *c != ')' && *c != '<' && depth <= 32
     });
-    let rest = &rest[length + skip(&rest[length..], &mut |c| c.is_whitespace())..];
+    let rest = &rest[length + skip(&rest[length..], &mut |c| c.is_ascii_whitespace())..];
     rest.first().map_or(goes_on, |c| depth <= 32 && matches!(c, ')' | '<' | '"' | '\'' | '('))
 }
 
@@ -832,7 +894,7 @@ fn is_link(rest: &[char], in_link: bool) -> bool {
     if length < 2 || rest.get(length) != Some(&':') || !in_link && is_address(&rest[..length], &rest[length + 1..]) {
         return false;
     }
-    let inside: String = rest.iter().take_while(|c| !matches!(c, '>' | '<') && !c.is_whitespace()).collect();
+    let inside: String = rest.iter().take_while(|c| !matches!(c, '>' | '<') && !c.is_ascii_whitespace()).collect();
     match rest.get(inside.chars().count()) {
         None => true,
         Some('>') => {
@@ -929,10 +991,15 @@ fn target(url: &str, title: &str) -> String {
         let chars = text.chars().collect::<Vec<_>>();
         let mut escaped = String::new();
         for (i, c) in chars.iter().enumerate() {
-            let is_escape = *c == '\\' && chars.get(i + 1).is_none_or(char::is_ascii_punctuation);
-            // The parser resolves an entity before a backslash.
-            if *c == '&' && is_entity(&chars[i + 1..]) {
-                escaped += "&amp;";
+            let is_escape = *c == '\\' && chars.get(i + 1).is_some_and(char::is_ascii_punctuation);
+            // The parser resolves an entity before a backslash. It takes `\\"` for a sign of the title.
+            let entity = match c {
+                '&' if is_entity(&chars[i + 1..]) => "&amp;",
+                '\\' if i + 1 == chars.len() => "&#92;",
+                _ => "",
+            };
+            if !entity.is_empty() {
+                escaped += entity;
                 continue;
             }
             escaped.extend((marks.contains(*c) || is_escape).then_some('\\'));
@@ -975,7 +1042,7 @@ fn ends_address(rest: &[(Bit<'_>, usize)]) -> bool {
         [(Bit::Markup(text), _), ..] => text == "<br>",
         [(Bit::Text(text), _), rest @ ..] => {
             let text = text.trim_start_matches(|c| "?!.,:)".contains(c));
-            text.starts_with(' ') || text.is_empty() && rest.is_empty()
+            text.starts_with([' ', '\t']) || text.is_empty() && rest.is_empty()
         }
         _ => false,
     }
@@ -983,18 +1050,18 @@ fn ends_address(rest: &[(Bit<'_>, usize)]) -> bool {
 
 /// Whether `<address>` is a link that shows what it goes to.
 fn fits_in_angles(address: &str) -> bool {
-    let is_url = SCHEMES.iter().any(|scheme| address.split(':').next() == Some(scheme))
-        && !address.contains(|c: char| c.is_whitespace() || c.is_control() || "<>\\".contains(c))
-        && !has_entity(address);
+    is_mail(address)
+        || SCHEMES.iter().any(|scheme| address.split(':').next() == Some(scheme))
+            && !address.contains(|c: char| c.is_whitespace() || c.is_control() || "<>\\".contains(c))
+            && !has_entity(address)
+}
+
+fn is_mail(address: &str) -> bool {
     let is = |text: &str, signs: &str| {
         !text.is_empty() && text.chars().all(|c| c.is_ascii_alphanumeric() || signs.contains(c))
     };
     let is_label = |part: &str| is(part, "-") && !part.starts_with('-') && !part.ends_with('-');
-    let mut parts = address.split('@');
-    is_url
-        || parts.next().is_some_and(|name| is(name, ".+-_"))
-            && parts.next().is_some_and(|host| host.split('.').all(is_label))
-            && parts.next().is_none()
+    address.split_once('@').is_some_and(|(name, host)| is(name, ".+-_") && host.split('.').all(is_label))
 }
 
 fn has_entity(text: &str) -> bool {
@@ -1029,10 +1096,10 @@ pub(crate) enum Shape {
 /// two blocks would become one.
 pub(crate) fn join(parts: &[Part], is_tight: bool) -> String {
     let mut text = String::new();
-    let mut before: Option<&Shape> = None;
+    let mut before: Option<&Part> = None;
     for part in parts {
         let runs_on = matches!(
-            (before, &part.shape),
+            (before.map(|before| &before.shape), &part.shape),
             (Some(Shape::Paragraph), Shape::Paragraph)
                 | (Some(Shape::List { .. } | Shape::Quote | Shape::Table), Shape::Paragraph | Shape::Table)
                 | (Some(Shape::Quote), Shape::Quote)
@@ -1041,13 +1108,21 @@ pub(crate) fn join(parts: &[Part], is_tight: bool) -> String {
                     Shape::List { interrupts: false, .. }
                 )
         );
+        let is_changed = before.is_some_and(|before| {
+            // Alone in its line a tag makes the lines after it HTML.
+            let tag: Vec<char> = before.text.strip_prefix('<').unwrap_or_default().chars().collect();
+            let is_tag = name(&tag).is_some_and(|(_, rest)| matches!(rest.first(), Some(' ' | '/' | '>')));
+            is_tag && before.text.find('>') == Some(before.text.len() - 1)
+                // The parser takes the backslash out of a `\|` in the line before a table.
+                || matches!(part.shape, Shape::Table) && before.text.contains("\\|")
+        });
         text += match before {
             None => "",
-            Some(_) if is_tight && !runs_on => "\n",
+            Some(_) if is_tight && !runs_on && !is_changed => "\n",
             Some(_) => "\n\n",
         };
         text += &part.text;
-        before = Some(&part.shape);
+        before = Some(part);
     }
     text
 }
@@ -1084,7 +1159,14 @@ pub(crate) fn item(marker: &str, mut parts: Vec<Part>, is_tight: bool) -> String
 }
 
 /// The rows of a table. The first one is the header.
-pub(crate) fn table(rows: Vec<Vec<String>>, columns: &[Option<Align>]) -> String {
+pub(crate) fn table(mut rows: Vec<Vec<String>>, columns: &[Option<Align>]) -> String {
+    // With a text before the table, a first line like the second one would make a header of that text.
+    let is_rule = |cell: &String| cell.contains('-') && cell.chars().all(|c| "-:".contains(c));
+    if let Some(header) = rows.first_mut().filter(|header| header.iter().all(is_rule))
+        && let Some(cell) = header.first_mut()
+    {
+        cell.insert(0, '\\');
+    }
     let line = |mut cells: Vec<String>| {
         cells.resize(columns.len(), String::new());
         format!("| {} |", cells.join(" | "))

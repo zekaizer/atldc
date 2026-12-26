@@ -2,6 +2,7 @@
 //!
 //! Text in, text out: no network, no files, no clock. The same input gives the same output.
 
+mod blocks;
 mod markdown;
 mod model;
 mod parse;
@@ -9,6 +10,7 @@ mod read;
 mod storage;
 mod svg;
 mod wiki;
+mod wiki_read;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -16,6 +18,7 @@ use std::fmt;
 pub use read::storage_to_markdown;
 pub use storage::markdown_to_storage;
 pub use wiki::markdown_to_wiki;
+pub use wiki_read::wiki_to_markdown;
 
 pub struct Converted {
     pub text: String,

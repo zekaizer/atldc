@@ -1,0 +1,267 @@
+//! The wiki markup of Jira to Markdown.
+
+use std::time::{Duration, Instant};
+
+use dc_markup::{markdown_to_wiki, wiki_to_markdown};
+use serde::Deserialize;
+
+#[derive(Deserialize)]
+struct Case {
+    name: String,
+    wiki: String,
+    markdown: String,
+    lost: String,
+}
+
+/// Also shows that no text of a server names a file of the computer.
+fn to_wiki(markdown: &str) -> String {
+    markdown_to_wiki(markdown, &|path| panic!("attaches {path}: {markdown}"))
+        .unwrap_or_else(|problem| panic!("{problem}: {markdown}"))
+        .text
+}
+
+#[test]
+fn every_form_has_its_markdown() {
+    let cases: Vec<Case> = serde_json::from_str(include_str!("wiki_read.json")).expect("cases");
+    let mut wrong = String::new();
+    for Case { name, wiki, markdown, lost } in &cases {
+        let got = wiki_to_markdown(wiki);
+        if (&got.text, &got.lost.to_string()) != (markdown, lost) {
+            wrong += &format!(
+                "\n{name}\n  want {markdown}\n       lost: {lost}\n  got  {}\n       lost: {}\n",
+                got.text, got.lost
+            );
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong}");
+}
+
+#[test]
+fn what_markdown_wrote_comes_back() {
+    #[derive(Deserialize)]
+    struct Written {
+        name: String,
+        wiki: String,
+    }
+    let cases: Vec<Written> = serde_json::from_str(include_str!("wiki.json")).expect("cases");
+    let mut wrong = String::new();
+    for Written { name, wiki } in &cases {
+        // A break at the end of a cell does not show.
+        let want = if name == "table-break" { wiki.replace("c \\\\ |", "c |") } else { wiki.clone() };
+        let markdown = wiki_to_markdown(wiki).text;
+        let again = to_wiki(&markdown);
+        if again != want {
+            wrong += &format!("\n{name}\n  from {wiki}\n  over {markdown}\n  to   {again}\n");
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong}");
+}
+
+#[test]
+fn no_text_names_a_local_file() {
+    for wiki in [
+        "!../a.svg!",
+        "!a.svg!",
+        "!a.svg|alt=b\"> ![c](d.svg)!",
+        "!a.svg|alt=b\n\n![c](d.svg)!",
+        "!a.svg\n\n![c](d.svg)!",
+        "!https://a.b/c.svg|title=d) ![e](f.svg)!",
+        "![c](d.svg)",
+        "[a|../b.svg]",
+        "[!a.svg!|../b.svg]",
+        "[a|b\n\n![c](d.svg)]",
+        "[a|https://b.c\r![c](d.svg)]",
+        "[a|https://b.c> ![c](d.svg)]",
+        "[^a.pdf\n\n![c](d.svg)]",
+        "{a:b=![c](d.svg)}\nc\n{a}",
+        "{a:b=c\n\n![c](d.svg)}\nc\n{a}",
+        "{panel:title=![c](d.svg)}\na\n{panel}",
+        "{code:title=![c](d.svg)}\na\n{code}",
+        "{code:java`\n![c](d.svg)}\na\n{code}",
+        "{noformat}\n```\n![c](d.svg)\n{noformat}",
+        "{{a` ![c](d.svg)}}",
+        "{anchor:a\n![c](d.svg)}",
+        "<img src=\"d.svg\">",
+        "&#33;[c](d.svg)",
+        "\\!\\[c\\]\\(d.svg\\)",
+    ] {
+        to_wiki(&wiki_to_markdown(wiki).text);
+    }
+}
+
+const PIECES: &str = "{quote} {code} {code:java} {color:red} {color} {anchor:x} {noformat} {panel:title=t} {panel} {foo} \
+    {foo:a=b} { } {{ }} {*} {_} {-} * ** _ - + ^ ~ ~~ ?? ` `` [ ] [w|https://a.b] [w|#x] [^f.txt] [~u] | || ! !a.png! \
+    !a.png|width=3! !https://a.b/c.png! !a.svg! ![w](a.svg) ]](a.svg) \\ \\\\ &#42; &amp; & ; : $ (x) :) --- ---- https://a.b https://a.b/c_d file: \
+    www.a.b a@b.c < > <b> </b> <T> <!-- = [^1] ]( ) ( 가 a 1 ① . , ' \" / % # @";
+
+const SPACED: &[&str] = &[
+    " ", " ", " ", " ", " ", "  ", "\t", "\u{a0}", " -- ", " \\\\ ", "\n", "\n", "\n", "\n\n", "\n\n", "\n* ", "\n** ",
+    "\n# ", "\n*# ", "\n- ", "\n|", "\n||", "\nh1. ", "\nbq. ", "\n----\n", "\n=", "\n-", "\n1. ", "\n2. ", "\n+ ",
+    "\n> ", "\n#", "\n~~~", "\n```", "[ ] ", "☐ ", "[a]: ",
+];
+
+/// Whatever the text, it is there in the Markdown, which gives markup that reads as the same again.
+fn no_text_is_lost_or_becomes_markup(part: u64) {
+    // A fixed sequence, so that each run has the same texts.
+    let mut state = part;
+    let mut next = |count: usize| {
+        state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (state >> 33) as usize % count
+    };
+    let pieces: Vec<&str> = PIECES.split(' ').collect();
+    let mut wrong = String::new();
+    for _ in 0..3_000 {
+        let mut words = Vec::new();
+        let piece = |i: usize| match next(6) {
+            0 | 1 => {
+                words.push(format!("w{i}w"));
+                format!("w{i}w")
+            }
+            2 | 3 => SPACED[next(SPACED.len())].to_owned(),
+            _ => pieces[next(pieces.len())].to_owned(),
+        };
+        let wiki: String = (0..10).map(piece).collect();
+        let read = wiki_to_markdown(&wiki);
+        let is_same = wiki_to_markdown(&wiki).text == read.text;
+        let mut rest = read.text.as_str();
+        let mut has_word = |word: &String| rest.split_once(word.as_str()).map(|(_, after)| rest = after).is_some();
+        let has_words = words.iter().all(&mut has_word) || read.lost.to_string().contains("image option");
+        let again = to_wiki(&read.text);
+        // An anchor that no link goes to can stand between a sign and what the sign is for.
+        let stays = wiki.contains("{anchor") || to_wiki(&wiki_to_markdown(&again).text) == again;
+        if !is_same || !has_words || !stays {
+            wrong += &format!("\n  from {wiki:?}\n  over {:?}\n  to   {again:?}\n  lost {}\n", read.text, read.lost);
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong}");
+}
+
+macro_rules! parts {
+    ($($name:ident $part:literal)*) => {
+        $(#[test]
+        fn $name() {
+            no_text_is_lost_or_becomes_markup($part);
+        })*
+    };
+}
+
+parts! {
+    no_text_is_lost_or_becomes_markup_0 0
+    no_text_is_lost_or_becomes_markup_1 1
+    no_text_is_lost_or_becomes_markup_2 2
+    no_text_is_lost_or_becomes_markup_3 3
+    no_text_is_lost_or_becomes_markup_4 4
+    no_text_is_lost_or_becomes_markup_5 5
+    no_text_is_lost_or_becomes_markup_6 6
+    no_text_is_lost_or_becomes_markup_7 7
+}
+
+#[test]
+fn a_long_text_takes_no_longer_than_its_length() {
+    let pieces = [
+        "a",
+        "a\n",
+        "a \\\\ ",
+        "*",
+        "* ",
+        "*a ",
+        "a* ",
+        "*a* ",
+        "_a",
+        "*_a_* ",
+        "{*}",
+        "{*}a",
+        "~",
+        "~~a",
+        "- ",
+        " -- ",
+        "`",
+        "{",
+        "{a",
+        "{a}",
+        "{a}\n",
+        "{quote}",
+        "{quote}a",
+        "{code}",
+        "{code}a{code}",
+        "{panel}{color:red}",
+        "{color:red}a{color}",
+        "{{a}} ",
+        "{{*a",
+        "[",
+        "]",
+        "[a",
+        "](",
+        "[a]",
+        "[a|b",
+        "[a|http://a.b]",
+        "[a|http://a.b",
+        "[^a]",
+        "[a]: http://a.b\n",
+        "!",
+        "!a",
+        "!a.png!",
+        "!a.png|",
+        "!http://a",
+        "\\",
+        "\\\\",
+        "&",
+        "&amp;",
+        "&a",
+        "<",
+        "<a",
+        "<a:",
+        "<!--",
+        "http://",
+        "http://a.b ",
+        "www.",
+        "@",
+        "a@b.",
+        "|",
+        "|a",
+        "|a\n",
+        "||a|b|\n",
+        "|a|\nb\n",
+        "h1. a\n",
+        "h1. a\n[b|#a]\n",
+        "{anchor:a}[b|#a]",
+        "bq. a\n",
+        "* a\n",
+        "*** a\n* b\n",
+        "# a\n#* b\n",
+        "* ☐ a\n",
+        "(x)",
+        ":)",
+        "가 ",
+        "\u{a0}",
+    ];
+    std::thread::scope(|scope| {
+        for piece in pieces {
+            scope.spawn(move || {
+                let text = piece.repeat(100_000 / piece.len());
+                let start = Instant::now();
+                wiki_to_markdown(&text);
+                assert!(start.elapsed() < Duration::from_secs(10), "{piece:?} takes {:?}", start.elapsed());
+            });
+        }
+    });
+}
+
+#[test]
+fn deep_nesting_is_read() {
+    let both = |start: &str, end: &str| format!("{}a{}", start.repeat(10_000), end.repeat(10_000));
+    for wiki in [
+        both("{quote}", "{quote}"),
+        both("{panel:title=b}\n", "{panel}\n"),
+        both("{quote}{panel}{color:red}", "{color}{panel}{quote}"),
+        both("[", "]"),
+        both("{{", "}}"),
+        both("*_", "_*"),
+        format!("{} a", "*".repeat(10_000)),
+        format!("{} a", "#*".repeat(10_000)),
+        (0..200).map(|level| format!("{} a\n", "*".repeat(level + 1))).collect(),
+    ] {
+        let markdown = wiki_to_markdown(&wiki).text;
+        assert!(to_wiki(&markdown).contains('a'), "{}", &wiki[..40]);
+    }
+}
