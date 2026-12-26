@@ -1,0 +1,43 @@
+//! Converts between Markdown and the text formats of Jira and Confluence Data Center.
+//!
+//! Text in, text out: no network, no files, no clock. The same input gives the same output.
+
+mod read;
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+pub use read::storage_to_markdown;
+
+pub struct Converted {
+    pub text: String,
+    pub lost: Lost,
+}
+
+/// What the text does not show as the input does, with how often.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Lost(BTreeMap<String, usize>);
+
+impl Lost {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    fn add(&mut self, what: &str) {
+        *self.0.entry(what.to_owned()).or_default() += 1;
+    }
+}
+
+/// `colour (2), macro toc`
+impl fmt::Display for Lost {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (i, (what, count)) in self.0.iter().enumerate() {
+            f.write_str(if i == 0 { "" } else { ", " })?;
+            f.write_str(what)?;
+            if *count > 1 {
+                write!(f, " ({count})")?;
+            }
+        }
+        Ok(())
+    }
+}

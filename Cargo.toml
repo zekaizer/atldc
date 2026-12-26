@@ -7,18 +7,25 @@ publish = false
 
 [dependencies]
 clap = { version = "4.6", features = ["derive"] }
+dc-markup = { path = "crates/dc-markup" }
 percent-encoding = "2.3.2"
-quick-xml = { version = "0.43", features = ["escape-html"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.157"
 toml = "1.1"
 ureq = { version = "3.6", default-features = false, features = ["rustls", "platform-verifier", "gzip"] }
 url = { version = "2", features = ["serde"] }
 
-[lints.rust]
+[lints]
+workspace = true
+
+[workspace]
+members = ["crates/dc-markup"]
+default-members = [".", "crates/dc-markup"]
+
+[workspace.lints.rust]
 unsafe_code = "forbid"
 
-[lints.clippy]
+[workspace.lints.clippy]
 dbg_macro = "deny"
 todo = "deny"
 unwrap_used = "warn"

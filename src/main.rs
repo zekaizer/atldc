@@ -4,7 +4,6 @@ mod http;
 mod jira;
 mod parts;
 mod servers;
-mod storage;
 mod token;
 
 use std::io::{ErrorKind, Write};

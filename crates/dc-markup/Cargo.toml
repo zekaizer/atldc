@@ -1,0 +1,13 @@
+[package]
+name = "dc-markup"
+version = "0.1.0"
+edition = "2024"
+description = "Converts between Markdown and the text formats of Jira and Confluence Data Center"
+publish = false
+
+[dependencies]
+quick-xml = { version = "0.43", features = ["escape-html"] }
+url = "2"
+
+[lints]
+workspace = true

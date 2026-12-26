@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use quick_xml::Reader;
 use quick_xml::XmlVersion;
 use quick_xml::escape::resolve_html5_entity;
@@ -7,22 +5,26 @@ use quick_xml::events::{BytesStart, Event};
 use url::Url;
 use url::form_urlencoded::byte_serialize;
 
-use crate::http::below;
+use crate::{Converted, Lost};
 
-pub struct Markdown {
-    pub text: String,
-    /// What the text does not show as the page does, with how often.
-    pub simplified: BTreeMap<String, usize>,
-}
-
+/// The Markdown of a Confluence page. An error is a body that is not well-formed or nested too deep.
+///
 /// Text is not escaped: the result is for reading, where `a_b` should stay `a_b`.
 ///
-/// `space` is that of the page: a link that names none means this one.
-pub fn to_markdown(storage: &str, base: &Url, space: &str) -> Result<Markdown, String> {
+/// `base` is the URL of the server. `space` is that of the page: a link that names none means this one.
+pub fn storage_to_markdown(storage: &str, base: &Url, space: &str) -> Result<Converted, String> {
     let nodes = parse(storage)?;
-    let mut writer = Writer { base, space, simplified: BTreeMap::new() };
+    let mut writer = Writer { base, space, lost: Lost::default() };
     let text = writer.blocks(&nodes).join("\n\n");
-    Ok(Markdown { text, simplified: writer.simplified })
+    Ok(Converted { text, lost: writer.lost })
+}
+
+fn below(base: &Url, path: &[&str]) -> Url {
+    let mut url = base.clone();
+    if let Ok(mut segments) = url.path_segments_mut() {
+        segments.pop_if_empty().extend(path);
+    }
+    url
 }
 
 enum Node {
@@ -134,7 +136,7 @@ fn is_block(node: &Node) -> bool {
 struct Writer<'a> {
     base: &'a Url,
     space: &'a str,
-    simplified: BTreeMap<String, usize>,
+    lost: Lost,
 }
 
 impl Writer<'_> {
@@ -244,7 +246,7 @@ impl Writer<'_> {
                 let span = |name| cell.attribute(name).and_then(|n| n.parse().ok()).unwrap_or(1).clamp(1, 1000);
                 let (wide, high): (usize, usize) = (span("colspan"), span("rowspan"));
                 if wide > 1 || high > 1 {
-                    self.count("merged cell");
+                    self.lost.add("merged cell");
                 }
                 let text = self.cell(cell);
                 let bold = cell.name == "th" && !is_header && !text.is_empty() && !text.starts_with("**");
@@ -412,7 +414,7 @@ impl Writer<'_> {
             name => {
                 let values: Vec<&str> = resource.attributes.iter().map(|(_, value)| value.as_str()).collect();
                 let shown = format!("{name} {}", values.join(" "));
-                self.count(name);
+                self.lost.add(name);
                 (shown, String::new())
             }
         }
@@ -449,7 +451,7 @@ impl Writer<'_> {
             "status" => format!("[{}]", self.parameter(element, "title").unwrap_or_default()),
             "anchor" => format!("{{#{}}}", self.parameter(element, "").unwrap_or_default()),
             _ => {
-                self.count(&format!("macro {name}"));
+                self.lost.add(&format!("macro {name}"));
                 let parameters: Vec<String> = element
                     .elements()
                     .filter(|child| child.name == "ac:parameter")
@@ -480,12 +482,12 @@ impl Writer<'_> {
         if properties.any(|name| matches!(name, "color" | "background-color"))
             || element.attribute("color").or(element.attribute("data-highlight-colour")).is_some()
         {
-            self.count("colour");
+            self.lost.add("colour");
         }
         match element.name.as_str() {
-            "ac:inline-comment-marker" => self.count("inline comment"),
-            "ac:placeholder" => self.count("placeholder"),
-            name @ ("style" | "script") => self.count(name),
+            "ac:inline-comment-marker" => self.lost.add("inline comment"),
+            "ac:placeholder" => self.lost.add("placeholder"),
+            name @ ("style" | "script") => self.lost.add(name),
             "ac:structured-macro"
             | "ac:macro"
             | "ac:link"
@@ -496,13 +498,9 @@ impl Writer<'_> {
             | "ac:layout"
             | "ac:layout-section"
             | "ac:layout-cell" => {}
-            name if name.contains(':') => self.count(name),
+            name if name.contains(':') => self.lost.add(name),
             _ => {}
         }
-    }
-
-    fn count(&mut self, what: &str) {
-        *self.simplified.entry(what.to_owned()).or_default() += 1;
     }
 }
 
@@ -589,23 +587,23 @@ fn indent(text: &str, width: usize) -> String {
 mod tests {
     use super::*;
 
-    fn convert(storage: &str) -> Result<Markdown, String> {
-        to_markdown(storage, &Url::parse("https://wiki.example.com/c").expect("URL"), "DEV")
+    fn convert(storage: &str) -> Result<Converted, String> {
+        storage_to_markdown(storage, &Url::parse("https://wiki.example.com/c").expect("URL"), "DEV")
     }
 
     #[track_caller]
     fn check(storage: &str, expected: &str) {
         let got = convert(storage).unwrap_or_else(|e| panic!("{e}: {storage}"));
         assert_eq!(got.text, expected, "from {storage}");
-        assert_eq!(got.simplified, BTreeMap::new(), "from {storage}");
+        assert_eq!(got.lost, Lost::default(), "from {storage}");
     }
 
     #[track_caller]
-    fn check_simplified(storage: &str, expected: &str, simplified: &[(&str, usize)]) {
+    fn check_lost(storage: &str, expected: &str, lost: &[(&str, usize)]) {
         let got = convert(storage).unwrap_or_else(|e| panic!("{e}: {storage}"));
         assert_eq!(got.text, expected, "from {storage}");
-        let simplified = simplified.iter().map(|(what, count)| ((*what).to_owned(), *count)).collect();
-        assert_eq!(got.simplified, simplified, "from {storage}");
+        let lost = lost.iter().map(|(what, count)| ((*what).to_owned(), *count)).collect();
+        assert_eq!(got.lost, Lost(lost), "from {storage}");
     }
 
     #[test]
@@ -682,24 +680,24 @@ mod tests {
 
     #[test]
     fn a_macro_that_only_the_server_can_draw_is_named() {
-        check_simplified(
+        check_lost(
             &format!("<p>{}</p>", macro_of("toc", "<ac:parameter ac:name=\"maxLevel\">3</ac:parameter>")),
             "[macro toc: maxLevel=3]",
             &[("macro toc", 1)],
         );
         let include =
             "<ac:parameter ac:name=\"\"><ac:link><ri:page ri:content-title=\"A b\" /></ac:link></ac:parameter>";
-        check_simplified(
+        check_lost(
             &format!("{}{}", macro_of("include", include), macro_of("include", include)),
             "[macro include: [A b](https://wiki.example.com/c/display/DEV/A+b)][macro include: [A b](https://wiki.example.com/c/display/DEV/A+b)]",
             &[("macro include", 2)],
         );
-        check_simplified(
+        check_lost(
             &macro_of("excerpt", "<ac:rich-text-body><p>a</p></ac:rich-text-body>"),
             "[macro excerpt]\n\na",
             &[("macro excerpt", 1)],
         );
-        check_simplified(
+        check_lost(
             &macro_of("html", "<ac:plain-text-body><![CDATA[<b>x</b>]]></ac:plain-text-body>"),
             "[macro html]\n\n```\n<b>x</b>\n```",
             &[("macro html", 1)],
@@ -731,15 +729,6 @@ mod tests {
             "[z](https://x.y/a?b=1&c=2) https://x.y/",
         );
         check("<p><a href=\"https://x.y/a_(b)\">z</a> <a>w</a></p>", "[z](<https://x.y/a_(b)>) w");
-    }
-
-    #[test]
-    fn a_page_link_can_be_read_again() {
-        let base = Url::parse("https://wiki.example.com/c").expect("URL");
-        let text = convert("<ac:link><ri:page ri:content-title=\"a+b/c? #1%\" /></ac:link>").expect("Markdown").text;
-        let url = text.split_once("](").and_then(|(_, rest)| rest.strip_suffix(')')).expect("link");
-        let page = crate::confluence::page(url, &base).expect("page");
-        assert_eq!(page, crate::confluence::Page::Titled { space: "DEV".into(), title: "a+b/c? #1%".into() });
     }
 
     #[test]
@@ -776,7 +765,7 @@ mod tests {
             "|  |\n| --- |\n| - a<br>- b |",
         );
         check("<table><tbody></tbody></table><p>x</p>", "x");
-        check_simplified(
+        check_lost(
             "<table><tbody><tr><th>A</th><th colspan=\"2\">B</th></tr><tr><td rowspan=\"2\">a</td><td>b</td><td>c</td></tr><tr><td>d</td><td>e</td></tr></tbody></table>",
             "| A | B |  |\n| --- | --- | --- |\n| a | b | c |\n|  | d | e |",
             &[("merged cell", 2)],
@@ -797,22 +786,22 @@ mod tests {
 
     #[test]
     fn what_has_no_markdown_is_counted() {
-        check_simplified(
+        check_lost(
             "<p><span style=\"color: red;\">a</span> <span style=\"background-color:#fff\">b</span> <span style=\"font-size:9px\">c</span> <font color=\"red\">d</font></p>",
             "a b c d",
             &[("colour", 3)],
         );
-        check_simplified(
+        check_lost(
             "<p>a<ac:inline-comment-marker ac:ref=\"u\">b</ac:inline-comment-marker></p>",
             "ab",
             &[("inline comment", 1)],
         );
-        check_simplified(
+        check_lost(
             "<p>a<ac:placeholder>Type here</ac:placeholder></p><style>p{}</style>",
             "a",
             &[("placeholder", 1), ("style", 1)],
         );
-        check_simplified("<ac:new-thing><p>a</p></ac:new-thing>", "a", &[("ac:new-thing", 1)]);
+        check_lost("<ac:new-thing><p>a</p></ac:new-thing>", "a", &[("ac:new-thing", 1)]);
     }
 
     #[test]
