@@ -250,6 +250,9 @@ fn a_bad_config_is_refused_with_its_path() {
     refused(&atldc("empty", Some(""), &show), &["Jira", "empty/atldc/config.toml"]);
     refused(&atldc("syntax", Some("[servers.lab"), &show), &["syntax/atldc/config.toml"]);
     refused(&atldc("typo", Some(&ONE.replace("jira", "jria")), &show), &["typo/atldc/config.toml", "jria"]);
+    // Above the first table it would protect no server.
+    let above = format!("read_only = true\n{ONE}");
+    refused(&atldc("above", Some(&above), &show), &["above/atldc/config.toml", "line 1", "read_only"]);
     refused(
         &atldc("scheme", Some("[servers.lab]\njira = \"ftp://jira.lab.example.com\"\n"), &show),
         &["ftp://jira.lab.example.com"],
