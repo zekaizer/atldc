@@ -34,9 +34,9 @@ pub fn storage_to_markdown(
         file,
         names: HashMap::new(),
         headings: Vec::new(),
-        anchors: HashSet::new(),
+        anchors: HashMap::new(),
+        like_anchors: HashMap::new(),
         targets: HashSet::new(),
-        like_anchors: Vec::new(),
         notes: 0,
         around: Vec::new(),
         in_code: false,
@@ -57,10 +57,17 @@ pub fn storage_to_markdown(
     if writer.has_too_many_cells {
         return Err(format!("the tables have more than {MOST_CELLS} cells"));
     }
-    for _ in writer.like_anchors.iter().filter(|name| writer.targets.contains(*name)) {
-        writer.lost.add("text like an anchor");
+    let Writer { anchors, like_anchors, targets, mut lost, .. } = writer;
+    let count = |names: &HashMap<String, usize>, name: &String| names.get(name).copied().unwrap_or_default();
+    for (name, macros) in &anchors {
+        let kept = if targets.contains(name) { count(&like_anchors, name) } else { 0 };
+        (kept..*macros).for_each(|_| lost.add("anchor"));
     }
-    Ok(Converted { text, lost: writer.lost })
+    for name in &targets {
+        let new = count(&anchors, name)..count(&like_anchors, name);
+        new.for_each(|_| lost.add("text like an anchor"));
+    }
+    Ok(Converted { text, lost })
 }
 
 fn below(base: &Url, path: &[&str]) -> Url {
@@ -252,12 +259,12 @@ struct Writer<'a> {
     names: HashMap<String, String>,
     /// What the headings say.
     headings: Vec<String>,
-    /// The names of the anchor macros.
-    anchors: HashSet<String>,
+    /// How often there is an anchor macro of each name.
+    anchors: HashMap<String, usize>,
+    /// How often `{#name}` is in the Markdown, also for a macro. It is an anchor if a link goes to it, and else text.
+    like_anchors: HashMap<String, usize>,
     /// The names in the links to this page.
     targets: HashSet<String>,
-    /// The names in text like `{#name}`, which is an anchor in Markdown if a link goes to it.
-    like_anchors: Vec<String>,
     /// How many footnotes there are.
     notes: usize,
     /// The styles of the elements around the block.
@@ -322,7 +329,14 @@ impl Writer<'_> {
         }
     }
 
-    fn written(&self, pieces: &[Piece], role: Role) -> String {
+    fn written(&mut self, pieces: &[Piece], role: Role) -> String {
+        for piece in pieces {
+            if let Piece::Text(text) | Piece::Url(text) = piece {
+                for (name, _) in text.split("{#").skip(1).filter_map(|rest| rest.split_once('}')) {
+                    *self.like_anchors.entry(name.to_owned()).or_default() += 1;
+                }
+            }
+        }
         line(pieces, role, self.notes > 0)
     }
 
@@ -710,11 +724,7 @@ impl Writer<'_> {
     fn inline(&mut self, line: &mut Line, node: &Node) {
         let element = match node {
             Node::Text(text) if self.in_code => return line.code(text),
-            Node::Text(text) => {
-                let names = text.split("{#").skip(1).filter_map(|rest| rest.split_once('}'));
-                self.like_anchors.extend(names.map(|(name, _)| name.to_owned()));
-                return line.text(text);
-            }
+            Node::Text(text) => return line.text(text),
             Node::Element(element) => element,
         };
         if is_block(node) {
@@ -960,7 +970,7 @@ impl Writer<'_> {
                 let anchor = element.parameter("").map(Element::text).unwrap_or_default().trim().to_owned();
                 if self.note_number(&anchor).is_none() {
                     line.text(&format!("{{#{anchor}}}"));
-                    self.anchors.insert(anchor);
+                    *self.anchors.entry(anchor).or_default() += 1;
                 }
             }
             _ => {
@@ -1059,7 +1069,7 @@ fn plain(pieces: &[Piece]) -> String {
 
 /// How links in Markdown name the headings, by the anchors that Confluence gives them: the text without white space, and
 /// from the second of the same text on with a number.
-fn names(headings: &[String], anchors: &HashSet<String>) -> HashMap<String, String> {
+fn names(headings: &[String], anchors: &HashMap<String, usize>) -> HashMap<String, String> {
     let mut names = HashMap::new();
     let mut earlier = HashMap::new();
     for (text, name) in headings.iter().zip(heading_names(headings)) {
@@ -1067,7 +1077,7 @@ fn names(headings: &[String], anchors: &HashSet<String>) -> HashMap<String, Stri
         let count: &mut usize = earlier.entry(anchor.clone()).or_default();
         let anchor = if *count == 0 { anchor } else { format!("{anchor}.{count}") };
         *count += 1;
-        if !anchors.contains(&anchor) {
+        if !anchors.contains_key(&anchor) {
             names.entry(anchor).or_insert(name);
         }
     }
@@ -1292,10 +1302,6 @@ mod tests {
         let status =
             "<ac:parameter ac:name=\"colour\">Green</ac:parameter><ac:parameter ac:name=\"title\">DONE</ac:parameter>";
         check_lost(&format!("<p>It is {}.</p>", macro_of("status", status)), "It is [DONE].", &[("status", 1)]);
-        check(
-            &format!("<h2>{}Part</h2>", macro_of("anchor", "<ac:parameter ac:name=\"\">p-1</ac:parameter>")),
-            "## {#p-1}Part",
-        );
         check_lost(
             "<ac:layout><ac:layout-section ac:type=\"two_equal\"><ac:layout-cell><p>a</p></ac:layout-cell><ac:layout-cell><p>b</p></ac:layout-cell></ac:layout-section></ac:layout>",
             "a\n\nb",
@@ -1442,12 +1448,47 @@ mod tests {
         );
     }
 
+    fn anchor(name: &str) -> String {
+        macro_of("anchor", &format!("<ac:parameter ac:name=\"\">{name}</ac:parameter>"))
+    }
+
+    fn link_to(anchor: &str) -> String {
+        format!("<ac:link ac:anchor=\"{anchor}\"><ac:link-body>x</ac:link-body></ac:link>")
+    }
+
     /// A backslash does not keep `{#a}` a text where a link goes to `a`.
     #[test]
     fn text_like_an_anchor() {
-        let link = "<ac:link ac:anchor=\"a\"><ac:link-body>x</ac:link-body></ac:link>";
-        check_lost(&format!("<p>{{#a}} {{#b}} {link}</p>"), "{#a} {#b} [x](#a)", &[("text like an anchor", 1)]);
+        let lost = &[("text like an anchor", 1)];
+        check_lost(&format!("<p>{{#a}} {{#b}} {}</p>", link_to("a")), "{#a} {#b} [x](#a)", lost);
         check("<p>{#a} {{#b}</p>", "{#a} {{#b}");
+        for (text, name) in
+            [("{#a&amp;b}", "a&b"), ("{#caf&eacute;}", "café"), ("{<![CDATA[#a]]>}", "a"), ("<span>{#</span>a}", "a")]
+        {
+            let link = link_to(&name.replace('&', "&amp;"));
+            check_lost(&format!("<p>{text} {link}</p>"), &format!("{{#{name}}} [x](#{name})"), lost);
+        }
+        check(
+            &format!("<p>{{#<strong>a</strong>}} <code>{{#a}}</code> {}</p>", link_to("a")),
+            "{#**a**} `{#a}` [x](#a)",
+        );
+        let body = "<ac:plain-text-link-body><![CDATA[{#a}]]></ac:plain-text-link-body>";
+        check_lost(&format!("<ac:link ac:anchor=\"a\">{body}</ac:link>"), "[{#a}](#a)", lost);
+        check_lost(&format!("<p>{{#a}}{}{}</p>", anchor("a"), link_to("a")), "{#a}{#a}[x](#a)", lost);
+    }
+
+    /// Without a link to it, `{#a}` is text when the page is written again.
+    #[test]
+    fn an_anchor_needs_a_link() {
+        check(&format!("<p>{}a {}</p>", anchor("p 1"), link_to("p 1")), "{#p 1}a [x](<#p 1>)");
+        check_lost(&format!("<h2>{}Part</h2>", anchor("p-1")), "## {#p-1}Part", &[("anchor", 1)]);
+        check_lost(
+            &format!("<p>{0}{0}{1} {2}</p>", anchor("a"), anchor("b"), link_to("b")),
+            "{#a}{#a}{#b} [x](#b)",
+            &[("anchor", 2)],
+        );
+        // `parse` takes the first brace for the end of the name.
+        check_lost(&format!("<p>{} {}</p>", anchor("a}b"), link_to("a}b")), "{#a}b} [x](#a}b)", &[("anchor", 1)]);
     }
 
     #[test]
