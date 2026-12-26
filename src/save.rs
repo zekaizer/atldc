@@ -22,10 +22,12 @@ pub fn check(file: &Path) -> Result<(), Failure> {
     if file.symlink_metadata().is_ok() { Err(taken(file)) } else { Ok(()) }
 }
 
-/// Writes the body that `convert` makes to `file`, and says what was written. `download` gives an attachment by its name.
+/// Writes the body that `convert` makes to `file`, and says what was written. `what` is the name of the body, `download`
+/// gives an attachment by its name.
 ///
 /// `convert` asks the function that it gets for the file of each image. A failure leaves no file behind.
 pub fn save(
+    what: &str,
     file: &Path,
     download: impl Fn(&str) -> Result<Vec<u8>, Failure>,
     convert: impl Fn(&dyn Fn(&str) -> Option<String>) -> Result<Converted, String>,
@@ -63,8 +65,8 @@ pub fn save(
         return Err(failure);
     }
 
-    let mut out = format!("\nBody ({format}): saved to {}\n", file.display());
-    for (what, names) in [("Images", saved), ("Images not saved, as only SVG files can be", left)] {
+    let mut out = format!("\n{what} ({format}): saved to {}\n", file.display());
+    for (what, names) in [("Images", saved), ("Images not saved, as only attached SVG files can be", left)] {
         if !names.is_empty() {
             out += &format!("{what}: {}\n", names.join(", "));
         }

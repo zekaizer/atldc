@@ -15,8 +15,9 @@ use crate::{Converted, Lost};
 
 /// The Markdown of a Jira description or comment.
 ///
-/// No text becomes a format or a link, so `markdown_to_wiki` makes the same text of it, without what is lost.
-pub fn wiki_to_markdown(wiki: &str) -> Converted {
+/// `file` gives the relative path of the file that has an attached image, by the name of the attachment. The others stay
+/// attachments. No text becomes a format or a link, so `markdown_to_wiki` makes the same text of it, without what is lost.
+pub fn wiki_to_markdown(wiki: &str, file: &dyn Fn(&str) -> Option<String>) -> Converted {
     let mut lost = Lost::default();
     let is_bad = |c: char| (c.is_ascii_control() && !matches!(c, '\t' | '\n')) || matches!(c, '\u{fffe}' | '\u{ffff}');
     let wiki = wiki.replace("\r\n", "\n").replace('\r', "\n");
@@ -26,7 +27,7 @@ pub fn wiki_to_markdown(wiki: &str) -> Converted {
     let mut blocks = reader.body(0, text.len());
     footnotes(&mut blocks);
     targets(&mut blocks, &mut reader.lost);
-    Converted { text: blocks::write(&blocks), lost: reader.lost }
+    Converted { text: blocks::write(&blocks, file), lost: reader.lost }
 }
 
 /// How deep the macros and, in each of them, the lists can be in each other. `parse` accepts what comes out.

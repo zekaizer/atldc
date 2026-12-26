@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use dc_markup::{Svg, wiki_to_markdown};
 use serde_json::{Value, json};
 use url::Url;
@@ -96,14 +98,19 @@ const FIRST: [&str; 11] = [
     "labels",
 ];
 
-pub fn show_text(client: &Client<'_>, issue: &Value) -> Long {
-    let fields = &issue["fields"];
-    let text = |value: &Value| value.as_str().unwrap_or_default().replace("\r\n", "\n");
-    let key = text(&issue["key"]);
-    let head =
-        format!("{key} {}\n{} (server {})\n\n", text(&fields["summary"]), client.url(&["browse", &key]), client.server);
-    let mut out = String::new();
+fn text(value: &Value) -> String {
+    value.as_str().unwrap_or_default().replace("\r\n", "\n")
+}
 
+fn head(client: &Client<'_>, issue: &Value) -> String {
+    let (key, summary) = (text(&issue["key"]), text(&issue["fields"]["summary"]));
+    format!("{key} {summary}\n{} (server {})\n\n", client.url(&["browse", &key]), client.server)
+}
+
+/// The fields with a short value, a line each, and the names and values of those that hold wiki markup.
+fn fields_text(issue: &Value) -> (String, Vec<(&str, String)>) {
+    let fields = &issue["fields"];
+    let mut out = String::new();
     let mut names: Vec<(usize, &str, &str)> = issue["names"]
         .as_object()
         .into_iter()
@@ -116,34 +123,70 @@ pub fn show_text(client: &Client<'_>, issue: &Value) -> Long {
         })
         .collect();
     names.sort_unstable();
-    let mut bodies = vec![("Description", "description")];
+    let mut bodies: Vec<_> = plain(&fields["description"]).map(|wiki| ("Description", wiki)).into_iter().collect();
     for (_, name, id) in names {
+        let Some(value) = plain(&fields[id]) else { continue };
         if id == "environment" || issue["schema"][id]["custom"] == TEXT {
-            bodies.push((name, id));
-        } else if let Some(value) = plain(&fields[id]) {
+            bodies.push((name, value));
+        } else {
             out += &format!("{name}: {value}\n");
         }
     }
+    (out, bodies)
+}
 
+fn comments(issue: &Value) -> (&[Value], u64) {
+    let comments = &issue["fields"]["comment"];
+    let shown = comments["comments"].as_array().map_or(&[][..], Vec::as_slice);
+    (shown, comments["total"].as_u64().unwrap_or(shown.len() as u64))
+}
+
+pub fn show_text(client: &Client<'_>, issue: &Value) -> Long {
+    let (mut out, bodies) = fields_text(issue);
     let markdown = |wiki: &str| {
-        let markdown = wiki_to_markdown(wiki);
+        let markdown = wiki_to_markdown(wiki, &|_| None);
         (save::format(&markdown), markdown.text)
     };
-    for (name, id) in bodies {
-        if let Some(wiki) = plain(&fields[id]) {
-            let (format, body) = markdown(&wiki);
-            out += &format!("\n{name} ({format}):\n{body}\n");
-        }
+    for (name, wiki) in bodies {
+        let (format, body) = markdown(&wiki);
+        out += &format!("\n{name} ({format}):\n{body}\n");
     }
-    let comments = fields["comment"]["comments"].as_array().map_or(&[][..], Vec::as_slice);
-    out += &format!("\nComments: {}\n", fields["comment"]["total"].as_u64().unwrap_or(comments.len() as u64));
+    let (comments, total) = comments(issue);
+    out += &format!("\nComments: {total}\n");
     for comment in comments {
         let author = plain(&comment["author"]).unwrap_or_else(|| "-".to_owned());
         let [id, created] = [&comment["id"], &comment["created"]].map(text);
         let (format, body) = markdown(comment["body"].as_str().unwrap_or_default());
         out += &format!("\n[{id}] {author}, {created} ({format})\n{body}\n");
     }
-    Long { what: "issue", head, body: out, markdown: true }
+    Long { what: "issue", head: head(client, issue), body: out, markdown: true }
+}
+
+/// Writes the description to `file` and says what the other fields are.
+pub fn save(client: &Client<'_>, issue: &Value, file: &Path) -> Result<String, Failure> {
+    let key = text(&issue["key"]);
+    let Some(wiki) = plain(&issue["fields"]["description"]) else {
+        return Err(Failure::new(Failure::OTHER, format!("issue {key} has no description, so nothing was saved")));
+    };
+    let download = |name: &str| {
+        // Jira shows the last of the attachments with one name.
+        let named = attachments(issue).iter().filter(|attachment| attachment["filename"] == name);
+        let id = named.filter_map(|attachment| attachment["id"].as_str()?.parse::<u64>().ok()).max();
+        let none = || Failure::new(Failure::NOT_FOUND, format!("issue {key} has no attachment {name}"));
+        client.download(&client.url(&["secure", "attachment", &id.ok_or_else(none)?.to_string(), name]))
+    };
+    let saved = save::save("Description", file, download, |image| Ok(wiki_to_markdown(&wiki, image)))?;
+
+    let (mut out, bodies) = fields_text(issue);
+    for (name, _) in &bodies[1..] {
+        out += &format!("{name}: not shown with --save\n");
+    }
+    out += &format!("Comments: {}, not shown with --save\n", comments(issue).1);
+    Ok(head(client, issue) + &out + &saved)
+}
+
+fn attachments(issue: &Value) -> &[Value] {
+    issue["fields"]["attachment"].as_array().map_or(&[], Vec::as_slice)
 }
 
 pub fn create(base: &Url, project: &str, kind: &str, title: &str, description: Option<&str>) -> Post {
@@ -168,8 +211,7 @@ pub fn missing<'a>(client: &Client<'_>, key: &str, images: &'a [Svg]) -> Result<
         return Ok(Vec::new());
     }
     let issue = client.get(&["rest", "api", "2", "issue", key], &[("fields", "attachment")])?;
-    let attachments = issue["fields"]["attachment"].as_array().map_or(&[][..], Vec::as_slice);
-    let has = |image: &Svg| attachments.iter().any(|known| known["filename"] == image.name.as_str());
+    let has = |image: &Svg| attachments(&issue).iter().any(|known| known["filename"] == image.name.as_str());
     Ok(images.iter().filter(|image| !has(image)).collect())
 }
 

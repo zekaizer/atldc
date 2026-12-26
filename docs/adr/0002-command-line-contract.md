@@ -35,7 +35,7 @@ get it were compared in the same manner:
 
 | Shape | First command correct | Text changed and written as a new page |
 |---|---|---|
-| `--save <FILE>` writes the text and the images beside it | 24 of 24 | 10 of 10 |
+| `--save <FILE.md>` writes the text and the images beside it | 24 of 24 | 10 of 10 |
 | `--images <DIR>` writes the images only | 24 of 24 | 1 of 10 |
 | A command of its own for the images | 23 of 24 | not tried |
 
@@ -53,9 +53,10 @@ get it were compared in the same manner:
    lists the servers. There is no default server.
 6. **A server can be marked `read_only`.** atldc then refuses every `write` to it.
 7. **The help lists every command in full.** A test compares it with the parser.
-8. **`read` can write a new file, and only that.** `--save <FILE>` puts the body and its SVG images
-   into files that `--body-file` takes. `read` is allowed for good, so it overwrites nothing, makes
-   only `.md` and `.svg` files, and takes no path from the server.
+8. **`read` can write a new file, and only that.** `--save <FILE.md>` puts the body of a page or the
+   description of an issue, and its SVG images, into files that `--body-file` takes. `read` is
+   allowed for good, so it overwrites nothing, makes only `.md` and `.svg` files, and takes no path
+   from the server.
 
 ## Consequences
 

@@ -6,8 +6,9 @@ use crate::markdown::{
     Line, Part, Piece, Role, Shape, fence, heading_names, item, join, line, note, other_sign, quote, table,
 };
 use crate::model::{Block, Cell, Inline, Kind, Source, Target, Task, plain};
+use crate::read::relative_url;
 
-pub fn write(blocks: &[Block]) -> String {
+pub fn write(blocks: &[Block], file: &dyn Fn(&str) -> Option<String>) -> String {
     let mut headings = Vec::new();
     find_headings(blocks, &mut headings);
     let mut earlier: HashMap<&String, usize> = HashMap::new();
@@ -18,7 +19,7 @@ pub fn write(blocks: &[Block]) -> String {
         *count += 1;
     }
     let has_notes = matches!(blocks.last(), Some(Block::Footnotes(_)));
-    join(&Writer { names, has_notes }.blocks(blocks, Role::Paragraph), false)
+    join(&Writer { file, names, has_notes }.blocks(blocks, Role::Paragraph), false)
 }
 
 /// What each heading says, in their order.
@@ -36,13 +37,14 @@ fn find_headings(blocks: &[Block], found: &mut Vec<String>) {
     }
 }
 
-struct Writer {
+struct Writer<'a> {
+    file: &'a dyn Fn(&str) -> Option<String>,
     /// What a link to a heading needs, by what the heading says and how many earlier ones say the same.
     names: HashMap<(String, usize), String>,
     has_notes: bool,
 }
 
-impl Writer {
+impl Writer<'_> {
     /// `role` is that of a paragraph that comes first.
     fn blocks(&self, blocks: &[Block], role: Role) -> Vec<Part> {
         let mut parts = Vec::new();
@@ -143,7 +145,10 @@ impl Writer {
                     width: *width,
                     target: match from {
                         Source::Url(url) => url.clone(),
-                        Source::Attachment(name) => format!("attachment:{name}"),
+                        Source::Attachment(name) => match (self.file)(name) {
+                            Some(path) => relative_url(&path),
+                            None => format!("attachment:{name}"),
+                        },
                     },
                 }),
                 Inline::Anchor(name) => line.exactly(&format!("{{#{name}}}")),
@@ -435,7 +440,7 @@ mod tests {
     /// Fails with the shortest Markdown that `parse` reads as something else.
     fn assert_come_back(texts: impl Iterator<Item = Vec<Block>>) {
         let wrong = texts.filter_map(|blocks| {
-            let markdown = write(&blocks);
+            let markdown = write(&blocks, &|_| None);
             let (again, ..) = parse(&markdown, &|_| None).unwrap_or_else(|problem| panic!("{problem}: {markdown}"));
             let (mut want, mut got) = (String::new(), String::new());
             view(&blocks, "", &mut want);
@@ -491,7 +496,7 @@ mod tests {
             "http://",
             "www.a",
         ] {
-            assert_eq!(write(&[paragraph(text)]), text);
+            assert_eq!(write(&[paragraph(text)], &|_| None), text);
         }
         for (text, markdown) in [
             ("# a", "\\# a"),
@@ -526,7 +531,7 @@ mod tests {
             ("\\*", "\\\\*"),
             ("\\\\a", "\\\\\\a"),
         ] {
-            assert_eq!(write(&[paragraph(text)]), markdown);
+            assert_eq!(write(&[paragraph(text)], &|_| None), markdown);
         }
     }
 
@@ -561,7 +566,7 @@ mod tests {
             (vec![image("300", None)], "<img src=\"attachment:a.png\" alt=\"300\">"),
             (vec![image("a] [b\\", Some(300))], "![a\\] \\[b\\\\|300](attachment:a.png)"),
         ] {
-            assert_eq!(write(&[Block::Paragraph(line)]), markdown);
+            assert_eq!(write(&[Block::Paragraph(line)], &|_| None), markdown);
         }
         let list = |ordered| Block::List { ordered, items: vec![vec![paragraph("a")]] };
         let task = || Block::Tasks(vec![Task { done: false, body: vec![list(false)] }]);
@@ -579,7 +584,7 @@ mod tests {
             (vec![heading()], "# a \\#"),
             (vec![callout()], "> [!note] \\[a]: \\*b*\n> [a]"),
         ] {
-            assert_eq!(write(&blocks), markdown);
+            assert_eq!(write(&blocks, &|_| None), markdown);
         }
     }
 

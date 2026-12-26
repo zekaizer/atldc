@@ -77,7 +77,7 @@ Version: 7, 2026-12-25, Kim (kim)
 
 Body (Markdown; simplified: macro toc; --json has the original, but no write takes it): saved to docs/new/notes.md
 Images: docs/new/구조 도.svg
-Images not saved, as only SVG files can be: a.png
+Images not saved, as only attached SVG files can be: a.png
 ",
         server.url
     );
@@ -175,7 +175,11 @@ fn the_server_does_not_choose_where_an_image_goes() {
     let server = page(&names.map(image).concat());
     let out = save("names", &server, "docs/notes.md");
     done(&out);
-    assert!(out.stdout.contains("\nImages not saved, as only SVG files can be: ../up.svg, "), "{}", out.stdout);
+    assert!(
+        out.stdout.contains("\nImages not saved, as only attached SVG files can be: ../up.svg, "),
+        "{}",
+        out.stdout
+    );
     assert_eq!(server.lines(), [PAGE]);
     assert_eq!(out.stdout.lines().count(), 9, "a name makes no line: {}", out.stdout);
     assert_eq!(files(&home.join("docs")), ["notes.md"]);
@@ -200,7 +204,8 @@ fn what_the_server_does_not_have_as_svg_stays_an_attachment() {
     let out = save("gone", &server, "notes.md");
     done(&out);
     assert!(
-        out.stdout.ends_with("\nImages: a.svg\nImages not saved, as only SVG files can be: gone.svg, login.svg\n"),
+        out.stdout
+            .ends_with("\nImages: a.svg\nImages not saved, as only attached SVG files can be: gone.svg, login.svg\n"),
         "{}",
         out.stdout
     );
@@ -229,4 +234,61 @@ fn a_saved_page_is_neither_json_nor_a_part() {
         failed(&run("options", &lab(&server), &args), 2, &["cannot be used with"]);
     }
     assert_eq!(server.lines(), [""; 0]);
+}
+
+/// Jira shows the last of the attachments with one name. The URL that it gives for one may have another host.
+#[test]
+fn the_description_of_an_issue_is_saved() {
+    let home = clean("issue");
+    let attachment = |id: &str, name: &str| json!({"id": id, "filename": name, "content": "http://other.invalid/x"});
+    let issue = json!({
+        "key": "PROJ-1",
+        "names": {"status": "Status", "environment": "Environment", "description": "Description"},
+        "fields": {
+            "summary": "Build fails", "status": {"name": "Open"}, "environment": "Linux",
+            "description": "h1. Log\n\n!a+b.svg|width=300! !b.png! !gone.svg! {color:red}*now*{color}",
+            "attachment": [attachment("9", "a+b.svg"), attachment("10", "a+b.svg"), attachment("8", "a+b.svg"), attachment("7", "b.png")],
+            "comment": {"total": 2, "comments": [{"id": "1", "body": "first"}, {"id": "2", "body": "second"}]}
+        }
+    });
+    let server = Server::start(move |path, _| match path {
+        _ if path.starts_with("/rest/api/2/issue/PROJ-1?") => ok(issue.clone()),
+        "/secure/attachment/10/a%2Bb.svg" => Reply { body: SVG.to_owned(), ..ok(Value::Null) },
+        _ => status(302, Value::Null).header("Location", "/login.jsp"),
+    });
+    let out = run("issue", &lab(&server), &["read", "issue", "show", "PROJ-1", "--save", "docs/PROJ-1.md"]);
+    done(&out);
+    let expected = format!(
+        "PROJ-1 Build fails
+{}/browse/PROJ-1 (server lab)
+
+Status: Open
+Environment: not shown with --save
+Comments: 2, not shown with --save
+
+Description (Markdown; simplified: colour; --json has the original, but no write takes it): saved to docs/PROJ-1.md
+Images: docs/a+b.svg
+Images not saved, as only attached SVG files can be: b.png, gone.svg
+",
+        server.url
+    );
+    assert_eq!(out.stdout, expected);
+    let markdown = "# Log\n\n![|300](a+b.svg) ![](attachment:b.png) ![](attachment:gone.svg) **now**\n";
+    assert_eq!(fs::read_to_string(home.join("docs/PROJ-1.md")).expect("Markdown"), markdown);
+    assert_eq!(files(&home.join("docs")), ["PROJ-1.md", "a+b.svg"]);
+    assert_eq!(server.lines().len(), 2, "{:?}", server.lines());
+
+    let args = ["preview", "issue", "create", "--project", "PROJ", "--type", "Task", "--title", "N"];
+    let sent = run("issue", &lab(&server), &[&args[..], &["--body-file", "docs/PROJ-1.md"]].concat());
+    done(&sent);
+    assert!(sent.stdout.contains("|width=300!"), "{}", sent.stdout);
+}
+
+#[test]
+fn an_issue_without_a_description_is_not_saved() {
+    let home = clean("empty");
+    let server = Server::start(|_, _| ok(json!({"key": "PROJ-1", "fields": {"summary": "a", "description": null}})));
+    let out = run("empty", &lab(&server), &["read", "issue", "show", "PROJ-1", "--save", "a.md"]);
+    failed(&out, 1, &["PROJ-1 has no description"]);
+    assert_eq!(files(&home), [""; 0]);
 }

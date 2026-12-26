@@ -17,6 +17,15 @@ struct Case {
     lost: String,
 }
 
+#[test]
+fn images_that_have_a_file() {
+    let wiki = "!구조 도 (1).svg|width=300,alt=a! !b.svg! [^구조 도 (1).svg] !https://x.y/구조 도 (1).svg!";
+    let markdown = wiki_to_markdown(wiki, &|name| name.starts_with('구').then(|| format!("img/{name}"))).text;
+    let expected =
+        "![a|300](<img/구조 도 (1).svg>) ![](attachment:b.svg) [구조 도 (1).svg](<attachment:구조 도 (1).svg>)";
+    assert!(markdown.starts_with(expected), "{markdown}");
+}
+
 /// Also shows that no text of a server names a file of the computer.
 fn to_wiki(markdown: &str) -> String {
     markdown_to_wiki(markdown, &|path| panic!("attaches {path}: {markdown}"))
@@ -29,7 +38,7 @@ fn every_form_has_its_markdown() {
     let cases: Vec<Case> = serde_json::from_str(include_str!("wiki_read.json")).expect("cases");
     let mut wrong = String::new();
     for Case { name, wiki, markdown, lost } in &cases {
-        let got = wiki_to_markdown(wiki);
+        let got = wiki_to_markdown(wiki, &|_| None);
         if (&got.text, &got.lost.to_string()) != (markdown, lost) {
             wrong += &format!(
                 "\n{name}\n  want {markdown}\n       lost: {lost}\n  got  {}\n       lost: {}\n",
@@ -52,7 +61,7 @@ fn what_markdown_wrote_comes_back() {
     for Written { name, wiki } in &cases {
         // A break at the end of a cell does not show.
         let want = if name == "table-break" { wiki.replace("c \\\\ |", "c |") } else { wiki.clone() };
-        let markdown = wiki_to_markdown(wiki).text;
+        let markdown = wiki_to_markdown(wiki, &|_| None).text;
         let again = to_wiki(&markdown);
         if again != want {
             wrong += &format!("\n{name}\n  from {wiki}\n  over {markdown}\n  to   {again}\n");
@@ -89,7 +98,7 @@ fn no_text_names_a_local_file() {
         "&#33;[c](d.svg)",
         "\\!\\[c\\]\\(d.svg\\)",
     ] {
-        to_wiki(&wiki_to_markdown(wiki).text);
+        to_wiki(&wiki_to_markdown(wiki, &|_| None).text);
     }
 }
 
@@ -125,14 +134,14 @@ fn no_text_is_lost_or_becomes_markup(part: u64) {
             _ => pieces[next(pieces.len())].to_owned(),
         };
         let wiki: String = (0..10).map(piece).collect();
-        let read = wiki_to_markdown(&wiki);
-        let is_same = wiki_to_markdown(&wiki).text == read.text;
+        let read = wiki_to_markdown(&wiki, &|_| None);
+        let is_same = wiki_to_markdown(&wiki, &|_| None).text == read.text;
         let mut rest = read.text.as_str();
         let mut has_word = |word: &String| rest.split_once(word.as_str()).map(|(_, after)| rest = after).is_some();
         let has_words = words.iter().all(&mut has_word) || read.lost.to_string().contains("image option");
         let again = to_wiki(&read.text);
         // An anchor that no link goes to can stand between a sign and what the sign is for.
-        let stays = wiki.contains("{anchor") || to_wiki(&wiki_to_markdown(&again).text) == again;
+        let stays = wiki.contains("{anchor") || to_wiki(&wiki_to_markdown(&again, &|_| None).text) == again;
         if !is_same || !has_words || !stays {
             wrong += &format!("\n  from {wiki:?}\n  over {:?}\n  to   {again:?}\n  lost {}\n", read.text, read.lost);
         }
@@ -243,7 +252,7 @@ fn a_long_text_takes_no_longer_than_its_length() {
         for piece in pieces {
             scope.spawn(move || {
                 let text = piece.repeat(100_000 / piece.len());
-                let time = time(|| drop(wiki_to_markdown(&text)));
+                let time = time(|| drop(wiki_to_markdown(&text, &|_| None)));
                 assert!(time < Duration::from_secs(10), "{piece:?} takes {time:?}");
             });
         }
@@ -264,7 +273,7 @@ fn deep_nesting_is_read() {
         format!("{} a", "#*".repeat(10_000)),
         (0..200).map(|level| format!("{} a\n", "*".repeat(level + 1))).collect(),
     ] {
-        let markdown = wiki_to_markdown(&wiki).text;
+        let markdown = wiki_to_markdown(&wiki, &|_| None).text;
         assert!(to_wiki(&markdown).contains('a'), "{}", &wiki[..40]);
     }
 }

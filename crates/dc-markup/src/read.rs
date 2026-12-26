@@ -1112,7 +1112,7 @@ fn sort_out<'n>(part: &'n Element, rows: &mut Vec<&'n Element>, outside: &mut Ve
 }
 
 /// A URL for the target of an image. The space stays where the parser does not cut it off, as `line` allows for it.
-fn relative_url(path: &str) -> String {
+pub(crate) fn relative_url(path: &str) -> String {
     let inside = path.trim_matches(' ');
     let start = path.len() - path.trim_start_matches(' ').len();
     let mut url = "%20".repeat(start);

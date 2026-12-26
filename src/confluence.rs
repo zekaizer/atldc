@@ -137,7 +137,7 @@ pub fn save(client: &Client<'_>, page: &Value, file: &Path) -> Result<String, Fa
         }
         client.download(&client.url(&["download", "attachments", &id, name]))
     };
-    let saved = save::save(file, download, |image| markdown(client, page, image))?;
+    let saved = save::save("Body", file, download, |image| markdown(client, page, image))?;
     Ok(head(client, page) + &saved)
 }
 

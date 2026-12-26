@@ -48,8 +48,13 @@ fn read(command: &Read, client: &Client<'_>, json: bool) -> Result<Output, Failu
     let whole = |text| Ok(Output { text, note: None });
     let (response, shown) = match command {
         Read::Issue(ReadIssue::Show { issue, cut, .. }) => {
-            let found = jira::show(client, &jira::key(issue).map_err(Failure::refused)?)?;
-            let shown = parts::choose(&jira::show_text(client, &found), cut.part.as_ref());
+            let key = jira::key(issue).map_err(Failure::refused)?;
+            cut.save.as_deref().map_or(Ok(()), save::check)?;
+            let found = jira::show(client, &key)?;
+            let shown = match &cut.save {
+                Some(file) => whole(jira::save(client, &found, file)?),
+                None => parts::choose(&jira::show_text(client, &found), cut.part.as_ref()),
+            };
             (found, shown)
         }
         Read::Issue(ReadIssue::Search { query, paging, .. }) => {
@@ -57,16 +62,14 @@ fn read(command: &Read, client: &Client<'_>, json: bool) -> Result<Output, Failu
             let shown = whole(jira::search_text(client, &found));
             (found, shown)
         }
-        Read::Page(ReadPage::Show { page, save: Some(file), .. }) => {
-            let page = confluence::page(page, client.base).map_err(Failure::refused)?;
-            save::check(file)?;
-            let found = confluence::show(client, &page)?;
-            let shown = whole(confluence::save(client, &found, file)?);
-            (found, shown)
-        }
         Read::Page(ReadPage::Show { page, cut, .. }) => {
-            let found = confluence::show(client, &confluence::page(page, client.base).map_err(Failure::refused)?)?;
-            let shown = parts::choose(&confluence::show_text(client, &found), cut.part.as_ref());
+            let page = confluence::page(page, client.base).map_err(Failure::refused)?;
+            cut.save.as_deref().map_or(Ok(()), save::check)?;
+            let found = confluence::show(client, &page)?;
+            let shown = match &cut.save {
+                Some(file) => whole(confluence::save(client, &found, file)?),
+                None => parts::choose(&confluence::show_text(client, &found), cut.part.as_ref()),
+            };
             (found, shown)
         }
         Read::Page(ReadPage::Search { query, paging, .. }) => {
