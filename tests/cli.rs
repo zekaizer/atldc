@@ -303,6 +303,8 @@ fn a_token_comes_from_the_env_file() {
         "# lab\n\nATLDC_LAB_JIRA_TOKEN = abc \nOTHER=1\n",
         "export ATLDC_LAB_JIRA_TOKEN=\"abc\"\r\n",
         "ATLDC_LAB_JIRA_TOKEN='abc'\n",
+        // Some editors on Windows start a file with a byte order mark.
+        "\u{feff}ATLDC_LAB_JIRA_TOKEN=abc\r\n",
     ] {
         has_token(&with_env("token", env, 0o600, &LAB_ISSUE));
     }
