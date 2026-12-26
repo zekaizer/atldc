@@ -134,6 +134,12 @@ impl Element {
         self.parameters().find(|parameter| parameter.attribute("ac:name").unwrap_or_default() == name)
     }
 
+    /// What a box or code shows above its body.
+    fn title(&self) -> Option<&Element> {
+        let unnamed = || self.parameter("").filter(|_| self.macro_name() == Some("expand"));
+        self.parameter("title").or_else(unnamed)
+    }
+
     /// The anchor that this links to, if it is on the same page.
     fn anchor_here(&self) -> Option<&str> {
         let is_here = self.name == "ac:link" && !self.elements().any(|child| child.name.starts_with("ri:"));
@@ -684,7 +690,7 @@ impl Writer<'_> {
                     line.exactly(&format!("[!{name}]"));
                     line.text(" ");
                 }
-                self.flat(line, element.parameter("title").map_or(&[], |title| &title.children));
+                self.flat(line, element.title().map_or(&[], |title| &title.children));
             } else {
                 self.macro_inline(line, element, name);
             }
@@ -1056,7 +1062,7 @@ impl Writer<'_> {
     fn title(&mut self, element: &Element, style: Option<Style>) -> Option<String> {
         let mut line = Line::default();
         style.into_iter().for_each(|style| line.start(style));
-        self.flat(&mut line, &element.parameter("title")?.children);
+        self.flat(&mut line, &element.title()?.children);
         let pieces = finish(line);
         let role = if style.is_some() { Role::Paragraph } else { Role::Title };
         (!pieces.is_empty()).then(|| self.written(&pieces, role))
@@ -1552,6 +1558,14 @@ mod tests {
         let titled = format!("<ac:parameter ac:name=\"title\">More</ac:parameter>{body}");
         check(&macro_of("expand", &titled), "> [!expand] More\n> a\n>\n> - b");
         check(&macro_of("tip", "<ac:parameter ac:name=\"title\">T</ac:parameter>"), "> [!tip] T");
+        // Confluence documents the title of `expand` without a name.
+        let unnamed = macro_of("expand", &format!("<ac:parameter ac:name=\"\">More</ac:parameter>{body}"));
+        check(&unnamed, "> [!expand] More\n> a\n>\n> - b");
+        check_lost(
+            &format!("<table><tbody><tr><td>{unnamed}</td></tr></tbody></table>"),
+            "|  |\n| --- |\n| [!expand] More<br>a<br>- b |",
+            &[("expand in a table cell", 1), ("list in a table cell", 1)],
+        );
         check("<blockquote><p>a</p><p>b</p></blockquote>", "> a\n>\n> b");
         let status =
             "<ac:parameter ac:name=\"colour\">Green</ac:parameter><ac:parameter ac:name=\"title\">DONE</ac:parameter>";
