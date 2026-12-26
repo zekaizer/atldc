@@ -662,6 +662,8 @@ pub(crate) fn escape(text: &str, place: Place<'_>) -> String {
     let has_target = |(i, c): (usize, &char)| *c == ']' && is_target(&line[i + 1..], true);
     let is_unbalanced = place.in_link && (!is_balanced(&line) || line.iter().enumerate().any(has_target));
     let last_end = line.iter().rposition(|c| *c == '>');
+    // The last character that a mail address cannot have.
+    let last_other = line.iter().rposition(|c| !c.is_ascii_graphic());
     let mut opened = place.marks.contains('[');
     for (i, c) in line.iter().enumerate() {
         let before = i.checked_sub(1).map(|i| line[i]).or(place.before);
@@ -677,7 +679,7 @@ pub(crate) fn escape(text: &str, place: Place<'_>) -> String {
             '!' => rest.is_empty() && after == Some('['),
             '<' => {
                 let can_end = last_end.is_some_and(|end| end > i) || place.after.is_some();
-                let is_mail = place.marks.contains('@') && rest.iter().all(char::is_ascii_graphic);
+                let is_mail = place.marks.contains('@') && last_other.is_none_or(|last| last < i);
                 can_end && (is_tag(rest) || is_link(rest, place.in_link) || is_mail)
             }
             '&' => is_entity(rest),
