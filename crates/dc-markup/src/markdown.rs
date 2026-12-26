@@ -761,8 +761,9 @@ fn block_start(line: &[char], at: At, after: Option<char>) -> std::ops::Range<us
         '|' | ':' => at == At::Line && only("-|:") && line.contains(&'-'),
         '0'..='9' => {
             let digits = line.iter().take_while(|c| c.is_ascii_digit()).count();
-            // In a paragraph only a list from 1 begins.
-            let begins = digits <= 9 && (at != At::Line || line[..digits] == ['1']);
+            // In a paragraph only a list from 1 begins, also as `01.`, and not with an empty item.
+            let is_one = line[..digits].iter().skip_while(|c| **c == '0').eq(&['1']) && line.len() > digits + 1;
+            let begins = digits <= 9 && (at != At::Line || is_one);
             let is_mark = begins && matches!(line.get(digits), Some('.' | ')')) && alone(digits + 1);
             return if is_mark { digits..digits + 1 } else { 0..0 };
         }

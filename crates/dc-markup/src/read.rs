@@ -1401,6 +1401,12 @@ mod tests {
     }
 
     #[test]
+    fn a_number_with_zeros_starts_no_list() {
+        check("<p>a<br/>01. b<br/>02. c<br/>10. d</p>", "a\n01\\. b\n02. c\n10. d");
+        check("<p>a<br/>01.</p>", "a\n01.");
+    }
+
+    #[test]
     fn a_text_between_footnotes_is_kept() {
         let anchor = |name: &str| {
             format!("<ac:structured-macro ac:name=\"anchor\"><ac:parameter>{name}</ac:parameter></ac:structured-macro>")
