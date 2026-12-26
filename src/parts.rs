@@ -189,4 +189,37 @@ mod tests {
             assert!(parts.iter().all(|part| (1..=size).contains(&part.chars().count())), "{size}");
         }
     }
+
+    #[test]
+    fn random_texts_are_cut_without_loss() {
+        const PIECES: &[&str] = &[
+            "a",
+            "가",
+            "😀",
+            "e\u{301}",
+            " ",
+            "\n",
+            "\n\n",
+            "\n\n\n",
+            "\r\n",
+            "#",
+            "# ",
+            "\n# b",
+            "```",
+            "words of a line",
+        ];
+        let mut state = 1_u64;
+        let mut next = |count: usize| {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) as usize % count
+        };
+        for _ in 0..20_000 {
+            let text: String = (0..next(40)).map(|_| PIECES[next(PIECES.len())]).collect();
+            let size = 1 + next(30);
+            let parts = split(&text, size);
+            assert_eq!(parts.concat(), text, "{size}");
+            let is_fine = |part: &&str| (1..=size).contains(&part.chars().count());
+            assert!(text.is_empty() || parts.iter().all(is_fine), "{size} {text:?} {parts:?}");
+        }
+    }
 }
