@@ -6,6 +6,7 @@ mod model;
 mod parse;
 mod read;
 mod storage;
+mod svg;
 mod wiki;
 
 use std::collections::BTreeMap;
@@ -18,6 +19,21 @@ pub use wiki::markdown_to_wiki;
 pub struct Converted {
     pub text: String,
     pub lost: Lost,
+}
+
+/// A body in the format of a server.
+pub struct Body {
+    pub text: String,
+    pub lost: Lost,
+    pub images: Vec<Svg>,
+}
+
+/// An image that the text of a body refers to by its name. The server shows it once a file of this name is attached.
+///
+/// Images of one name have the same content.
+pub struct Svg {
+    pub name: String,
+    pub content: String,
 }
 
 /// What the text does not show as the input does, with how often.

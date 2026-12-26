@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use dc_markup::{Converted, Lost, markdown_to_storage, markdown_to_wiki};
+use dc_markup::{Body, Lost, markdown_to_storage, markdown_to_wiki};
 use serde_json::{Value, json};
 
 use crate::cli::{Change, ChangeIssue, ChangePage};
@@ -52,15 +52,17 @@ pub fn run(change: &Change, server: &Selected<'_>, client: Option<&Client<'_>>, 
     }
 }
 
+type Convert = fn(&str, &dyn Fn(&str) -> Option<String>) -> Result<Body, String>;
+
 /// The body in `file`, or in stdin for `-`, in the format of the server.
-fn read(file: &Path, convert: fn(&str) -> Result<Converted, String>) -> Result<Converted, Failure> {
+fn read(file: &Path, convert: Convert) -> Result<Body, Failure> {
     let (name, markdown) = if file == Path::new("-") {
         ("stdin".to_owned(), std::io::read_to_string(std::io::stdin()))
     } else {
         (file.display().to_string(), std::fs::read_to_string(file))
     };
     let markdown = markdown.map_err(|e| Failure::refused(format!("cannot read {name}: {e}")))?;
-    let body = convert(&markdown).map_err(|e| Failure::refused(format!("cannot convert {name}: {e}")))?;
+    let body = convert(&markdown, &|_| None).map_err(|e| Failure::refused(format!("cannot convert {name}: {e}")))?;
     if body.text.trim().is_empty() {
         return Err(Failure::refused(format!("the body from {name} is empty")));
     }
@@ -70,7 +72,7 @@ fn read(file: &Path, convert: fn(&str) -> Result<Converted, String>) -> Result<C
 const WIKI: &str = "Jira wiki markup";
 const STORAGE: &str = "Confluence storage format";
 
-fn shown(what: &str, format: &str, body: &Converted) -> String {
+fn shown(what: &str, format: &str, body: &Body) -> String {
     let note = if body.lost.is_empty() { String::new() } else { format!("; simplified: {}", body.lost) };
     format!("\n{what} ({format}{note}):\n{}\n", body.text)
 }

@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::mem::take;
+use std::rc::Rc;
 
 use comrak::arena_tree::NodeEdge;
 use comrak::nodes::{
@@ -11,10 +12,13 @@ use comrak::{Anchorizer, Arena, Options, parse_document};
 use quick_xml::escape::{resolve_html5_entity, unescape_with};
 use quick_xml::events::attributes::Attributes;
 
-use crate::Lost;
 use crate::model::{Align, Block, Cell, Inline, Kind, Source, Style, Target, Task, pixels, plain};
+use crate::svg::{Cut, Drawing, Start, cut, percent_decoded};
+use crate::{Lost, Svg};
 
 const LEVELS: usize = 200;
+
+const SVG_TAG: &str = "<svg";
 
 /// Both servers keep links with these schemes. They drop others, or show an error in their place.
 const SCHEMES: &[&str] = &["http", "https", "ftp", "mailto", "file"];
@@ -32,16 +36,31 @@ const IN_LINES: &str = "a abbr acronym audio b bdi bdo big blink button canvas c
 /// The elements of HTML that have no end tag.
 const EMPTY: &str = "area base br col embed hr img input link meta source track wbr";
 
-/// An error is a text that is nested too deep.
-pub fn parse(markdown: &str) -> Result<(Vec<Block>, Lost), String> {
+/// An error is a text that is nested too deep. `svg` gives the text of an SVG file by its relative path.
+///
+/// The images are those that the blocks have as attachments.
+pub fn parse(markdown: &str, svg: &dyn Fn(&str) -> Option<String>) -> Result<(Vec<Block>, Lost, Vec<Svg>), String> {
     let too_deep = || Err(format!("the Markdown is nested deeper than {LEVELS} levels"));
-    let source = keep_text(&markdown.replace("\r\n", "\n").replace('\r', "\n"));
+    let mut source = markdown.replace("\r\n", "\n").replace('\r', "\n");
+    let mark = free_mark(&source);
+    let mut cuts = Vec::new();
+    // The text of an SVG can hide the start of the next one from the parser, so the rest is read again without it. The
+    // limit keeps the time in proportion to the text.
+    for _ in 0..4 {
+        let before = cuts.len();
+        source = cut(&source, svg_starts(&source), &mark, &mut cuts);
+        if cuts.len() == before {
+            break;
+        }
+    }
+    let source = keep_text(&source);
     let arena = Arena::new();
     let root = parse_document(&arena, &source, &options());
     if depth(root) > LEVELS {
         return too_deep();
     }
-    let mut first = Parser { lines: source.split('\n').collect(), ..Parser::default() };
+    let lines = source.split('\n').collect();
+    let mut first = Parser { lines, mark, cuts, files: Files(svg), ..Parser::default() };
     for node in root.descendants() {
         if let NodeValue::Link(link) | NodeValue::Image(link) = &node.data().value {
             first.linked.extend(link.url.strip_prefix('#').map(str::to_owned));
@@ -53,10 +72,67 @@ pub fn parse(markdown: &str) -> Result<(Vec<Block>, Lost), String> {
     if first.too_deep {
         return too_deep();
     }
-    let Parser { lines, references, linked, found: targets, .. } = first;
-    let mut parser = Parser { lines, references, linked, targets, ..Parser::default() };
+    let Parser { lines, references, linked, found: targets, mark, cuts, files, drawings, .. } = first;
+    let mut parser = Parser { lines, references, linked, targets, mark, cuts, files, drawings, ..Parser::default() };
     let blocks = parser.document(root);
-    Ok((blocks, parser.lost))
+    Ok((blocks, parser.lost, parser.images))
+}
+
+/// The start of what `cut` leaves in place of an SVG, `svg:{number}:`. The source has it nowhere, and as `<svg:…>` it is
+/// a link by the rules of Markdown: like the tag it stands for, it is one piece, and does not end a paragraph.
+fn free_mark(source: &str) -> String {
+    let used: HashSet<&str> = source.split("svg:").skip(1).filter_map(|rest| rest.split(':').next()).collect();
+    let free = (0..=used.len()).find(|number| !used.contains(number.to_string().as_str()));
+    format!("svg:{}:", free.unwrap_or_default())
+}
+
+fn svg_starts(source: &str) -> Vec<Start> {
+    if !source.contains(SVG_TAG) {
+        return Vec::new();
+    }
+    let arena = Arena::new();
+    let root = parse_document(&arena, source, &options());
+    if depth(root) > LEVELS {
+        return Vec::new();
+    }
+    let lines: Vec<&str> = source.split_inclusive('\n').collect();
+    let ends = lines.iter().scan(0, |end, line| {
+        *end += line.len();
+        Some(*end)
+    });
+    let ends: Vec<usize> = ends.collect();
+    let start_of = |line: usize| ends[line] - lines[line].len();
+    let mut starts = Vec::new();
+    for node in root.descendants() {
+        let position = node.data().sourcepos.start;
+        let first = position.line - 1;
+        let mut places = Vec::new();
+        match &node.data().value {
+            NodeValue::HtmlInline(_) => places.push(start_of(first) + position.column - 1),
+            // The parser takes the marks of lists and quotes off the start of a line, and turns some tabs into spaces.
+            NodeValue::HtmlBlock(html) => {
+                for (line, text) in (first..lines.len()).zip(html.literal.split('\n')) {
+                    let tags = text.rmatch_indices(SVG_TAG).zip(lines[line].rmatch_indices(SVG_TAG));
+                    places.extend(tags.map(|(_, (place, _))| start_of(line) + place));
+                }
+            }
+            // `[a]: <svg …>` is the definition of a link to `svg …`.
+            NodeValue::LinkReferenceDefinition(definition) if definition.url.starts_with("svg") => {
+                let start = start_of(first) + position.column - 1;
+                places.extend(source.get(start..).and_then(|text| text.find(SVG_TAG)).map(|place| start + place));
+            }
+            _ => {}
+        }
+        places.retain(|place| source.get(*place..).is_some_and(|html| starts_with_tag(html, SVG_TAG)));
+        if places.is_empty() {
+            continue;
+        }
+        let around = |is: fn(&NodeValue) -> bool| node.ancestors().filter(|node| is(&node.data().value)).count();
+        let quotes = around(|value| matches!(value, NodeValue::BlockQuote | NodeValue::Callout(_)));
+        let in_cell = around(|value| matches!(value, NodeValue::TableCell)) > 0;
+        starts.extend(places.into_iter().map(|place| Start { place, quotes, in_cell }));
+    }
+    starts
 }
 
 fn options() -> Options<'static> {
@@ -78,7 +154,7 @@ fn options() -> Options<'static> {
 }
 
 /// Escapes what is the definition of a link by the rules of Markdown but reads as text, like `[INFO]: done`. It has no
-/// URL, and no link uses it.
+/// URL, and no link uses it. A mark of `cut` is no URL.
 fn keep_text(source: &str) -> String {
     let arena = Arena::new();
     let root = parse_document(&arena, source, &options());
@@ -90,7 +166,7 @@ fn keep_text(source: &str) -> String {
         if let NodeValue::LinkReferenceDefinition(definition) = &node.value
             && !used.contains(&definition.normalized_label)
             && !matches!(definition.url.as_str(), "" | "#")
-            && scheme(&definition.url).is_none()
+            && scheme(&definition.url).is_none_or(|scheme| scheme == "svg")
         {
             let place = lines[node.sourcepos.start.line - 1] + node.sourcepos.start.column - 1;
             text.extend([&source[done..place], "\\"]);
@@ -129,6 +205,8 @@ enum Piece<'a> {
     Text(String),
     /// Names what is lost here.
     Lost(&'static str),
+    /// What is between the brackets of a mark that `cut` can have left.
+    Mark(String),
     /// A tag of `EMPTY`.
     Single(Tag),
     /// With the number of pieces before its end tag.
@@ -172,7 +250,7 @@ fn take_apart(html: &str, pieces: &mut Vec<Piece<'_>>) {
             comments = end.is_some();
             end.map(|end| (2 + end + 3, Piece::Lost("HTML comment")))
         } else {
-            tag(rest)
+            tag(rest).or_else(|| mark(rest))
         };
         at = open + 1;
         if let Some((length, piece)) = found {
@@ -182,6 +260,8 @@ fn take_apart(html: &str, pieces: &mut Vec<Piece<'_>>) {
             at = start;
         } else if starts_with_tag(rest, "<img") {
             pieces.push(Piece::Lost("<img>"));
+        } else if starts_with_tag(rest, SVG_TAG) {
+            pieces.push(Piece::Lost("broken SVG"));
         }
     }
     pieces.push(Piece::Text(decode(&html[start..])));
@@ -217,6 +297,12 @@ fn tag<'a>(html: &str) -> Option<(usize, Piece<'a>)> {
         (false, true) => Some((length, Piece::Single(tag))),
         (false, false) => Some((length, Piece::Start(tag, 0))),
     }
+}
+
+fn mark<'a>(html: &str) -> Option<(usize, Piece<'a>)> {
+    let rest = html.strip_prefix("<svg:")?;
+    let length = "<svg:".len() + rest.find(|c: char| !c.is_ascii_digit() && c != ':')?;
+    html[length..].starts_with('>').then(|| (length + 1, Piece::Mark(html[1..length].to_owned())))
 }
 
 /// Whether `html` starts with the tag `start`, whole or not.
@@ -320,6 +406,14 @@ impl Content {
     }
 }
 
+struct Files<'s>(&'s dyn Fn(&str) -> Option<String>);
+
+impl Default for Files<'_> {
+    fn default() -> Self {
+        Files(&|_| None)
+    }
+}
+
 #[derive(Default)]
 struct Parser<'s> {
     lines: Vec<&'s str>,
@@ -336,6 +430,17 @@ struct Parser<'s> {
     /// The numbers of the footnotes, and their names in this order.
     numbers: HashMap<String, usize>,
     names: Vec<String>,
+    /// As `free_mark` gives it.
+    mark: String,
+    cuts: Vec<Cut>,
+    /// The cuts whose source is back in the text.
+    restored: HashSet<usize>,
+    files: Files<'s>,
+    /// The SVG in files and URLs, by path or URL. An error is what is lost instead.
+    drawings: HashMap<String, Result<Rc<Drawing>, &'static str>>,
+    images: Vec<Svg>,
+    /// The names of `images` by the hash of the content.
+    image_names: HashMap<u64, String>,
     depth: usize,
     /// If so, what was read is not complete.
     too_deep: bool,
@@ -403,6 +508,10 @@ impl Parser<'_> {
                 }
                 Piece::Text(text) => self.html_text(text, content),
                 Piece::Lost(what) => self.lost.add(what),
+                Piece::Mark(mark) => match self.cut(mark) {
+                    Some(drawing) => self.cut_out(&drawing, content),
+                    None => self.html_text(&format!("<{mark}>"), content),
+                },
                 Piece::Single(tag) if tag.name == "br" => {
                     self.attributes(tag);
                     content.push(Inline::Break);
@@ -510,17 +619,17 @@ impl Parser<'_> {
             };
             let name = attribute.key.as_ref().to_ascii_lowercase();
             if is_one_of("src alt title width height", &name) {
-                known.entry(name).or_insert_with(|| self.clean(&decode(&attribute.value)).replace('\n', " "));
+                known.entry(name).or_insert_with(|| decode(&attribute.value));
             } else {
                 other |= name != "/";
             }
         }
-        let mut value = |name| known.remove(name).unwrap_or_default();
-        let (url, alt, title) = (value("src"), value("alt"), value("title"));
-        if url.trim().is_empty() {
+        if known.get("src").is_none_or(|url| url.trim().is_empty()) {
             self.lost.add("<img>");
             return self.html_text(&tag.source, content);
         }
+        let mut value = |name| self.clean(&known.remove(name).unwrap_or_default()).replace('\n', " ");
+        let (url, alt, title) = (value("src"), value("alt"), value("title"));
         let width = known.get("width").and_then(|width| pixels(width));
         // The servers keep the proportions of an image, so a height adds nothing to a width.
         if other || (width.is_none() && !known.is_empty()) {
@@ -726,6 +835,16 @@ impl Parser<'_> {
                 self.read(&pieces(node), Place::Line, content);
                 content.push(Inline::Text("~".to_owned()));
             }
+            NodeValue::Link(link) | NodeValue::Image(link) if let Some(drawing) = self.cut(&link.url) => {
+                // `[a](<svg></svg>)` became a link only by the cut.
+                if !in_angle_brackets(node, link) {
+                    self.read(&pieces(node), Place::Line, content);
+                    if !link.title.is_empty() {
+                        self.lost.add("link title");
+                    }
+                }
+                self.cut_out(&drawing, content);
+            }
             NodeValue::Link(link) => self.link(node, link, content),
             NodeValue::Image(link) => self.image(node, link, content),
             NodeValue::FootnoteReference(reference) => {
@@ -795,15 +914,20 @@ impl Parser<'_> {
         self.picture(&url, alt.to_owned(), title, width, content);
     }
 
-    fn picture(&mut self, url: &str, alt: String, title: String, width: Option<u32>, content: &mut Content) {
-        let from = match (self.attachment(url), scheme(url).as_deref()) {
-            (Some(name), _) => Source::Attachment(name),
-            (_, Some("http" | "https")) => Source::Url(url.replace(char::is_whitespace, "%20")),
-            (_, scheme) => {
-                self.lost.add(&match scheme {
-                    Some("data") => "data image".to_owned(),
-                    Some(scheme) => format!("image {scheme}:"),
-                    None => "relative image".to_owned(),
+    fn picture(&mut self, url: &str, alt: String, title: String, mut width: Option<u32>, content: &mut Content) {
+        let from = match (self.drawing(url), self.attachment(url), scheme(url).as_deref()) {
+            (Some(Ok(drawing)), ..) => {
+                width = width.or(Some(drawing.width));
+                Source::Attachment(self.attach(&drawing))
+            }
+            (_, Some(name), _) => Source::Attachment(name),
+            (_, _, Some("http" | "https")) => Source::Url(url.replace(char::is_whitespace, "%20")),
+            (drawing, _, scheme) => {
+                self.lost.add(&match (drawing, scheme) {
+                    (Some(Err(problem)), _) => problem.to_owned(),
+                    (_, Some("data")) => "data image".to_owned(),
+                    (_, Some(scheme)) => format!("image {scheme}:"),
+                    (_, None) => "relative image".to_owned(),
                 });
                 if !alt.is_empty() {
                     content.push(Inline::Text(alt));
@@ -812,6 +936,73 @@ impl Parser<'_> {
             }
         };
         content.push(Inline::Image { from, alt, title, width });
+    }
+
+    /// The SVG that `url` has or names. `None` is a URL of another kind.
+    fn drawing(&mut self, url: &str) -> Option<Result<Rc<Drawing>, &'static str>> {
+        let path = svg_path(url);
+        let key = path.as_deref().unwrap_or(url);
+        if let Some(drawing) = self.drawings.get(key) {
+            return Some(drawing.clone());
+        }
+        let drawing = match &path {
+            Some(path) => (self.files.0)(path).map(|text| Drawing::new(&text, &stem(path))).ok_or("relative image"),
+            None => Ok(Drawing::from_data(url)?),
+        };
+        let drawing = drawing.and_then(|drawing| drawing.map(Rc::new).ok_or("broken SVG"));
+        self.drawings.insert(key.to_owned(), drawing.clone());
+        Some(drawing)
+    }
+
+    /// The name of the image as an attachment.
+    fn attach(&mut self, drawing: &Drawing) -> String {
+        for what in &drawing.lost {
+            self.lost.add(what);
+        }
+        let images = &mut self.images;
+        let name = self.image_names.entry(drawing.hash).or_insert_with(|| {
+            images.push(Svg { name: drawing.name.clone(), content: drawing.content.clone() });
+            drawing.name.clone()
+        });
+        name.clone()
+    }
+
+    /// The SVG that `cut` took from where `mark` is.
+    fn cut(&self, mark: &str) -> Option<Rc<Drawing>> {
+        let number: usize = mark.strip_prefix(&self.mark)?.strip_suffix(':')?.parse().ok()?;
+        self.cuts.get(number).map(|cut| Rc::clone(&cut.drawing))
+    }
+
+    fn cut_out(&mut self, drawing: &Drawing, content: &mut Content) {
+        let (alt, width) = (self.clean(&drawing.title), Some(drawing.width));
+        let from = Source::Attachment(self.attach(drawing));
+        content.push(Inline::Image { from, alt, title: String::new(), width });
+    }
+
+    /// Undoes `cut` in what is no HTML without it, like code.
+    ///
+    /// The source of an SVG comes back once at most, as the text can have the mark as `svg&#58;0:0:` many times.
+    fn restore(&mut self, text: &str) -> String {
+        let mut parts = text.split(&self.mark);
+        let mut restored = parts.next().unwrap_or_default().to_owned();
+        for part in parts {
+            let cut = part.split_once(':').and_then(|(number, rest)| {
+                let number = number.parse().ok().filter(|number| !self.restored.contains(number))?;
+                Some((number, self.cuts.get(number)?, rest))
+            });
+            match cut {
+                Some((number, cut, mut rest)) => {
+                    if let Some(after) = rest.strip_prefix('>').filter(|_| restored.ends_with('<')) {
+                        restored.pop();
+                        rest = after;
+                    }
+                    restored.extend([&cut.source, rest]);
+                    self.restored.insert(number);
+                }
+                None => restored.extend([&self.mark, part]),
+            }
+        }
+        restored
     }
 
     /// The text that stands for an image, where footnotes and tags are no more than text.
@@ -872,8 +1063,14 @@ impl Parser<'_> {
         }
     }
 
-    /// Leaves out what XML cannot have. An entity like `&#8;` can bring it in.
+    /// Leaves out what XML cannot have, which an entity like `&#8;` can bring in, and the marks of `cut`.
     fn clean(&mut self, text: &str) -> String {
+        let restored;
+        let mut text = text;
+        if !self.cuts.is_empty() && text.contains(&self.mark) {
+            restored = self.restore(text);
+            text = &restored;
+        }
         let bad = |c: char| {
             (c.is_ascii_control() && !matches!(c, '\t' | '\n' | '\u{7f}')) || matches!(c, '\u{fffe}' | '\u{ffff}')
         };
@@ -893,6 +1090,26 @@ fn size(alt: &str) -> (&str, Option<u32>) {
         Some(width) => (text, Some(width)),
         None => (alt, None),
     }
+}
+
+/// The path in the URL of an SVG file, if it is relative. After the decoding, as `%2F` is a `/` for the file system.
+fn svg_path(url: &str) -> Option<String> {
+    let path = String::from_utf8(percent_decoded(url.split(['#', '?']).next()?)).ok()?;
+    let is_drive = |name: &str| name.len() == 1 && name.starts_with(|c: char| c.is_ascii_alphabetic());
+    let is_absolute = path.starts_with(['/', '\\'])
+        || path.split_once(':').is_some_and(|(start, _)| is_drive(start) || is_scheme(start));
+    (path.to_ascii_lowercase().ends_with(".svg") && !is_absolute).then_some(path)
+}
+
+/// The name of an SVG file without its extension, with only such characters as no server and no URL changes. Jira takes
+/// no others in the name of an image than digits of ASCII and letters that Java has in one `char`.
+fn stem(path: &str) -> String {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    let stem = name[..name.len() - ".svg".len()].chars();
+    let is_letter = |c: char| c.is_alphabetic() && !c.is_numeric() && c <= '\u{ffff}';
+    let stem = stem.map(|c| if c.is_ascii_digit() || is_letter(c) || "-_".contains(c) { c } else { '-' });
+    let stem: String = stem.collect();
+    if stem.is_empty() { "image".to_owned() } else { stem }
 }
 
 fn scheme(url: &str) -> Option<String> {

@@ -31,7 +31,13 @@ about 460 KB more to a binary than the other.
 4. **Text cannot become markup.** All text goes through the escaping of the target format. A macro
    or a tag of the server that is written in the Markdown shows as text, because the text may come
    from a page that someone else wrote.
-5. **A line break inside a paragraph stays a line break.** In 36 bodies that a small model wrote,
+5. **An SVG in the Markdown becomes a file to attach.** Neither server draws `<svg>` in a body, but
+   both show an attached SVG as an image. The crate returns the files beside the text, and the caller
+   attaches them. The forms are those that the previews of VS Code and Obsidian show: `<svg>` in the
+   text, a `data:` address, and a relative path to an `.svg` file, which the caller reads. The name of
+   a file has a hash of its content, because a second file of one name would replace the first in
+   every text that shows it.
+6. **A line break inside a paragraph stays a line break.** In 36 bodies that a small model wrote,
    the only four such breaks were all meant.
 
 ## Consequences

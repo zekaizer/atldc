@@ -8,21 +8,25 @@ use std::mem;
 
 use crate::model::{Block, Cell, Inline, Kind, Source, Style, Target, plain};
 use crate::parse::parse;
-use crate::{Converted, Lost};
+use crate::{Body, Lost, Svg};
 
 /// A Jira description or comment in wiki markup. An error is Markdown that is nested too deep.
 ///
 /// No text becomes a macro, a link or a format.
-pub fn markdown_to_wiki(markdown: &str) -> Result<Converted, String> {
-    let (blocks, lost) = parse(markdown)?;
-    Ok(write(blocks, lost))
+///
+/// `svg` is as for `markdown_to_storage`.
+pub fn markdown_to_wiki(markdown: &str, svg: &dyn Fn(&str) -> Option<String>) -> Result<Body, String> {
+    let (blocks, lost, images) = parse(markdown, svg)?;
+    Ok(write(blocks, lost, images))
 }
 
-fn write(blocks: Vec<Block>, lost: Lost) -> Converted {
+fn write(blocks: Vec<Block>, lost: Lost, mut images: Vec<Svg>) -> Body {
     let mut writer = Writer { headings: Headings::of(&blocks), lost, ..Writer::default() };
     writer.blocks(blocks);
     writer.end_line();
-    Converted { text: writer.text, lost: writer.lost }
+    // The title of a panel has only the text of an image.
+    images.retain(|image| writer.attachments.contains(&image.name));
+    Body { text: writer.text, lost: writer.lost, images }
 }
 
 /// The server shows an error for any other name.
@@ -66,6 +70,8 @@ const LANGUAGES: &[&str] = &[
 #[derive(Default)]
 struct Writer {
     text: String,
+    /// The names of the images that `text` has as attachments.
+    attachments: HashSet<String>,
     lost: Lost,
     /// The line at the end of the text, while a paragraph of the same item can still join it.
     open: Option<(Place, Vec<Inline>)>,
@@ -511,6 +517,9 @@ impl Writer {
             let to = if attached { Target::Attachment(name.clone()) } else { Target::Url(name.clone()) };
             let alt = if alt.trim().is_empty() { name } else { alt };
             return self.link(&to, title, &[Inline::Text(alt.to_owned())], within, pieces);
+        }
+        if attached {
+            self.attachments.insert(name.clone());
         }
         let width = width.map(|width| width.to_string()).unwrap_or_default();
         let options = [("width", width), ("alt", option(alt)), ("title", option(title))];
@@ -1096,7 +1105,7 @@ mod tests {
     use super::*;
 
     fn check(blocks: Vec<Block>, wiki: &str, lost: &str) {
-        let got = write(blocks, Lost::default());
+        let got = write(blocks, Lost::default(), Vec::new());
         assert_eq!((got.text.as_str(), got.lost.to_string().as_str()), (wiki, lost));
     }
 

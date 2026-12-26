@@ -1006,5 +1006,539 @@
     "markdown": "<details><summary><img src=\"https://example.invalid/a.png\" alt=\"a\"> b</summary>c</details>",
     "storage": "<ac:structured-macro ac:name=\"expand\"><ac:parameter ac:name=\"title\">a b</ac:parameter><ac:rich-text-body><p>c</p></ac:rich-text-body></ac:structured-macro>",
     "lost": "title formatting"
+  },
+  {
+    "name": "svg-in-a-line",
+    "markdown": "앞 <svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg> **뒤**",
+    "storage": "<p>앞 <ac:image ac:width=\"40\"><ri:attachment ri:filename=\"image-a972ba7e8af82a61.svg\" /></ac:image> <strong>뒤</strong></p>",
+    "lost": "",
+    "images": [
+      [
+        "image-a972ba7e8af82a61.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>"
+      ]
+    ]
+  },
+  {
+    "name": "svg-without-namespace",
+    "markdown": "<svg viewBox=\"0 0 24.2 24\"><circle r=\"3\"/></svg>",
+    "storage": "<p><ac:image ac:width=\"25\"><ri:attachment ri:filename=\"image-146f8379d85dcaf6.svg\" /></ac:image></p>",
+    "lost": "",
+    "images": [
+      [
+        "image-146f8379d85dcaf6.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24.2 24\"><circle r=\"3\"/></svg>"
+      ]
+    ]
+  },
+  {
+    "name": "svg-with-blank-lines",
+    "markdown": "앞\n\n<svg width=\"30px\">\n  <title>흐름 &amp;\n    구조</title>\n\n    <g>\n\n    <text>a_b_c *d* `e</text>\n\n- f\n# g\n    </g>\n\n</svg>\n# 제목\n\n`h` <svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>",
+    "storage": "<p>앞</p><p><ac:image ac:alt=\"흐름 &amp; 구조\" ac:width=\"30\"><ri:attachment ri:filename=\"image-6ac98b615019de19.svg\" /></ac:image></p><h1>제목</h1><p><code>h</code> <ac:image ac:width=\"40\"><ri:attachment ri:filename=\"image-a972ba7e8af82a61.svg\" /></ac:image></p>",
+    "lost": "",
+    "images": [
+      [
+        "image-6ac98b615019de19.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"30px\">\n  <title>흐름 &amp;\n    구조</title>\n\n    <g>\n\n    <text>a_b_c *d* `e</text>\n\n- f\n# g\n    </g>\n\n</svg>"
+      ],
+      [
+        "image-a972ba7e8af82a61.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>"
+      ]
+    ]
+  },
+  {
+    "name": "svg-in-a-list",
+    "markdown": "- a\n\n  <svg xmlns=\"http://www.w3.org/2000/svg\">\n    <path d=\"M0 0\n    L1 1\"/>\n\n  </svg>\n\n- b <svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>\n  c\n\n1. <svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>",
+    "storage": "<ul><li><p>a</p><p><ac:image ac:width=\"300\"><ri:attachment ri:filename=\"image-78073e83fadeaedc.svg\" /></ac:image></p></li><li><p>b <ac:image ac:width=\"40\"><ri:attachment ri:filename=\"image-a972ba7e8af82a61.svg\" /></ac:image><br />c</p></li></ul><ol><li><ac:image ac:width=\"40\"><ri:attachment ri:filename=\"image-a972ba7e8af82a61.svg\" /></ac:image></li></ol>",
+    "lost": "",
+    "images": [
+      [
+        "image-78073e83fadeaedc.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\">\n    <path d=\"M0 0\n    L1 1\"/>\n\n  </svg>"
+      ],
+      [
+        "image-a972ba7e8af82a61.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>"
+      ]
+    ]
+  },
+  {
+    "name": "svg-in-a-quote",
+    "markdown": "> a <svg xmlns=\"http://www.w3.org/2000/svg\"\n>   width=\"7\">\n>   <text>a</text>\n>\n>   <path d=\"M0 0\n> L1 1\"/>\n> </svg> b\n\n> > <svg xmlns=\"http://www.w3.org/2000/svg\"\n> >   width=\"7\">\n> >   <text>a</text>\n> >\n> >   <path d=\"M0 0\n> > L1 1\"/>\n> > </svg>\n\n> [!info] b\n> <svg xmlns=\"http://www.w3.org/2000/svg\"\n>   width=\"7\">\n>   <text>a</text>\n>\n>   <path d=\"M0 0\n> L1 1\"/>\n> </svg>\n> c\n\n- > <svg xmlns=\"http://www.w3.org/2000/svg\"\n  >   width=\"7\">\n  >   <text>a</text>\n  >\n  >   <path d=\"M0 0\n  > L1 1\"/>\n  > </svg>\n\n><svg xmlns=\"http://www.w3.org/2000/svg\"\n>   width=\"7\">\n>   <text>a</text>\n>\n>   <path d=\"M0 0\n>L1 1\"/>\n></svg>",
+    "storage": "<blockquote><p>a <ac:image ac:width=\"7\"><ri:attachment ri:filename=\"image-c318ddc149a5c76e.svg\" /></ac:image> b</p></blockquote><blockquote><blockquote><p><ac:image ac:width=\"7\"><ri:attachment ri:filename=\"image-c318ddc149a5c76e.svg\" /></ac:image></p></blockquote></blockquote><ac:structured-macro ac:name=\"info\"><ac:parameter ac:name=\"title\">b</ac:parameter><ac:rich-text-body><p><ac:image ac:width=\"7\"><ri:attachment ri:filename=\"image-c318ddc149a5c76e.svg\" /></ac:image><br />c</p></ac:rich-text-body></ac:structured-macro><ul><li><blockquote><p><ac:image ac:width=\"7\"><ri:attachment ri:filename=\"image-c318ddc149a5c76e.svg\" /></ac:image></p></blockquote></li></ul><blockquote><p><ac:image ac:width=\"7\"><ri:attachment ri:filename=\"image-c318ddc149a5c76e.svg\" /></ac:image></p></blockquote>",
+    "lost": "",
+    "images": [
+      [
+        "image-c318ddc149a5c76e.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\"\n  width=\"7\">\n  <text>a</text>\n\n  <path d=\"M0 0\nL1 1\"/>\n</svg>"
+      ]
+    ]
+  },
+  {
+    "name": "svg-in-a-table",
+    "markdown": "| a | <svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg> |\n|---|---|\n| <svg xmlns=\"http://www.w3.org/2000/svg\" width=\"9\"><text>a\\|b</text></svg> | <svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg> b |\n| <svg xmlns=\"http://www.w3.org/2000/svg\" width=\"9\"><text>a|b</text></svg> |  |",
+    "storage": "<table><thead><tr><th>a</th><th><ac:image ac:width=\"40\"><ri:attachment ri:filename=\"image-a972ba7e8af82a61.svg\" /></ac:image></th></tr></thead><tbody><tr><td><ac:image ac:width=\"9\"><ri:attachment ri:filename=\"image-0cc386283fd75c1e.svg\" /></ac:image></td><td><ac:image ac:width=\"40\"><ri:attachment ri:filename=\"image-a972ba7e8af82a61.svg\" /></ac:image> b</td></tr><tr><td>&lt;svg xmlns=&quot;http://www.w3.org/2000/svg&quot; width=&quot;9&quot;&gt;&lt;text&gt;a</td><td>b&lt;/text&gt;&lt;/svg&gt;</td></tr></tbody></table>",
+    "lost": "broken SVG, table cell",
+    "images": [
+      [
+        "image-a972ba7e8af82a61.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>"
+      ],
+      [
+        "image-0cc386283fd75c1e.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"9\"><text>a|b</text></svg>"
+      ]
+    ]
+  },
+  {
+    "name": "svg-in-html",
+    "markdown": "<div>\n<svg width=\"30px\">\n  <title>흐름 &amp;\n    구조</title>\n\n    <g>\n\n    <text>a_b_c *d* `e</text>\n\n- f\n# g\n    </g>\n\n</svg>\n</div>\n\n<p align=\"center\"><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg></p>\n\n<div>\n\n<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>\n\n</div>\n\n<b><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg></b> <a href=\"https://x.y/\"><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg></a>",
+    "storage": "<p><ac:image ac:alt=\"흐름 &amp; 구조\" ac:width=\"30\"><ri:attachment ri:filename=\"image-6ac98b615019de19.svg\" /></ac:image></p><p><ac:image ac:width=\"40\"><ri:attachment ri:filename=\"image-a972ba7e8af82a61.svg\" /></ac:image></p><p><ac:image ac:width=\"40\"><ri:attachment ri:filename=\"image-a972ba7e8af82a61.svg\" /></ac:image></p><p><strong><ac:image ac:width=\"40\"><ri:attachment ri:filename=\"image-a972ba7e8af82a61.svg\" /></ac:image></strong> <ac:image ac:width=\"40\"><ri:attachment ri:filename=\"image-a972ba7e8af82a61.svg\" /></ac:image></p>",
+    "lost": "<a>, <div> (2), <p>",
+    "images": [
+      [
+        "image-6ac98b615019de19.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"30px\">\n  <title>흐름 &amp;\n    구조</title>\n\n    <g>\n\n    <text>a_b_c *d* `e</text>\n\n- f\n# g\n    </g>\n\n</svg>"
+      ],
+      [
+        "image-a972ba7e8af82a61.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>"
+      ]
+    ]
+  },
+  {
+    "name": "svg-in-other-places",
+    "markdown": "# <svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg> a\n\n[<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>](https://x.y/) *<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>*\n\nb[^1]\n\n[^1]: <svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>\n\n> [!tip] <svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg> c\n> d",
+    "storage": "<h1><ac:image ac:width=\"40\"><ri:attachment ri:filename=\"image-a972ba7e8af82a61.svg\" /></ac:image> a</h1><p><a href=\"https://x.y/\"><ac:image ac:width=\"40\"><ri:attachment ri:filename=\"image-a972ba7e8af82a61.svg\" /></ac:image></a> <em><ac:image ac:width=\"40\"><ri:attachment ri:filename=\"image-a972ba7e8af82a61.svg\" /></ac:image></em></p><p>b<ac:structured-macro ac:name=\"anchor\"><ac:parameter ac:name=\"\">fnref-1</ac:parameter></ac:structured-macro><ac:link ac:anchor=\"fn-1\"><ac:link-body><sup>[1]</sup></ac:link-body></ac:link></p><ac:structured-macro ac:name=\"tip\"><ac:rich-text-body><p><strong><ac:image ac:width=\"40\"><ri:attachment ri:filename=\"image-a972ba7e8af82a61.svg\" /></ac:image> c</strong></p><p>d</p></ac:rich-text-body></ac:structured-macro><hr /><ol><li><p><ac:structured-macro ac:name=\"anchor\"><ac:parameter ac:name=\"\">fn-1</ac:parameter></ac:structured-macro><ac:image ac:width=\"40\"><ri:attachment ri:filename=\"image-a972ba7e8af82a61.svg\" /></ac:image> <ac:link ac:anchor=\"fnref-1\"><ac:link-body>↩</ac:link-body></ac:link></p></li></ol>",
+    "lost": "",
+    "images": [
+      [
+        "image-a972ba7e8af82a61.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>"
+      ]
+    ]
+  },
+  {
+    "name": "svg-only-in-a-title",
+    "markdown": "<details><summary><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg> a</summary>b</details>\n\n<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24.2 24\"><circle r=\"3\"/></svg>",
+    "storage": "<ac:structured-macro ac:name=\"expand\"><ac:parameter ac:name=\"title\">a</ac:parameter><ac:rich-text-body><p>b</p></ac:rich-text-body></ac:structured-macro><p><ac:image ac:width=\"25\"><ri:attachment ri:filename=\"image-146f8379d85dcaf6.svg\" /></ac:image></p>",
+    "lost": "title formatting",
+    "images": [
+      [
+        "image-146f8379d85dcaf6.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24.2 24\"><circle r=\"3\"/></svg>"
+      ]
+    ]
+  },
+  {
+    "name": "svg-in-svg",
+    "markdown": "<svg xmlns=\"http://www.w3.org/2000/svg\"><svg x=\"1\"><svg/></svg><![CDATA[ ]]><!-- </svg> --></svg><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg> <svg/>",
+    "storage": "<p><ac:image ac:width=\"300\"><ri:attachment ri:filename=\"image-be17f3dfbcd3b1de.svg\" /></ac:image><ac:image ac:width=\"40\"><ri:attachment ri:filename=\"image-a972ba7e8af82a61.svg\" /></ac:image> <ac:image ac:width=\"300\"><ri:attachment ri:filename=\"image-f5bd0c1b826b9dfe.svg\" /></ac:image></p>",
+    "lost": "",
+    "images": [
+      [
+        "image-be17f3dfbcd3b1de.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\"><svg x=\"1\"><svg/></svg><![CDATA[ ]]><!-- </svg> --></svg>"
+      ],
+      [
+        "image-a972ba7e8af82a61.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>"
+      ],
+      [
+        "image-f5bd0c1b826b9dfe.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\"/>"
+      ]
+    ]
+  },
+  {
+    "name": "svg-that-is-text",
+    "markdown": "`<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>` \\<svg> ![[a.svg]] b <!-- <svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg> --> <script><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg></script>\n\n```svg\n<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>\n```\n\n    <svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>\n\n<!--\n<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>\n-->\n\n<script>\nx = \"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>\"\n</script>",
+    "storage": "<p><code>&lt;svg xmlns=&quot;http://www.w3.org/2000/svg&quot; width=&quot;40&quot; height=&quot;20&quot;&gt;&lt;rect width=&quot;40&quot; height=&quot;20&quot;/&gt;&lt;/svg&gt;</code> &lt;svg&gt; ![[a.svg]] b  </p><ac:structured-macro ac:name=\"code\"><ac:parameter ac:name=\"language\">svg</ac:parameter><ac:plain-text-body><![CDATA[<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>]]></ac:plain-text-body></ac:structured-macro><ac:structured-macro ac:name=\"code\"><ac:parameter ac:name=\"language\">text</ac:parameter><ac:plain-text-body><![CDATA[<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>]]></ac:plain-text-body></ac:structured-macro>",
+    "lost": "<script> (2), HTML comment (2)",
+    "files": {
+      "a.svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>"
+    }
+  },
+  {
+    "name": "svg-next-to-code",
+    "markdown": "<svg width=\"30px\">\n  <title>흐름 &amp;\n    구조</title>\n\n    <g>\n\n    <text>a_b_c *d* `e</text>\n\n- f\n# g\n    </g>\n\n</svg> `<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>` b\n\n`` <svg viewBox=\"0 0 24.2 24\"><circle r=\"3\"/></svg> `` <svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>",
+    "storage": "<p><ac:image ac:alt=\"흐름 &amp; 구조\" ac:width=\"30\"><ri:attachment ri:filename=\"image-6ac98b615019de19.svg\" /></ac:image> <code>&lt;svg xmlns=&quot;http://www.w3.org/2000/svg&quot; width=&quot;40&quot; height=&quot;20&quot;&gt;&lt;rect width=&quot;40&quot; height=&quot;20&quot;/&gt;&lt;/svg&gt;</code> b</p><p><code>&lt;svg viewBox=&quot;0 0 24.2 24&quot;&gt;&lt;circle r=&quot;3&quot;/&gt;&lt;/svg&gt;</code> <ac:image ac:width=\"40\"><ri:attachment ri:filename=\"image-a972ba7e8af82a61.svg\" /></ac:image></p>",
+    "lost": "",
+    "images": [
+      [
+        "image-6ac98b615019de19.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"30px\">\n  <title>흐름 &amp;\n    구조</title>\n\n    <g>\n\n    <text>a_b_c *d* `e</text>\n\n- f\n# g\n    </g>\n\n</svg>"
+      ],
+      [
+        "image-a972ba7e8af82a61.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>"
+      ]
+    ]
+  },
+  {
+    "name": "svg-broken",
+    "markdown": "<svg>\n\n<svg><g></svg>\n\n<svg width=3/>\n\n<svg a=\"1\" a=\"2\"/>\n\n<svg a=\"1\"b=\"2\"/>\n\n<svg><text>a & b</text></svg>\n\n<svg><text>&nosuch; &#1;</text></svg>\n\n<svg><a:b/></svg>\n\n<svg xmlns=\"http://www.w3.org/1999/xhtml\"/>\n\n<svg><!-- -- --></svg>\n\n<svg><text>]]></text></svg>\n\n<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>",
+    "storage": "<p>&lt;svg&gt;</p><p>&lt;svg&gt;&lt;g&gt;&lt;/svg&gt;</p><p>&lt;svg width=3/&gt;</p><p>&lt;svg a=&quot;1&quot; a=&quot;2&quot;/&gt;</p><p>&lt;svg a=&quot;1&quot;b=&quot;2&quot;/&gt;</p><p>&lt;svg&gt;&lt;text&gt;a &amp; b&lt;/text&gt;&lt;/svg&gt;</p><p>&lt;svg&gt;&lt;text&gt;&amp;nosuch; &lt;/text&gt;&lt;/svg&gt;</p><p>&lt;svg&gt;&lt;a:b/&gt;&lt;/svg&gt;</p><p>&lt;svg xmlns=&quot;http://www.w3.org/1999/xhtml&quot;/&gt;</p><p>&lt;svg&gt;&lt;/svg&gt;</p><p>&lt;svg&gt;&lt;text&gt;]]&gt;&lt;/text&gt;&lt;/svg&gt;</p><p><ac:image ac:width=\"40\"><ri:attachment ri:filename=\"image-a972ba7e8af82a61.svg\" /></ac:image></p>",
+    "lost": "HTML comment, broken SVG (10), control character",
+    "images": [
+      [
+        "image-a972ba7e8af82a61.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>"
+      ]
+    ]
+  },
+  {
+    "name": "svg-as-a-word",
+    "markdown": "여는 태그는 <svg>이고\n\n<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>\n\n- 닫는 태그는 </svg>이다",
+    "storage": "<p>여는 태그는 &lt;svg&gt;이고</p><p><ac:image ac:width=\"40\"><ri:attachment ri:filename=\"image-a972ba7e8af82a61.svg\" /></ac:image></p><ul><li>닫는 태그는 &lt;/svg&gt;이다</li></ul>",
+    "lost": "broken SVG",
+    "images": [
+      [
+        "image-a972ba7e8af82a61.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>"
+      ]
+    ]
+  },
+  {
+    "name": "svg-entities",
+    "markdown": "<svg a=\"&nbsp;&copy;&quot;&#65;\"><title>&lt;&eacute;&gt;</title><text>&LT;&nbsp;&amp;</text></svg>",
+    "storage": "<p><ac:image ac:alt=\"&lt;é&gt;\" ac:width=\"300\"><ri:attachment ri:filename=\"image-649e487dd1ed82c9.svg\" /></ac:image></p>",
+    "lost": "",
+    "images": [
+      [
+        "image-649e487dd1ed82c9.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" a=\" ©&quot;&#65;\"><title>&lt;é&gt;</title><text>&lt; &amp;</text></svg>"
+      ]
+    ]
+  },
+  {
+    "name": "svg-xlink",
+    "markdown": "<svg><use xlink:href=\"#a\"/></svg> <svg xmlns=\"http://www.w3.org/2000/svg\"><use xmlns:xlink=\"http://www.w3.org/1999/xlink\" xlink:href=\"#a\"/></svg>",
+    "storage": "<p><ac:image ac:width=\"300\"><ri:attachment ri:filename=\"image-c861618df394acb0.svg\" /></ac:image> <ac:image ac:width=\"300\"><ri:attachment ri:filename=\"image-818b64eedd253a8e.svg\" /></ac:image></p>",
+    "lost": "",
+    "images": [
+      [
+        "image-c861618df394acb0.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\"><use xlink:href=\"#a\"/></svg>"
+      ],
+      [
+        "image-818b64eedd253a8e.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\"><use xmlns:xlink=\"http://www.w3.org/1999/xlink\" xlink:href=\"#a\"/></svg>"
+      ]
+    ]
+  },
+  {
+    "name": "svg-external-references",
+    "markdown": "<svg xmlns=\"http://www.w3.org/2000/svg\"><image href=\"https://example.invalid/a.png\"/></svg> <svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\"><image xlink:href=\"b.png\"/></svg> <svg xmlns=\"http://www.w3.org/2000/svg\"><foreignObject><img xmlns=\"http://www.w3.org/1999/xhtml\" src=\"//example.invalid/c.png\"/></foreignObject></svg> <svg xmlns=\"http://www.w3.org/2000/svg\"><rect style=\"fill: url('https://example.invalid/#a')\"/></svg> <svg xmlns=\"http://www.w3.org/2000/svg\"><style>@import \"d.css\";</style></svg> <svg xmlns=\"http://www.w3.org/2000/svg\"><style><![CDATA[@font-face { src: URL(e.woff) }]]></style></svg> <svg xmlns=\"http://www.w3.org/2000/svg\"><use href=\"#a\"/><image href=\"data:image/png;base64,AA==\"/><rect fill=\"url(#b)\" style=\"fill: url(&quot;#c&quot;)\"/><style>a { fill: url( \"#d\" ) }</style></svg>",
+    "storage": "<p><ac:image ac:width=\"300\"><ri:attachment ri:filename=\"image-26fc4a4054017637.svg\" /></ac:image> <ac:image ac:width=\"300\"><ri:attachment ri:filename=\"image-d1e5b3a50627f18f.svg\" /></ac:image> <ac:image ac:width=\"300\"><ri:attachment ri:filename=\"image-ec55516257b57795.svg\" /></ac:image> <ac:image ac:width=\"300\"><ri:attachment ri:filename=\"image-ac81355090e5b161.svg\" /></ac:image> <ac:image ac:width=\"300\"><ri:attachment ri:filename=\"image-06a1c71bd04cbcca.svg\" /></ac:image> <ac:image ac:width=\"300\"><ri:attachment ri:filename=\"image-53fc8a1cc64f8639.svg\" /></ac:image> <ac:image ac:width=\"300\"><ri:attachment ri:filename=\"image-ed2b33150764dd4c.svg\" /></ac:image></p>",
+    "lost": "SVG external reference (6)",
+    "images": [
+      [
+        "image-26fc4a4054017637.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\"><image href=\"https://example.invalid/a.png\"/></svg>"
+      ],
+      [
+        "image-d1e5b3a50627f18f.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\"><image xlink:href=\"b.png\"/></svg>"
+      ],
+      [
+        "image-ec55516257b57795.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\"><foreignObject><img xmlns=\"http://www.w3.org/1999/xhtml\" src=\"//example.invalid/c.png\"/></foreignObject></svg>"
+      ],
+      [
+        "image-ac81355090e5b161.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\"><rect style=\"fill: url('https://example.invalid/#a')\"/></svg>"
+      ],
+      [
+        "image-06a1c71bd04cbcca.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\"><style>@import \"d.css\";</style></svg>"
+      ],
+      [
+        "image-53fc8a1cc64f8639.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\"><style><![CDATA[@font-face { src: URL(e.woff) }]]></style></svg>"
+      ],
+      [
+        "image-ed2b33150764dd4c.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\"><use href=\"#a\"/><image href=\"data:image/png;base64,AA==\"/><rect fill=\"url(#b)\" style=\"fill: url(&quot;#c&quot;)\"/><style>a { fill: url( \"#d\" ) }</style></svg>"
+      ]
+    ]
+  },
+  {
+    "name": "svg-html-without-namespace",
+    "markdown": "<svg xmlns=\"http://www.w3.org/2000/svg\"><foreignObject><div>가</div></foreignObject></svg> <svg xmlns=\"http://www.w3.org/2000/svg\"><foreignObject><div xmlns=\"http://www.w3.org/1999/xhtml\">가<b>나</b></div></foreignObject></svg>",
+    "storage": "<p><ac:image ac:width=\"300\"><ri:attachment ri:filename=\"image-8c04a990811f34e8.svg\" /></ac:image> <ac:image ac:width=\"300\"><ri:attachment ri:filename=\"image-06a71c252a375e8d.svg\" /></ac:image></p>",
+    "lost": "HTML without xmlns in SVG",
+    "images": [
+      [
+        "image-8c04a990811f34e8.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\"><foreignObject><div>가</div></foreignObject></svg>"
+      ],
+      [
+        "image-06a71c252a375e8d.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\"><foreignObject><div xmlns=\"http://www.w3.org/1999/xhtml\">가<b>나</b></div></foreignObject></svg>"
+      ]
+    ]
+  },
+  {
+    "name": "svg-widths",
+    "markdown": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"12.1\"/> <svg xmlns=\"http://www.w3.org/2000/svg\" width=\" 5px \"/> <svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100%\" viewBox=\"0 0 8 9\"/> <svg xmlns=\"http://www.w3.org/2000/svg\" width=\"2em\" viewBox=\"0,0,7.5,9\"/> <svg xmlns=\"http://www.w3.org/2000/svg\" width=\"0\"/> <svg xmlns=\"http://www.w3.org/2000/svg\" width=\"-4\"/> <svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 0 9\"/> <svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0\"/> <svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1e99\"/> <svg xmlns=\"http://www.w3.org/2000/svg\" width=\"NaN\"/> <svg xmlns=\"http://www.w3.org/2000/svg\" height=\"8\"/>",
+    "storage": "<p><ac:image ac:width=\"13\"><ri:attachment ri:filename=\"image-bfa67d48b21284f1.svg\" /></ac:image> <ac:image ac:width=\"5\"><ri:attachment ri:filename=\"image-29709e409d107620.svg\" /></ac:image> <ac:image ac:width=\"8\"><ri:attachment ri:filename=\"image-3ebbc79980ea23f7.svg\" /></ac:image> <ac:image ac:width=\"8\"><ri:attachment ri:filename=\"image-c4cb3cb41cda040d.svg\" /></ac:image> <ac:image ac:width=\"300\"><ri:attachment ri:filename=\"image-69d205ff3d3de5a7.svg\" /></ac:image> <ac:image ac:width=\"300\"><ri:attachment ri:filename=\"image-b5c231bfdc7fae84.svg\" /></ac:image> <ac:image ac:width=\"300\"><ri:attachment ri:filename=\"image-0156905f9edbf278.svg\" /></ac:image> <ac:image ac:width=\"300\"><ri:attachment ri:filename=\"image-25c244b7e7e464b9.svg\" /></ac:image> <ac:image ac:width=\"300\"><ri:attachment ri:filename=\"image-1c44d97d6e7e13cf.svg\" /></ac:image> <ac:image ac:width=\"300\"><ri:attachment ri:filename=\"image-b071bc67c500b020.svg\" /></ac:image> <ac:image ac:width=\"300\"><ri:attachment ri:filename=\"image-4b6a2aec79af5906.svg\" /></ac:image></p>",
+    "lost": "",
+    "images": [
+      [
+        "image-bfa67d48b21284f1.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"12.1\"/>"
+      ],
+      [
+        "image-29709e409d107620.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\" 5px \"/>"
+      ],
+      [
+        "image-3ebbc79980ea23f7.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100%\" viewBox=\"0 0 8 9\"/>"
+      ],
+      [
+        "image-c4cb3cb41cda040d.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"2em\" viewBox=\"0,0,7.5,9\"/>"
+      ],
+      [
+        "image-69d205ff3d3de5a7.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"0\"/>"
+      ],
+      [
+        "image-b5c231bfdc7fae84.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"-4\"/>"
+      ],
+      [
+        "image-0156905f9edbf278.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 0 9\"/>"
+      ],
+      [
+        "image-25c244b7e7e464b9.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0\"/>"
+      ],
+      [
+        "image-1c44d97d6e7e13cf.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1e99\"/>"
+      ],
+      [
+        "image-b071bc67c500b020.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"NaN\"/>"
+      ],
+      [
+        "image-4b6a2aec79af5906.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" height=\"8\"/>"
+      ]
+    ]
+  },
+  {
+    "name": "svg-in-data-urls",
+    "markdown": "![가](data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI0MCIgaGVpZ2h0PSIyMCI+PHJlY3Qgd2lkdGg9IjQwIiBoZWlnaHQ9IjIwIi8+PC9zdmc+) ![나|50](data:image/svg+xml;utf8,%3Csvg%20viewBox%3D%220%200%2024.2%2024%22%3E%3Ccircle%20r%3D%223%22/%3E%3C/svg%3E) ![다](data:image/svg+xml;charset=utf-8,%3Csvg%20viewBox%3D%220%200%2024.2%2024%22%3E%3Ccircle%20r%3D%223%22/%3E%3C/svg%3E \"제목\") ![라](DATA:image/SVG+xml;charset=utf-8;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI0MCIgaGVpZ2h0PSIyMCI+PHJlY3Qgd2lkdGg9IjQwIiBoZWlnaHQ9IjIwIi8+PC9zdmc+) ![](data:image/svg+xml,%3Csvg%20viewBox=%220%200%2024.2%2024%22%3E%3Ccircle%20r=%223%22/%3E%3C/svg%3E)",
+    "storage": "<p><ac:image ac:alt=\"가\" ac:width=\"40\"><ri:attachment ri:filename=\"image-a972ba7e8af82a61.svg\" /></ac:image> <ac:image ac:alt=\"나\" ac:width=\"50\"><ri:attachment ri:filename=\"image-146f8379d85dcaf6.svg\" /></ac:image> <ac:image ac:alt=\"다\" ac:title=\"제목\" ac:width=\"25\"><ri:attachment ri:filename=\"image-146f8379d85dcaf6.svg\" /></ac:image> <ac:image ac:alt=\"라\" ac:width=\"40\"><ri:attachment ri:filename=\"image-a972ba7e8af82a61.svg\" /></ac:image> <ac:image ac:width=\"25\"><ri:attachment ri:filename=\"image-146f8379d85dcaf6.svg\" /></ac:image></p>",
+    "lost": "",
+    "images": [
+      [
+        "image-a972ba7e8af82a61.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>"
+      ],
+      [
+        "image-146f8379d85dcaf6.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24.2 24\"><circle r=\"3\"/></svg>"
+      ]
+    ]
+  },
+  {
+    "name": "svg-in-broken-data-urls",
+    "markdown": "![가](data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI0MCIgaGVpZ2h0PSIyMCI+PHJlY3Qgd2lkdGg9IjQwIiBoZWlnaHQ9IjIwIi8+PC9zdmc+!) ![나|3](data:image/svg+xml,%3Csvg%3E) ![다](data:image/svg+xml,%3Csvg%20a='%FF'/%3E) ![라](data:image/svg+xml) ![마](data:image/svg,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20width%3D%2240%22%20height%3D%2220%22%3E%3Crect%20width%3D%2240%22%20height%3D%2220%22/%3E%3C/svg%3E) ![바](data:image/svg+xml,%3Cg/%3E)",
+    "storage": "<p>가 나 다 라 마 바</p>",
+    "lost": "broken SVG (5), data image"
+  },
+  {
+    "name": "svg-files",
+    "markdown": "![설명](구조도.svg) ![](./img/a%20b.svg) ![c](<./img/a b.svg>) ![d](../a.SVG \"제목\") ![e|90](<b (1).b.svg?x#y>) ![f](%EA%B5%AC%EC%A1%B0%EB%8F%84.svg#g) ![](..svg) ![h][i] ![](100%.svg)\n\n[i]: 구조도.svg\n",
+    "storage": "<p><ac:image ac:alt=\"설명\" ac:width=\"40\"><ri:attachment ri:filename=\"구조도-a972ba7e8af82a61.svg\" /></ac:image> <ac:image ac:width=\"25\"><ri:attachment ri:filename=\"a-b-146f8379d85dcaf6.svg\" /></ac:image> <ac:image ac:alt=\"c\" ac:width=\"25\"><ri:attachment ri:filename=\"a-b-146f8379d85dcaf6.svg\" /></ac:image> <ac:image ac:alt=\"d\" ac:title=\"제목\" ac:width=\"41\"><ri:attachment ri:filename=\"a-7090481c98c410a3.svg\" /></ac:image> <ac:image ac:alt=\"e\" ac:width=\"90\"><ri:attachment ri:filename=\"b--1--b-6ac98b615019de19.svg\" /></ac:image> <ac:image ac:alt=\"f\" ac:width=\"40\"><ri:attachment ri:filename=\"구조도-a972ba7e8af82a61.svg\" /></ac:image> <ac:image ac:width=\"42\"><ri:attachment ri:filename=\"--acf1bdedf7739861.svg\" /></ac:image> <ac:image ac:alt=\"h\" ac:width=\"40\"><ri:attachment ri:filename=\"구조도-a972ba7e8af82a61.svg\" /></ac:image> <ac:image ac:width=\"43\"><ri:attachment ri:filename=\"100--d18a6b60d6db6a6f.svg\" /></ac:image></p>",
+    "lost": "",
+    "files": {
+      "구조도.svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>",
+      "./img/a b.svg": "<svg viewBox=\"0 0 24.2 24\"><circle r=\"3\"/></svg>",
+      "../a.SVG": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"41\" height=\"20\"><rect width=\"41\" height=\"20\"/></svg>",
+      "b (1).b.svg": "<svg width=\"30px\">\n  <title>흐름 &amp;\n    구조</title>\n\n    <g>\n\n    <text>a_b_c *d* `e</text>\n\n- f\n# g\n    </g>\n\n</svg>",
+      "..svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"42\" height=\"20\"><rect width=\"42\" height=\"20\"/></svg>",
+      "100%.svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"43\" height=\"20\"><rect width=\"43\" height=\"20\"/></svg>"
+    },
+    "images": [
+      [
+        "구조도-a972ba7e8af82a61.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>"
+      ],
+      [
+        "a-b-146f8379d85dcaf6.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24.2 24\"><circle r=\"3\"/></svg>"
+      ],
+      [
+        "a-7090481c98c410a3.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"41\" height=\"20\"><rect width=\"41\" height=\"20\"/></svg>"
+      ],
+      [
+        "b--1--b-6ac98b615019de19.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"30px\">\n  <title>흐름 &amp;\n    구조</title>\n\n    <g>\n\n    <text>a_b_c *d* `e</text>\n\n- f\n# g\n    </g>\n\n</svg>"
+      ],
+      [
+        "--acf1bdedf7739861.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"42\" height=\"20\"><rect width=\"42\" height=\"20\"/></svg>"
+      ],
+      [
+        "100--d18a6b60d6db6a6f.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"43\" height=\"20\"><rect width=\"43\" height=\"20\"/></svg>"
+      ]
+    ]
+  },
+  {
+    "name": "svg-files-that-are-none",
+    "markdown": "![a](a.svg) ![b](/b.svg) ![c](https://example.invalid/c.svg) ![d](file:///d.svg) ![e](C:/e.svg) ![f](%2Ff.svg) ![g](c%3Ag.svg) ![h](h.svgz) ![i](i%FF.svg) ![j](//x.y/j.svg) ![k](<\\\\k.svg>) ![l](l.png?m.svg)",
+    "storage": "<p>a b <ac:image ac:alt=\"c\"><ri:url ri:value=\"https://example.invalid/c.svg\" /></ac:image> d e f g h i j k l</p>",
+    "lost": "image file:, relative image (10)",
+    "files": {
+      "/b.svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>",
+      "C:/e.svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>",
+      "c:/e.svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>",
+      "/f.svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>",
+      "c:g.svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>",
+      "h.svgz": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>",
+      "//x.y/j.svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>",
+      "\\k.svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>",
+      "l.png": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>"
+    }
+  },
+  {
+    "name": "svg-files-with-a-prolog",
+    "markdown": "![](a.svg) ![](b.svg) ![](c.svg)",
+    "storage": "<p><ac:image ac:width=\"3\"><ri:attachment ri:filename=\"a-c489184da28aec16.svg\" /></ac:image> <ac:image ac:width=\"40\"><ri:attachment ri:filename=\"b-a972ba7e8af82a61.svg\" /></ac:image> <ac:image ac:width=\"6\"><ri:attachment ri:filename=\"c-4ccb18ba55946eb2.svg\" /></ac:image></p>",
+    "lost": "",
+    "files": {
+      "a.svg": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<?a b?>\n<!-- <svg> -->\n<!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\" [\n  <!ENTITY ns_svg \"http://www.w3.org/2000/svg\">\n  <!ENTITY copy 'a>b'>\n]>\r\n<svg xmlns=\"&ns_svg;\" width=\"3\"><text>&copy;&reg;</text></svg>\n<!-- a -->\n",
+      "b.svg": "﻿<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>",
+      "c.svg": "<s:svg xmlns:s=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 6 6\"><s:title>a</s:title></s:svg>"
+    },
+    "images": [
+      [
+        "a-c489184da28aec16.svg",
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<?a b?>\n<!-- <svg> -->\n<!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\" [\n  <!ENTITY ns_svg \"http://www.w3.org/2000/svg\">\n  <!ENTITY copy 'a>b'>\n]>\r\n<svg xmlns=\"&ns_svg;\" width=\"3\"><text>&copy;®</text></svg>\n<!-- a -->\n"
+      ],
+      [
+        "b-a972ba7e8af82a61.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>"
+      ],
+      [
+        "c-4ccb18ba55946eb2.svg",
+        "<s:svg xmlns:s=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 6 6\"><s:title>a</s:title></s:svg>"
+      ]
+    ]
+  },
+  {
+    "name": "svg-files-that-are-broken",
+    "markdown": "![a](a.svg) ![b](b.svg) ![c](c.svg) ![d](d.svg) ![e](e.svg) ![f](f.svg) ![g](g.svg) ![h](h.svg) ![i](i.svg) ![j](j.svg) ![k](k.svg) ![l](l.svg) ![m](m.svg) ![n](n.svg) ![o](o.svg) ![p](p.svg) ![q](q.svg) ![r](r.svg) ![s](s.svg) ![t](t.svg)",
+    "storage": "<p>a b c d e f g h i j k l m n o p q r s t</p>",
+    "lost": "broken SVG (20)",
+    "files": {
+      "a.svg": "",
+      "b.svg": "가",
+      "c.svg": "<html/>",
+      "d.svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>",
+      "e.svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>가",
+      "f.svg": "\n<?xml version=\"1.0\"?><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>",
+      "g.svg": "<!doctype svg><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>",
+      "h.svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg><!DOCTYPE svg>",
+      "i.svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>&amp;",
+      "j.svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg><![CDATA[]]>",
+      "k.svg": "<!DOCTYPE svg><!DOCTYPE svg><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>",
+      "l.svg": "<x:svg xmlns=\"http://www.w3.org/2000/svg\"/>",
+      "m.svg": "<svg xmlns=\"http://www.w3.org/2000/svg\"><1a/></svg>",
+      "n.svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" a=\"<\"/>",
+      "o.svg": "<svg xmlns=\"http://www.w3.org/2000/svg\">\b</svg>",
+      "p.svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" a/>",
+      "q.svg": "<svg xmlns=\"http://www.w3.org/2000/svg\"></svg",
+      "r.svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" a=\"&#xFFFF;\"/>",
+      "s.svg": "<!DOCTYPE svg [<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>",
+      "t.svg": "﻿﻿\n<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>"
+    }
+  },
+  {
+    "name": "svg-in-image-tags",
+    "markdown": "<img src=\"a%20b.svg\" width=\"50\" alt=\"가\"> <img src=\"./a b.svg\"> <img src=\"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI0MCIgaGVpZ2h0PSIyMCI+PHJlY3Qgd2lkdGg9IjQwIiBoZWlnaHQ9IjIwIi8+PC9zdmc+\" title=\"b\">\n\n<p align=\"center\"><img src=\"c.svg\" alt=\"나\"></p>\n\n<img src=\"d.svg\" alt=\"다\">",
+    "storage": "<p><ac:image ac:alt=\"가\" ac:width=\"50\"><ri:attachment ri:filename=\"a-b-a972ba7e8af82a61.svg\" /></ac:image> <ac:image ac:width=\"40\"><ri:attachment ri:filename=\"a-b-a972ba7e8af82a61.svg\" /></ac:image> <ac:image ac:title=\"b\" ac:width=\"40\"><ri:attachment ri:filename=\"a-b-a972ba7e8af82a61.svg\" /></ac:image></p><p>나</p><p>다</p>",
+    "lost": "<p>, broken SVG, relative image",
+    "files": {
+      "a b.svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>",
+      "./a b.svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>",
+      "c.svg": "<svg>"
+    },
+    "images": [
+      [
+        "a-b-a972ba7e8af82a61.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>"
+      ]
+    ]
+  },
+  {
+    "name": "svg-once-for-one-content",
+    "markdown": "![](b.svg) <svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg> ![](c.svg)",
+    "storage": "<p><ac:image ac:width=\"40\"><ri:attachment ri:filename=\"b-a972ba7e8af82a61.svg\" /></ac:image> <ac:image ac:width=\"40\"><ri:attachment ri:filename=\"b-a972ba7e8af82a61.svg\" /></ac:image> <ac:image ac:width=\"40\"><ri:attachment ri:filename=\"b-a972ba7e8af82a61.svg\" /></ac:image></p>",
+    "lost": "",
+    "files": {
+      "b.svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>",
+      "c.svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>"
+    },
+    "images": [
+      [
+        "b-a972ba7e8af82a61.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>"
+      ]
+    ]
+  },
+  {
+    "name": "svg-marks-in-the-text",
+    "markdown": "<svg:0:0:> <svg:0:1:> `<svg:1:0:>` svg&#58;2:0: [a](svg&colon;2:0:) <svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg> svg&#58;2:0:\n\n<p>&lt;svg&#58;2:0:></p>",
+    "storage": "<p>&lt;svg:0:0:&gt; &lt;svg:0:1:&gt; <code>&lt;svg:1:0:&gt;</code> &lt;svg xmlns=&quot;http://www.w3.org/2000/svg&quot; width=&quot;40&quot; height=&quot;20&quot;&gt;&lt;rect width=&quot;40&quot; height=&quot;20&quot;/&gt;&lt;/svg&gt; a<ac:image ac:width=\"40\"><ri:attachment ri:filename=\"image-a972ba7e8af82a61.svg\" /></ac:image> <ac:image ac:width=\"40\"><ri:attachment ri:filename=\"image-a972ba7e8af82a61.svg\" /></ac:image> svg:2:0:</p><p>&lt;svg:2:0:&gt;</p>",
+    "lost": "<p>",
+    "images": [
+      [
+        "image-a972ba7e8af82a61.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>"
+      ]
+    ]
+  },
+  {
+    "name": "svg-where-a-link-has-its-target",
+    "markdown": "[가]: <svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>\n\n[나](<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>) ![다](<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg> \"라\") ![<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg> 마](https://example.invalid/a.png)\n\n<div title='<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>'>\n\n[바]: <svg xmlns=\"http://www.w3.org/2000/svg\">\n    <path d=\"M0 0\n    L1 1\"/>\n\n  </svg>\n\n[사]: <svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg> [사]",
+    "storage": "<p>[가]: <ac:image ac:width=\"40\"><ri:attachment ri:filename=\"image-a972ba7e8af82a61.svg\" /></ac:image></p><p>나<ac:image ac:width=\"40\"><ri:attachment ri:filename=\"image-a972ba7e8af82a61.svg\" /></ac:image> 다<ac:image ac:width=\"40\"><ri:attachment ri:filename=\"image-a972ba7e8af82a61.svg\" /></ac:image> <ac:image ac:alt=\"&lt;svg xmlns=&quot;http://www.w3.org/2000/svg&quot; width=&quot;40&quot; height=&quot;20&quot;&gt;&lt;rect width=&quot;40&quot; height=&quot;20&quot;/&gt;&lt;/svg&gt; 마\"><ri:url ri:value=\"https://example.invalid/a.png\" /></ac:image></p><p>&lt;div title='&lt;svg xmlns=&quot;http://www.w3.org/2000/svg&quot; width=&quot;40&quot; height=&quot;20&quot;&gt;&lt;rect width=&quot;40&quot; height=&quot;20&quot;/&gt;&lt;/svg&gt;'&gt;</p><p>[바]: <ac:image ac:width=\"300\"><ri:attachment ri:filename=\"image-78073e83fadeaedc.svg\" /></ac:image></p><p>[사]: <ac:image ac:width=\"40\"><ri:attachment ri:filename=\"image-a972ba7e8af82a61.svg\" /></ac:image> [사]</p>",
+    "lost": "link title",
+    "images": [
+      [
+        "image-a972ba7e8af82a61.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>"
+      ],
+      [
+        "image-78073e83fadeaedc.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\">\n    <path d=\"M0 0\n    L1 1\"/>\n\n  </svg>"
+      ]
+    ]
+  },
+  {
+    "name": "svg-that-hides-the-start-of-the-next",
+    "markdown": "<svg xmlns=\"http://www.w3.org/2000/svg\"><text>`</text></svg> <svg><g>`<!--\n\n<svg/>\n\n--></g></svg>",
+    "storage": "<p><ac:image ac:width=\"300\"><ri:attachment ri:filename=\"image-542d5250077154d9.svg\" /></ac:image> &lt;svg&gt;&lt;g&gt;`&lt;!--</p><p><ac:image ac:width=\"300\"><ri:attachment ri:filename=\"image-f5bd0c1b826b9dfe.svg\" /></ac:image></p><p>--&gt;&lt;/g&gt;&lt;/svg&gt;</p>",
+    "lost": "broken SVG",
+    "images": [
+      [
+        "image-542d5250077154d9.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\"><text>`</text></svg>"
+      ],
+      [
+        "image-f5bd0c1b826b9dfe.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\"/>"
+      ]
+    ]
   }
 ]

@@ -1,23 +1,31 @@
 //! Writes the storage format of Confluence.
 
+use std::collections::HashSet;
+
 use crate::model::{Align, Block, Cell, Inline, Kind, Source, Style, Target, plain};
 use crate::parse::parse;
-use crate::{Converted, Lost};
+use crate::{Body, Lost};
 
 /// The body of a Confluence page or comment in storage format. An error is Markdown that is nested too deep.
 ///
 /// The result is well-formed whatever the text, and no text becomes a macro.
-pub fn markdown_to_storage(markdown: &str) -> Result<Converted, String> {
-    let (blocks, lost) = parse(markdown)?;
-    let mut writer = Writer { text: String::new(), tasks: 0, lost };
+///
+/// `svg` gives the text of an SVG file that the Markdown shows by a relative path, if there is such a file.
+pub fn markdown_to_storage(markdown: &str, svg: &dyn Fn(&str) -> Option<String>) -> Result<Body, String> {
+    let (blocks, lost, mut images) = parse(markdown, svg)?;
+    let mut writer = Writer { text: String::new(), tasks: 0, attachments: HashSet::new(), lost };
     writer.blocks(&blocks);
-    Ok(Converted { text: writer.text, lost: writer.lost })
+    // The title of `expand` has only the text of an image.
+    images.retain(|image| writer.attachments.contains(&image.name));
+    Ok(Body { text: writer.text, lost: writer.lost, images })
 }
 
 struct Writer {
     text: String,
     /// The number of the last task: a page cannot have two tasks of one number.
     tasks: usize,
+    /// The names that `text` has.
+    attachments: HashSet<String>,
     lost: Lost,
 }
 
@@ -244,6 +252,7 @@ impl Writer {
     }
 
     fn attachment(&mut self, name: &str) {
+        self.attachments.insert(name.to_owned());
         self.text += &format!("<ri:attachment ri:filename=\"{}\" />", escape(name));
     }
 
