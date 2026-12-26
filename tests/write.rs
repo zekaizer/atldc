@@ -907,7 +907,9 @@ fn a_refusal_after_the_first_change_says_what_is_there() {
 
 #[test]
 fn a_change_that_may_have_worked_is_not_sent_again() {
-    for answer in [|| status(0, json!(0)), || status(502, json!(0))] {
+    // Some proxies answer with 200 and an error of their own.
+    let blocked = || ok(json!({"code": "E403", "message": "Blocked"}));
+    for answer in [|| status(0, json!(0)), || status(502, json!(0)), blocked] {
         let unsure = |args, path| stopped("unsure-images", args, path, 1, 1, answer);
         says(&unsure(&PAGE, DRAFT), &["draft", UNSURE, "before you send it again"], &["not attached"]);
         for (args, path, rest) in [

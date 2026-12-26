@@ -121,15 +121,9 @@ impl<'a> Client<'a> {
         self.answer(response)
     }
 
-    /// Creates what `post` has. The answer has its `id`.
+    /// Creates what `post` has.
     pub fn post(&self, post: &Post) -> Result<Value, Failure> {
-        let request = || self.agent.post(post.url.as_str()).content_type("application/json");
-        let made = self.change(request, &post.body.to_string())?;
-        if !made["id"].is_string() {
-            let message = format!("the answer of server {} does not name what was created", self.server);
-            return Err(Failure { unsure: true, ..Failure::new(Failure::OTHER, message) });
-        }
-        Ok(made)
+        self.change(|| self.agent.post(post.url.as_str()).content_type("application/json"), &post.body.to_string())
     }
 
     pub fn put(&self, url: &Url, body: &Value) -> Result<Value, Failure> {
@@ -156,7 +150,7 @@ impl<'a> Client<'a> {
     }
 
     /// Asks who the user is before the first change: a server that ignores the token could let anyone write. Nothing is
-    /// asked after a change, as a failure would then hide that it worked.
+    /// asked after a change, as a failure would then hide that it worked. The answer names what was made.
     fn change(&self, request: impl Fn() -> RequestBuilder<WithBody>, body: &str) -> Result<Value, Failure> {
         if !self.known.get() {
             self.ask(&self.me())?;
@@ -173,7 +167,13 @@ impl<'a> Client<'a> {
         })?;
         // A 5xx can come from a proxy that did not wait for the server, or from a step after the change.
         let unsure = matches!(response.status().as_u16(), 200..300 | 500..);
-        self.answer(response).map_err(|failure| Failure { unsure, ..failure })
+        let made = self.answer(response).map_err(|failure| Failure { unsure, ..failure })?;
+        // For attachments Jira gives a list, and Confluence one in `results`.
+        if !made["id"].is_string() && !made.is_array() && !made["results"].is_array() {
+            let message = format!("the answer of server {} does not name what was created", self.server);
+            return Err(Failure { unsure: true, ..Failure::new(Failure::OTHER, message) });
+        }
+        Ok(made)
     }
 
     /// Repeats a request that is answered with 429, which says that the server did not process it.
