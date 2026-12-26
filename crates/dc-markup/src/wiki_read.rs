@@ -582,7 +582,8 @@ impl Reader<'_> {
                 "alt" => alt = one_line(&decode(value)),
                 "title" => title = one_line(&decode(value)),
                 "width" if pixels(value).is_some() => width = pixels(value),
-                "height" => height = true,
+                // Text behind the image can be in here: `!a.png|height=200!b c!` is one image.
+                "height" if pixels(value).is_some() => height = true,
                 "thumbnail" => self.lost.add("thumbnail"),
                 _ => self.lost.add("image option"),
             }
