@@ -40,6 +40,7 @@ pub fn storage_to_markdown(
         notes: 0,
         around: Vec::new(),
         in_code: false,
+        levels: 0,
         role: Role::Paragraph,
         place: "",
         alignment: None,
@@ -137,6 +138,9 @@ impl Element {
 
 /// Far more than an editor makes, and few enough for the stack.
 const DEEPEST: usize = 200;
+
+/// With more levels around it, the parser takes the sign of a list for text.
+const DEEPEST_LIST: usize = 100;
 
 /// Of all tables of a page, with the empty cells that spans and short rows make. Far more than a page has text for, and
 /// few enough for the memory.
@@ -277,6 +281,8 @@ struct Writer<'a> {
     role: Role,
     /// Where a block has only one line.
     place: &'static str,
+    /// How many documents, quotes, lists and items are around the block.
+    levels: usize,
     /// The alignment of the table cell.
     alignment: Option<Align>,
     /// How many cells more the tables can have.
@@ -304,9 +310,11 @@ impl Writer<'_> {
     }
 
     fn add_to(&mut self, parts: &mut Vec<Part>, nodes: &[Node], role: Role) {
-        let before = std::mem::replace(&mut self.role, role);
+        let before = (self.role, self.levels);
+        self.role = role;
+        self.levels += if matches!(role, Role::Item | Role::Task) { 2 } else { 1 };
         self.add(parts, nodes);
-        self.role = before;
+        (self.role, self.levels) = before;
     }
 
     fn add(&mut self, parts: &mut Vec<Part>, nodes: &[Node]) {
@@ -476,6 +484,9 @@ impl Writer<'_> {
             join(parts, true).len() > without.saturating_sub(1)
         };
         let is_tight = !paragraphs.iter().all(|is_paragraph| *is_paragraph) && !items.iter().any(has_blank_line);
+        if self.levels > DEEPEST_LIST {
+            self.lost.add("deep list");
+        }
         let starts_with_text =
             matches!(items[0].1.first(), Some(Part { shape: Shape::Paragraph | Shape::Heading, .. }));
         let shape = Shape::List {
@@ -1078,7 +1089,9 @@ impl Writer<'_> {
 
 /// A list of Markdown cannot start with a number of more digits.
 fn first_number(list: &Element) -> u64 {
-    list.attribute("start").and_then(|start| start.parse().ok()).filter(|start| *start < 100_000_000).unwrap_or(1)
+    let after = list.elements().count().saturating_sub(1) as u64;
+    let start = list.attribute("start").and_then(|start| start.parse::<u64>().ok());
+    start.filter(|start| start.saturating_add(after) < 1_000_000_000).unwrap_or(1)
 }
 
 fn checkbox(task: &Element) -> &'static str {
@@ -1323,7 +1336,9 @@ mod tests {
     fn blocks_next_to_each_other() {
         check("<ul><li>a</li></ul><ul><li>b</li></ul><div><ul><li>c</li></ul></div>", "- a\n\n* b\n\n- c");
         check("<ol><li>a</li></ol><ol><li>b</li></ol>", "1. a\n\n1) b");
-        check("<ol start=\"9999999999\"><li>a</li></ol>", "1. a");
+        check("<ol start=\"999999999\">\n<li>a</li>\n</ol>", "999999999. a");
+        check("<ol start=\"999999999\"><li>a</li><li>b</li></ol>", "1. a\n2. b");
+        check("<ol start=\"18446744073709551615\"><li>a</li></ol>", "1. a");
         check("<ol><li>a</li></ol><ol start=\"2\"><li>b</li></ol>", "1. a\n2. b");
         check(
             "<ac:task-list><ac:task><ac:task-body>a</ac:task-body></ac:task></ac:task-list><ul><li>b</li></ul>",
@@ -1765,6 +1780,19 @@ mod tests {
             "|  |  |\n| --- | --- |\n| a | b |",
             &[("alignment", 2)],
         );
+    }
+
+    /// The parser takes the sign of a list for text if there are 100 quotes, lists and items around it.
+    #[test]
+    fn a_list_that_is_too_deep_is_counted() {
+        let lost = |levels: usize, inside: &str| {
+            let storage = format!("{}{inside}{}", "<ul><li>a".repeat(levels), "</li></ul>".repeat(levels));
+            convert(&storage).expect("Markdown").lost.to_string()
+        };
+        assert_eq!(lost(50, ""), "");
+        assert_eq!(lost(52, ""), "deep list (2)");
+        assert_eq!(lost(49, "<blockquote><ol><li>b</li></ol></blockquote>"), "");
+        assert_eq!(lost(49, "<blockquote><blockquote><ol><li>b</li></ol></blockquote></blockquote>"), "deep list");
     }
 
     #[test]
