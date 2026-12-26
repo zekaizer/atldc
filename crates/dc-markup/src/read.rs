@@ -463,6 +463,12 @@ impl Writer<'_> {
     }
 
     fn list(&mut self, parts: &mut Vec<Part>, list: &Element) {
+        let is_item =
+            |node: &Node| matches!(node, Node::Element(child) if matches!(child.name.as_str(), "li" | "ac:task"));
+        // Text or a list right inside a list belongs to the item before it.
+        let start = list.children.iter().position(is_item).unwrap_or(list.children.len());
+        let (outside, children) = list.children.split_at(start);
+        self.add(parts, outside);
         let is_ordered = list.name == "ol";
         let first = first_number(list);
         let mut sign = if is_ordered { '.' } else { '-' };
@@ -481,15 +487,12 @@ impl Writer<'_> {
         let mut number = first;
         let mut items: Vec<(String, Vec<Part>)> = Vec::new();
         let mut paragraphs = Vec::new();
-        for node in &list.children {
+        for node in children {
             let child = match node {
-                Node::Element(child) if matches!(child.name.as_str(), "li" | "ac:task") => child,
-                // Text or a list right inside a list belongs to the item before it.
+                Node::Element(child) if is_item(node) => child,
                 _ => {
-                    let node = std::slice::from_ref(node);
-                    match items.last_mut() {
-                        Some((_, item)) => self.add_to(item, node, Role::Item),
-                        None => self.add(parts, node),
+                    if let Some((_, item)) = items.last_mut() {
+                        self.add_to(item, std::slice::from_ref(node), Role::Item);
                     }
                     continue;
                 }
@@ -1804,6 +1807,7 @@ mod tests {
             "Cap\n\nx\n\ny\n\nz\n\n|  |\n| --- |\n| a |",
         );
         check("<ul>x<li>a</li><li>b<ul> c</ul></li>d<p>e</p></ul>", "x\n\n- a\n\n- b\n\n  c\n\n  d\n\n  e");
+        check("<ol><li>a</li></ol><ol start=\"2\">b<br />c<li><hr /></li></ol>", "1. a\n\nb\nc\n\n2.\n   ***");
         check_lost("<p>v <time>t</time></p>", "v t", &[("date", 1)]);
         check("<dl><dt>T</dt><dd>D</dd></dl>x", "T\n\nD\n\nx");
         check(
