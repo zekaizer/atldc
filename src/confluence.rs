@@ -135,15 +135,19 @@ pub fn show_text(client: &Client<'_>, page: &Value) -> Long {
         text(&by["username"])
     );
     let stored = page["body"]["storage"]["value"].as_str().unwrap_or("");
-    let (format, body, markdown) = match storage_to_markdown(stored, client.base, space["key"].as_str().unwrap_or("")) {
-        Ok(markdown) => {
-            let lost = &markdown.lost;
-            let note =
-                if lost.is_empty() { String::new() } else { format!("; simplified: {lost}; --json has the original") };
-            (format!("Markdown{note}"), markdown.text, true)
-        }
-        Err(e) => (format!("Confluence storage format; not converted: {e}"), stored.to_owned(), false),
-    };
+    let (format, body, markdown) =
+        match storage_to_markdown(stored, client.base, space["key"].as_str().unwrap_or(""), &|_| None) {
+            Ok(markdown) => {
+                let lost = &markdown.lost;
+                let note = if lost.is_empty() {
+                    String::new()
+                } else {
+                    format!("; simplified: {lost}; --json has the original")
+                };
+                (format!("Markdown{note}"), markdown.text, true)
+            }
+            Err(e) => (format!("Confluence storage format; not converted: {e}"), stored.to_owned(), false),
+        };
     Long { what: "page", head: out + &format!("\nBody ({format}):\n"), body: body + "\n", markdown }
 }
 
@@ -264,7 +268,7 @@ mod tests {
     fn a_page_link_of_a_body_can_be_read() {
         let base = Url::parse("https://wiki.example.com/c").expect("URL");
         let link = "<ac:link><ri:page ri:content-title=\"a+b/c? #1%\" /></ac:link>";
-        let text = storage_to_markdown(link, &base, "DEV").expect("Markdown").text;
+        let text = storage_to_markdown(link, &base, "DEV", &|_| None).expect("Markdown").text;
         let url = text.split_once("](").and_then(|(_, rest)| rest.strip_suffix(')')).expect("link");
         assert_eq!(page(url, &base), Ok(Page::Titled { space: "DEV".into(), title: "a+b/c? #1%".into() }));
     }

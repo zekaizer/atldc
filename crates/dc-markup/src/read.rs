@@ -13,9 +13,15 @@ use crate::{Converted, Lost};
 /// Text is not escaped: the result is for reading, where `a_b` should stay `a_b`.
 ///
 /// `base` is the URL of the server. `space` is that of the page: a link that names none means this one.
-pub fn storage_to_markdown(storage: &str, base: &Url, space: &str) -> Result<Converted, String> {
+/// `file` gives the relative path of the file that has an image, by the name of the attachment, if there is such a file.
+pub fn storage_to_markdown(
+    storage: &str,
+    base: &Url,
+    space: &str,
+    file: &dyn Fn(&str) -> Option<String>,
+) -> Result<Converted, String> {
     let nodes = parse(storage)?;
-    let mut writer = Writer { base, space, lost: Lost::default() };
+    let mut writer = Writer { base, space, file, lost: Lost::default() };
     let text = writer.blocks(&nodes).join("\n\n");
     Ok(Converted { text, lost: writer.lost })
 }
@@ -137,6 +143,7 @@ fn is_block(node: &Node) -> bool {
 struct Writer<'a> {
     base: &'a Url,
     space: &'a str,
+    file: &'a dyn Fn(&str) -> Option<String>,
     lost: Lost,
 }
 
@@ -322,7 +329,7 @@ impl Writer<'_> {
             }
             "img" => push(out, &image(attribute("alt"), attribute("width"), attribute("src"))),
             "ac:image" => {
-                let (_, target) = self.resource(element);
+                let target = self.image_file(element).unwrap_or_else(|| self.resource(element).1);
                 let caption = element.child("ac:caption").map(|caption| self.line(&caption.children));
                 let label = caption.as_deref().or(element.attribute("ac:title")).unwrap_or(attribute("ac:alt"));
                 push(out, &image(label, attribute("ac:width"), &target));
@@ -419,6 +426,12 @@ impl Writer<'_> {
                 (shown, String::new())
             }
         }
+    }
+
+    /// The URL of the file with an image that is attached to this page.
+    fn image_file(&self, element: &Element) -> Option<String> {
+        let attachment = element.child("ri:attachment").filter(|attachment| attachment.elements().next().is_none())?;
+        (self.file)(attachment.attribute("ri:filename")?).map(|path| relative_url(&path))
     }
 
     fn macro_block(&mut self, element: &Element) -> Vec<String> {
@@ -552,6 +565,18 @@ fn bracket(label: &str, target: &str) -> String {
     }
 }
 
+/// A URL for the target of an image. The space stays, as `bracket` allows for it.
+fn relative_url(path: &str) -> String {
+    let mut url = String::new();
+    for c in path.chars() {
+        match c {
+            '%' | '#' | '?' | '&' | '<' | '>' | '\\' | '\0'..='\x1f' => url += &format!("%{:02X}", u32::from(c)),
+            _ => url.push(c),
+        }
+    }
+    url
+}
+
 /// The width is in the form of Obsidian, which `markdown_to_storage` and `markdown_to_wiki` accept.
 fn image(label: &str, width: &str, target: &str) -> String {
     let width = pixels(width).map_or(String::new(), |width| format!("|{width}"));
@@ -595,7 +620,11 @@ mod tests {
     use super::*;
 
     fn convert(storage: &str) -> Result<Converted, String> {
-        storage_to_markdown(storage, &Url::parse("https://wiki.example.com/c").expect("URL"), "DEV")
+        convert_with(storage, &|_| None)
+    }
+
+    fn convert_with(storage: &str, file: &dyn Fn(&str) -> Option<String>) -> Result<Converted, String> {
+        storage_to_markdown(storage, &Url::parse("https://wiki.example.com/c").expect("URL"), "DEV", file)
     }
 
     #[track_caller]
@@ -736,6 +765,37 @@ mod tests {
             "[z](https://x.y/a?b=1&c=2) https://x.y/",
         );
         check("<p><a href=\"https://x.y/a_(b)\">z</a> <a>w</a></p>", "[z](<https://x.y/a_(b)>) w");
+    }
+
+    #[test]
+    fn images_that_have_a_file() {
+        let attachment =
+            |name: &str| format!("<ac:image ac:width=\"9\"><ri:attachment ri:filename=\"{name}\" /></ac:image>");
+        let paths = [
+            ("a.svg", "a.svg"),
+            ("구조 도 (1).svg", "<구조 도 (1).svg>"),
+            ("100%25 #1? &amp;amp;.svg", "<100%2525 %231%3F %26amp;.svg>"),
+            ("&lt;a&gt;\\&#10;.svg", "%3Ca%3E%5C%0A.svg"),
+        ];
+        for (name, path) in paths {
+            let got = convert_with(&attachment(name), &|name| Some(format!("img/{name}"))).expect("Markdown");
+            let expected = match path.strip_prefix('<') {
+                Some(path) => format!("![|9](<img/{path})"),
+                None => format!("![|9](img/{path})"),
+            };
+            assert_eq!(got.text, expected);
+        }
+
+        // Neither an attachment of another page nor a link to one is an image of this page.
+        let others = "<ac:image><ri:attachment ri:filename=\"a.svg\"><ri:page ri:content-title=\"B\" /></ri:attachment></ac:image>\
+            <ac:image><ri:url ri:value=\"https://x.y/a.svg\" /></ac:image>\
+            <ac:link><ri:attachment ri:filename=\"a.svg\" /></ac:link><ac:image><ri:attachment ri:filename=\"b.svg\" /></ac:image>";
+        let got = convert_with(others, &|name| (name != "b.svg").then(|| "wrong".to_owned())).expect("Markdown");
+        assert_eq!(
+            got.text,
+            "![](https://wiki.example.com/c/display/DEV/B#attachment:a.svg)![](https://x.y/a.svg)\
+            [a.svg](attachment:a.svg)![](attachment:b.svg)"
+        );
     }
 
     #[test]

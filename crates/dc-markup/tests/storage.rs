@@ -160,7 +160,7 @@ fn check(markdown: &str) {
     let got = markdown_to_storage(markdown, &|_| Some("<svg/>".to_owned())).expect("storage format");
     let Body { text: body, lost, images } = got;
     let base = Url::parse("https://wiki.example.com").expect("URL");
-    assert!(storage_to_markdown(&body, &base, "DEV").is_ok(), "{markdown:?} gives {body}");
+    assert!(storage_to_markdown(&body, &base, "DEV", &|_| None).is_ok(), "{markdown:?} gives {body}");
     let shown =
         images.iter().map(|image| image.content.matches("끝").count()).sum::<usize>() + body.matches("끝").count();
     assert!(!lost.is_empty() || shown >= markdown.matches("끝").count(), "{markdown:?} gives {body}");
