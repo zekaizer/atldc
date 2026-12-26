@@ -1181,6 +1181,8 @@ fn scheme(url: &str) -> Option<String> {
 
 /// Where the port of an address ends that has letters of a language behind it.
 fn port_end(url: &str) -> Option<usize> {
+    // With another scheme there is no link, and all of the address stays text.
+    scheme(url).filter(|scheme| SCHEMES.contains(&scheme.as_str()))?;
     let start = url.find("://")? + 3;
     let host = url[start..].split(['/', '?', '#']).next()?;
     let (_, port) = host.rsplit_once(':')?;
