@@ -348,6 +348,18 @@
     "lost": "anchor"
   },
   {
+    "name": "anchor-in-a-format",
+    "wiki": "h1. *가{anchor:x}나*\n_라{anchor:y}마_ [바{anchor:z}사|https://x.y] [{anchor:w}|https://x.y] [아|#x] [자|#z]",
+    "markdown": "# **가{#x}나**\n\n*라마* [바{#z}사](https://x.y) https://x.y [아](#x) [자](#z)",
+    "lost": "anchor (2)"
+  },
+  {
+    "name": "links-with-only-anchors",
+    "wiki": "[*{anchor:a}*|mailto:a@b.c] [{anchor:a} {anchor:b}|https://x.y|제목] [_{anchor:c}_|#c]",
+    "markdown": "<a@b.c>  [https://x.y](https://x.y \"제목\") [<em>{#c}</em>c](#c)",
+    "lost": "anchor (3)"
+  },
+  {
     "name": "texts-like-an-anchor",
     "wiki": "h1. a b\n\n{#x} {#y}{anchor:x} {#a b} {{\\{#x\\}}} *\\{#x}* [c|#x] [d|#a b]",
     "markdown": "# a b\n\n{#x} {#y}{#x} {#a b} `{#x}` **{#x}** [c](#x) [d](<#a b>)",

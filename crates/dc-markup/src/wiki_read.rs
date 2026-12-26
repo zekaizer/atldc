@@ -644,7 +644,7 @@ impl Reader<'_> {
                 for inline in line {
                     without_links(inline, &mut content);
                 }
-                if content.is_empty() {
+                if content.iter().all(has_only_anchors) {
                     content.push(Inline::Text(shown));
                 }
                 vec![inline(Inline::Link { to, title, content })]
@@ -741,6 +741,15 @@ fn ends_with_bar(row: &[Piece]) -> bool {
 /// Whether the inline shows nothing at the end of a line.
 fn is_empty(inline: &Inline) -> bool {
     matches!(inline, Inline::Text(text) if text.trim().is_empty())
+}
+
+/// Whether this shows nothing.
+fn has_only_anchors(inline: &Inline) -> bool {
+    match inline {
+        Inline::Anchor(_) | Inline::Break => true,
+        Inline::Styled(_, line) => line.iter().all(has_only_anchors),
+        _ => is_empty(inline),
+    }
 }
 
 fn trim(line: &mut Vec<Inline>) {
@@ -1416,8 +1425,7 @@ fn targets(blocks: &mut Vec<Block>, lost: &mut Lost) {
     each_line(blocks, &mut |line, is_heading| {
         let text = plain(line).trim().to_owned();
         let count = earlier.entry(text.clone()).or_default();
-        line.retain_mut(|inline| {
-            let Inline::Anchor(name) = inline else { return true };
+        retain_anchors(line, &mut |name| {
             let key = key(name);
             // This is how this crate writes a link to one of several headings with the same text.
             if is_heading && name.strip_prefix("Zheading").is_some_and(|number| number.parse::<usize>().is_ok()) {
@@ -1439,6 +1447,18 @@ fn targets(blocks: &mut Vec<Block>, lost: &mut Lost) {
     });
     each_line(blocks, &mut |line, _| *line = resolve(take(line), &anchors, &headings, lost));
     remove_empty(blocks);
+}
+
+/// Takes out the anchors for which `is_wanted` is false.
+fn retain_anchors(line: &mut Vec<Inline>, is_wanted: &mut dyn FnMut(&mut String) -> bool) {
+    line.retain_mut(|inline| match inline {
+        Inline::Anchor(name) => is_wanted(name),
+        Inline::Styled(_, line) | Inline::Link { content: line, .. } => {
+            retain_anchors(line, is_wanted);
+            true
+        }
+        _ => true,
+    });
 }
 
 /// The names of the links into the text, as `key` has them.
