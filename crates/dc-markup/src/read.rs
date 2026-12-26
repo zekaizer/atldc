@@ -51,7 +51,7 @@ pub fn storage_to_markdown(
     let mut text = writer.page(&nodes);
     // A link can go to a heading below it, so the first reading finds the names for the second.
     if !writer.targets.is_empty() && !writer.headings.is_empty() {
-        writer = Writer { names: names(&writer.headings, &writer.anchors), ..new() };
+        writer = Writer { names: names(&writer.headings, &writer.anchors, &writer.targets), ..new() };
         text = writer.page(&nodes);
     }
     if writer.has_too_many_cells {
@@ -257,7 +257,7 @@ struct Writer<'a> {
     file: &'a dyn Fn(&str) -> Option<String>,
     /// How links in Markdown name the headings, by the anchors that Confluence gives them.
     names: HashMap<String, String>,
-    /// What the headings say.
+    /// What the headings say, with `{#name}` for each anchor.
     headings: Vec<String>,
     /// How often there is an anchor macro of each name.
     anchors: HashMap<String, usize>,
@@ -409,7 +409,7 @@ impl Writer<'_> {
     fn end_heading(&mut self, parts: &mut Vec<Part>, line: Line, level: usize) {
         let pieces = line.finish();
         if !pieces.is_empty() {
-            self.headings.push(plain(&pieces).trim().to_owned());
+            self.headings.push(plain(&pieces));
             let text = format!("{} {}", "#".repeat(level), self.written(&pieces, Role::Heading));
             parts.push(Part { shape: Shape::Heading, text });
         }
@@ -1068,11 +1068,14 @@ fn plain(pieces: &[Piece]) -> String {
 }
 
 /// How links in Markdown name the headings, by the anchors that Confluence gives them: the text without white space, and
-/// from the second of the same text on with a number.
-fn names(headings: &[String], anchors: &HashMap<String, usize>) -> HashMap<String, String> {
+/// from the second of the same text on with a number. `targets` are the names in the links to this page.
+fn names(headings: &[String], anchors: &HashMap<String, usize>, targets: &HashSet<String>) -> HashMap<String, String> {
+    // Confluence has no text for an anchor. In Markdown one that no link goes to is text.
+    let shown: Vec<String> = headings.iter().map(|text| without_anchors(text, |name| targets.contains(name))).collect();
     let mut names = HashMap::new();
     let mut earlier = HashMap::new();
-    for (text, name) in headings.iter().zip(heading_names(headings)) {
+    for (text, name) in headings.iter().zip(heading_names(&shown)) {
+        let text = without_anchors(text, |name| anchors.contains_key(name));
         let anchor: String = text.split_whitespace().collect();
         let count: &mut usize = earlier.entry(anchor.clone()).or_default();
         let anchor = if *count == 0 { anchor } else { format!("{anchor}.{count}") };
@@ -1082,6 +1085,19 @@ fn names(headings: &[String], anchors: &HashMap<String, usize>) -> HashMap<Strin
         }
     }
     names
+}
+
+/// `text` without each `{#name}` that is an anchor.
+fn without_anchors(text: &str, is_anchor: impl Fn(&str) -> bool) -> String {
+    let mut parts = text.split("{#");
+    let mut rest = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        match part.split_once('}').filter(|(name, _)| is_anchor(name)) {
+            Some((_, after)) => rest += after,
+            None => rest.extend(["{#", part]),
+        }
+    }
+    rest.trim().to_owned()
 }
 
 /// The footnotes that `markdown_to_storage` put at the end of a body, and what is before them.
@@ -1475,6 +1491,27 @@ mod tests {
         let body = "<ac:plain-text-link-body><![CDATA[{#a}]]></ac:plain-text-link-body>";
         check_lost(&format!("<ac:link ac:anchor=\"a\">{body}</ac:link>"), "[{#a}](#a)", lost);
         check_lost(&format!("<p>{{#a}}{}{}</p>", anchor("a"), link_to("a")), "{#a}{#a}[x](#a)", lost);
+    }
+
+    /// The anchor is no part of what the heading says, but it is where it stays text.
+    #[test]
+    fn links_to_headings_with_an_anchor() {
+        let heading = format!("<h2>{}Part A</h2>", anchor("p-1"));
+        let lost = &[("anchor", 1)];
+        check(
+            &format!("{heading}{}{}", link_to("PartA"), link_to("p-1")),
+            "## {#p-1}Part A\n\n[x](<#Part A>)[x](#p-1)",
+        );
+        check(
+            &format!("<h2>Part A</h2>{heading}{}{}", link_to("PartA.1"), link_to("p-1")),
+            "## Part A\n\n## {#p-1}Part A\n\n[x](#part-a-1)[x](#p-1)",
+        );
+        check_lost(&format!("{heading}{}", link_to("Part A")), "## {#p-1}Part A\n\n[x](<#{#p-1}Part A>)", lost);
+        check_lost(
+            &format!("<h2>Part A</h2>{heading}{}", link_to("PartA.1")),
+            "## Part A\n\n## {#p-1}Part A\n\n[x](<#{#p-1}Part A>)",
+            lost,
+        );
     }
 
     /// Without a link to it, `{#a}` is text when the page is written again.

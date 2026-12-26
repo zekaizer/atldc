@@ -161,6 +161,25 @@ fn blocks_that_are_read_and_written_again_stay_the_same() {
     assert!(wrong.is_empty(), "{wrong}");
 }
 
+/// Confluence and GitHub number the headings of one text in their own ways, and count other characters as text.
+#[test]
+fn links_go_to_the_same_heading_again() {
+    let link =
+        |anchor: &str| format!("<p><ac:link ac:anchor=\"{anchor}\"><ac:link-body>x</ac:link-body></ac:link></p>");
+    let anchor =
+        "<ac:structured-macro ac:name=\"anchor\"><ac:parameter ac:name=\"\">p-1</ac:parameter></ac:structured-macro>";
+    let mut wrong = String::new();
+    for (headings, target) in [(format!("<h2>가</h2><h2>가 나</h2><h2>{anchor}가 나</h2>{}", link("p-1")), "가 나.1")]
+    {
+        let storage = headings + &link(target);
+        let (markdown, got) = again(&storage);
+        if got != storage {
+            wrong += &format!("\n  want {storage}\n  got  {got}\n  from {markdown:?}\n");
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong}");
+}
+
 /// A relative URL of a page is one on the server. In Markdown it would be a file of the one who writes the page again.
 #[test]
 fn a_relative_url_does_not_become_a_file() {
