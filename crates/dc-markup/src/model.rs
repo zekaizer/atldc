@@ -106,7 +106,7 @@ pub enum Source {
     Attachment(String),
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Style {
     Strong,
     Emphasis,

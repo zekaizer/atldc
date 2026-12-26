@@ -180,7 +180,7 @@ Space: DEV (Development)
 Parent: 11 Releases
 Version: 7, 2026-12-25T02:59:51.436Z, Kim (kim)
 
-Body (Markdown):
+Body (Markdown; simplified: emoticon; --json has the original):
 Hello :tick:
 ",
         server.url

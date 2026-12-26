@@ -2,6 +2,7 @@
 //!
 //! Text in, text out: no network, no files, no clock. The same input gives the same output.
 
+mod markdown;
 mod model;
 mod parse;
 mod read;
