@@ -710,6 +710,9 @@ pub(crate) fn escape(text: &str, place: Place<'_>) -> String {
     text
 }
 
+/// The names of tags that `parse` keeps as text, but that make the lines from there HTML.
+const STARTS_HTML: &[&str] = &["basefont", "frame", "frameset", "menuitem", "noframes", "param"];
+
 /// The places of what makes the line another block than a paragraph.
 fn block_start(line: &[char], at: At, after: Option<char>) -> std::ops::Range<usize> {
     // Whether the block or the line of the source ends with it.
@@ -754,7 +757,13 @@ fn block_start(line: &[char], at: At, after: Option<char>) -> std::ops::Range<us
                 let end = line.iter().position(|c| *c == '>');
                 let is_alone = at != At::Line && after == Some('\n') && end.is_some_and(|end| end + 1 == line.len());
                 name(&line[1..]).is_some_and(|(name, rest)| {
-                    (is_known(&name) || is_alone) && matches!(rest.first(), None | Some(' ' | '\t' | '>' | '/'))
+                    let starts_html = is_known(&name) || STARTS_HTML.contains(&name.to_ascii_lowercase().as_str());
+                    let is_whole = match rest {
+                        [] => ends,
+                        [' ' | '\t' | '>', ..] | ['/', '>', ..] => true,
+                        _ => false,
+                    };
+                    (starts_html || is_alone) && is_whole
                 })
             }
         },

@@ -1395,6 +1395,13 @@ mod tests {
     }
 
     #[test]
+    fn a_text_like_a_tag_starts_no_html() {
+        check("<p>&lt;param name=\"x\"&gt; <strong>b</strong></p>", "\\<param name=\"x\"> **b**");
+        check("<p>a<br/>&lt;/frame&gt; &lt;param&gt; <strong>b</strong></p>", "a\n\\</frame> <param> **b**");
+        check("<p>&lt;param/x&gt; a</p><p>&lt;frame<strong>b</strong></p>", "<param/x> a\n\n<frame**b**");
+    }
+
+    #[test]
     fn a_mark_of_the_byte_order_starts_no_block() {
         check("<p>\u{feff}# a</p>", "&#65279;# a");
         check("<p>\u{feff}[a]: b.svg</p><p>\u{feff}![a]</p>", "&#65279;[a]: b.svg\n\n\u{feff}![a]");
