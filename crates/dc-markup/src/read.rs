@@ -9,8 +9,8 @@ use url::Url;
 use url::form_urlencoded::byte_serialize;
 
 use crate::markdown::{
-    Line, Part, Piece, Role, Shape, fence, heading_names, item, join, like_anchors, line, note, other_sign, quote,
-    table,
+    Line, Part, Piece, Role, Shape, document, fence, heading_names, item, join, like_anchors, line, note, other_sign,
+    quote, table,
 };
 use crate::model::{Align, Style, pixels};
 use crate::{Converted, Lost};
@@ -305,7 +305,7 @@ impl Writer<'_> {
         for (note, number) in notes.iter().zip(1..) {
             parts.push(self::note(number, &self.blocks(&note.children, Role::Paragraph)));
         }
-        join(&parts, false)
+        document(&parts)
     }
 
     fn blocks(&mut self, nodes: &[Node], role: Role) -> Vec<Part> {
@@ -1384,6 +1384,12 @@ mod tests {
             "- [ ] a\n\n* b",
         );
         check("<ul><li><blockquote>a</blockquote>b</li></ul>", "-\n  > a\n\n  b");
+    }
+
+    #[test]
+    fn a_mark_of_the_byte_order_starts_no_block() {
+        check("<p>\u{feff}# a</p>", "&#65279;# a");
+        check("<p>\u{feff}[a]: b.svg</p><p>\u{feff}![a]</p>", "&#65279;[a]: b.svg\n\n\u{feff}![a]");
     }
 
     #[test]

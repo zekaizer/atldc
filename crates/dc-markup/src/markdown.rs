@@ -1088,6 +1088,17 @@ pub(crate) enum Shape {
     Code,
 }
 
+/// All of the Markdown.
+///
+/// The parser drops a U+FEFF at the start, and what follows it has no escapes for the start of a block.
+pub(crate) fn document(parts: &[Part]) -> String {
+    let text = join(parts, false);
+    match text.strip_prefix('\u{feff}') {
+        Some(rest) => format!("&#65279;{rest}"),
+        None => text,
+    }
+}
+
 /// With a blank line between any two blocks of a list, all its items are paragraphs. So `is_tight` has them only where
 /// two blocks would become one.
 pub(crate) fn join(parts: &[Part], is_tight: bool) -> String {

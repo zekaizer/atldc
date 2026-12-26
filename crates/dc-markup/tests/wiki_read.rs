@@ -116,6 +116,8 @@ fn no_text_names_a_local_file() {
         "<img src=\"d.svg\">",
         "&#33;[c](d.svg)",
         "\\!\\[c\\]\\(d.svg\\)",
+        "{color}\u{feff}[c]: ../d.svg{color}\n\n![c]",
+        "&#65279;[c]: ../d.svg\n\n![c]",
     ] {
         to_wiki(&convert(wiki).text);
     }

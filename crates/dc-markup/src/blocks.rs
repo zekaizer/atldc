@@ -4,8 +4,8 @@ use std::collections::{HashMap, HashSet};
 
 use crate::Lost;
 use crate::markdown::{
-    Line, Part, Piece, Role, Shape, fence, heading_names, item, join, like_anchors, line, note, other_sign, quote,
-    table,
+    Line, Part, Piece, Role, Shape, document, fence, heading_names, item, join, like_anchors, line, note, other_sign,
+    quote, table,
 };
 use crate::model::{Block, Cell, Inline, Kind, Source, Target, Task, lines, plain};
 use crate::read::relative_url;
@@ -24,7 +24,7 @@ pub fn write(blocks: &[Block], file: &dyn Fn(&str) -> Option<String>, lost: &mut
     }
     let has_notes = matches!(blocks.last(), Some(Block::Footnotes(_)));
     let mut writer = Writer { file, names, has_notes, targets: HashSet::new(), like_anchors: Vec::new() };
-    let text = join(&writer.blocks(blocks, Role::Paragraph), false);
+    let text = document(&writer.blocks(blocks, Role::Paragraph));
     let anchors = writer.like_anchors.iter().filter(|name| writer.targets.contains(*name));
     anchors.for_each(|_| lost.add("text like an anchor"));
     text
