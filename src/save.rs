@@ -97,8 +97,11 @@ fn svg(name: &str, download: impl Fn(&str) -> Result<Vec<u8>, Failure>) -> Resul
         return Ok(None);
     }
     match download(name) {
-        // The login page of a proxy is no image.
-        Ok(content) => Ok(str::from_utf8(&content).is_ok_and(|text| text.contains("<svg")).then_some(content)),
+        Ok(content) => {
+            // The login page of a proxy is no image, though it can have a logo in SVG.
+            let is_image = |text: &str| text.split("<html").next().is_some_and(|start| start.contains("<svg"));
+            Ok(str::from_utf8(&content).is_ok_and(is_image).then_some(content))
+        }
         Err(failure) if failure.code == Failure::NOT_FOUND => Ok(None),
         Err(failure) => Err(failure.and(&format!("the image {name} is missing, so nothing was saved"))),
     }

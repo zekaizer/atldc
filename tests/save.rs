@@ -34,7 +34,13 @@ fn page(body: &str) -> Server {
         _ if path.starts_with("/rest/api/content/123/child/attachment?") => ok(json!({"results": [{}]})),
         "/download/attachments/123/gone.svg" => status(302, Value::Null).header("Location", "/login.action"),
         "/download/attachments/123/broken.svg" => status(500, Value::Null),
-        "/download/attachments/123/login.svg" => Reply { body: "<html>Log in</html>".to_owned(), ..ok(Value::Null) },
+        "/download/attachments/123/login.svg" => {
+            Reply { body: format!("<!DOCTYPE html><html><body>{SVG}Log in</body></html>"), ..ok(Value::Null) }
+        }
+        "/download/attachments/123/html.svg" => {
+            let text = "<foreignObject><html xmlns=\"http://www.w3.org/1999/xhtml\"/></foreignObject>";
+            Reply { body: format!("<svg xmlns=\"http://www.w3.org/2000/svg\">{text}</svg>"), ..ok(Value::Null) }
+        }
         _ if path.starts_with("/download/attachments/123/") => Reply { body: SVG.to_owned(), ..ok(Value::Null) },
         _ => status(404, Value::Null),
     })
@@ -221,17 +227,21 @@ fn the_name_of_an_image_is_encoded_in_its_url() {
 #[test]
 fn what_the_server_does_not_have_as_svg_stays_an_attachment() {
     let home = clean("gone");
-    let server = page(&[image("gone.svg"), image("a.svg"), image("login.svg")].concat());
+    let server = page(&[image("gone.svg"), image("a.svg"), image("login.svg"), image("html.svg")].concat());
     let out = save("gone", &server, "notes.md");
     done(&out);
     assert!(
-        out.stdout
-            .ends_with("\nImages: a.svg\nImages not saved, as only attached SVG files can be: gone.svg, login.svg\n"),
+        out.stdout.ends_with(
+            "\nImages: a.svg, html.svg\nImages not saved, as only attached SVG files can be: gone.svg, login.svg\n"
+        ),
         "{}",
         out.stdout
     );
     let markdown = fs::read_to_string(home.join("notes.md")).expect("Markdown");
-    assert_eq!(markdown, "![그림](attachment:gone.svg)\n\n![그림](a.svg)\n\n![그림](attachment:login.svg)\n");
+    assert_eq!(
+        markdown,
+        "![그림](attachment:gone.svg)\n\n![그림](a.svg)\n\n![그림](attachment:login.svg)\n\n![그림](html.svg)\n"
+    );
 }
 
 #[test]
