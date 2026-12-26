@@ -11,7 +11,7 @@ use url::form_urlencoded::byte_serialize;
 use crate::markdown::{
     Line, Part, Piece, Role, Shape, fence, heading_names, item, join, line, note, other_sign, quote, table,
 };
-use crate::model::{Align, Style};
+use crate::model::{Align, Style, pixels};
 use crate::{Converted, Lost};
 
 /// The Markdown of a Confluence page. An error is a body that is not well-formed, nested too deep or with too large tables.
@@ -234,15 +234,18 @@ fn style(name: &str) -> Option<Style> {
 
 /// How the text of an element is aligned.
 fn alignment(element: &Element) -> Option<Align> {
-    let align = match element.name.as_str() {
-        "center" => Some("center"),
-        _ => property(element, "text-align").or(element.attribute("align")),
-    };
-    match align?.trim() {
+    match text_align(element)? {
         "left" | "start" => Some(Align::Left),
         "center" => Some(Align::Center),
         "right" | "end" => Some(Align::Right),
         _ => None,
+    }
+}
+
+fn text_align(element: &Element) -> Option<&str> {
+    match element.name.as_str() {
+        "center" => Some("center"),
+        _ => property(element, "text-align").or(element.attribute("align")).map(str::trim),
     }
 }
 
@@ -839,7 +842,11 @@ impl Writer<'_> {
                 target = self.here(anchor);
                 name = anchor.to_owned();
             }
-            (Some(anchor), false) => target += &format!("#{anchor}"),
+            // The server puts the title of the page into the anchor.
+            (Some(anchor), false) if !anchor.is_empty() => {
+                self.lost.add("place in another page");
+                target += &format!("#{anchor}");
+            }
             _ => {}
         }
         self.start_link(line, &target);
@@ -1004,11 +1011,28 @@ impl Writer<'_> {
         if has("font-size") || element.name == "big" || element.name == "font" && attribute("size") {
             self.lost.add("text size");
         }
+        let is_indented =
+            property(element, "margin-left").is_some_and(|left| left.contains(|c| matches!(c, '1'..='9')));
+        if is_indented || text_align(element) == Some("justify") {
+            self.lost.add("alignment");
+        }
         match element.name.as_str() {
             "p" | "div" | "center" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
                 let align = alignment(element).filter(|align| *align != Align::Left);
                 if align.is_some() && align != self.alignment {
                     self.lost.add("alignment");
+                }
+            }
+            "img" | "ac:image" => {
+                let value = |name| element.attribute(name).or(element.attribute(&format!("ac:{name}")));
+                if value("width").or(value("height")).is_some() && value("width").and_then(pixels).is_none() {
+                    self.lost.add("image size");
+                }
+                if value("align").is_some() {
+                    self.lost.add("image layout");
+                }
+                if element.child("ri:attachment").is_some_and(|image| image.elements().next().is_some()) {
+                    self.lost.add("image of another page");
                 }
             }
             "ac:layout-section" => {
@@ -1024,15 +1048,14 @@ impl Writer<'_> {
             "ac:structured-macro"
             | "ac:macro"
             | "ac:link"
-            | "ac:image"
             | "ac:task-list"
             | "ac:task"
             | "ac:layout"
             | "ac:layout-cell" => {}
             name if name.contains(':') => self.lost.add(name),
             "a" | "abbr" | "bdi" | "big" | "blockquote" | "br" | "caption" | "code" | "dd" | "dl" | "dt" | "font"
-            | "hr" | "img" | "kbd" | "label" | "li" | "ol" | "pre" | "samp" | "span" | "table" | "td" | "th" | "tr"
-            | "tt" | "ul" | "wbr" => {}
+            | "hr" | "kbd" | "label" | "li" | "ol" | "pre" | "samp" | "span" | "table" | "td" | "th" | "tr" | "tt"
+            | "ul" | "wbr" => {}
             name if style(name).is_some() || element.children.iter().any(is_block) => {}
             name => self.lost.add(&format!("<{name}>")),
         }
@@ -1365,9 +1388,11 @@ mod tests {
             &format!("[x]({})", url.replace("DEV", "~kim")),
         );
         check("<ac:link ac:anchor=\"p 1\"><ac:link-body>x</ac:link-body></ac:link>", "[x](<#p 1>)");
-        check(
+        // The anchor of the server has the title of the page in it.
+        check_lost(
             "<ac:link ac:anchor=\"p\"><ri:page ri:content-title=\"A\" /><ac:link-body>x</ac:link-body></ac:link>",
             "[x](https://wiki.example.com/c/display/DEV/A#p)",
+            &[("place in another page", 1)],
         );
         check("<ac:link><ri:attachment ri:filename=\"a b.pdf\" /></ac:link>", "[a b.pdf](<attachment:a b.pdf>)");
         check_lost("<ac:link><ri:user ri:userkey=\"2c92\" /></ac:link>", "@2c92", &[("user link", 1)]);
@@ -1538,14 +1563,15 @@ mod tests {
             "<table><tbody><tr><td><img src=\"https://x.y/a.svg\" width=\"20.5px\"/></td></tr></tbody></table>",
             "|  |\n| --- |\n| ![\\|21](https://x.y/a.svg) |",
         );
-        check("<img src=\"https://x.y/a.png\" width=\"50%\" alt=\"A\"/>", "![A](https://x.y/a.png)");
         check(
             "<ac:image ac:title=\"Cap\"><ri:url ri:value=\"https://x.y/a.png\" /></ac:image>",
             "![](https://x.y/a.png \"Cap\")",
         );
-        check(
+        // This is the URL of a page.
+        check_lost(
             "<ac:image><ri:attachment ri:filename=\"a.png\"><ri:page ri:content-title=\"B\" /></ri:attachment></ac:image>",
             "![](https://wiki.example.com/c/display/DEV/B#attachment:a.png)",
+            &[("image of another page", 1)],
         );
         check("<img src=\"https://x.y/a.png\" alt=\"A\" title=\"T\"/>", "![A](https://x.y/a.png \"T\")");
         check_lost(
@@ -1672,6 +1698,30 @@ mod tests {
             &[("placeholder", 1), ("style", 1)],
         );
         check_lost("<ac:new-thing><p>a</p></ac:new-thing>", "a", &[("ac:new-thing", 1)]);
+    }
+
+    #[test]
+    fn sizes_and_places_that_markdown_has_not_are_counted() {
+        let image = |attributes: &str| format!("<ac:image {attributes}><ri:attachment ri:filename=\"a\" /></ac:image>");
+        check(&image("ac:width=\"9\" ac:height=\"9\""), "![|9](attachment:a)");
+        check_lost(&image("ac:height=\"250\""), "![](attachment:a)", &[("image size", 1)]);
+        check_lost(&image("ac:align=\"center\""), "![](attachment:a)", &[("image layout", 1)]);
+        check_lost(
+            "<img src=\"https://x.y/a\" width=\"50%\" align=\"right\"/><img src=\"https://x.y/a\" height=\"9\"/>",
+            "![](https://x.y/a)![](https://x.y/a)",
+            &[("image layout", 1), ("image size", 2)],
+        );
+        check("<p style=\"margin-left: 0.0px;\">a</p><p style=\"text-align: left;\">b</p>", "a\n\nb");
+        check_lost(
+            "<p style=\"margin-left: 30.0px;\">a</p><h2 style=\"text-align: justify;\">b</h2>",
+            "a\n\n## b",
+            &[("alignment", 2)],
+        );
+        check_lost(
+            "<table><tbody><tr><td style=\"text-align: justify;\">a</td><td><p align=\"justify\">b</p></td></tr></tbody></table>",
+            "|  |  |\n| --- | --- |\n| a | b |",
+            &[("alignment", 2)],
+        );
     }
 
     #[test]
