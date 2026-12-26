@@ -1482,6 +1482,36 @@
     ]
   },
   {
+    "name": "svg-files-that-were-attachments",
+    "markdown": "![](구조-a972ba7e8af82a61.svg) ![](b-0123456789abcdef.svg)\n\n![](0123456789abcdef.svg) ![](c-0123456789ABCDEF.svg)",
+    "storage": "<p><ac:image ac:width=\"40\"><ri:attachment ri:filename=\"구조-a972ba7e8af82a61.svg\" /></ac:image> <ac:image ac:width=\"40\"><ri:attachment ri:filename=\"b-c1c9a61861fca3ad.svg\" /></ac:image></p><p><ac:image ac:width=\"40\"><ri:attachment ri:filename=\"0123456789abcdef-945464d5be1fa0b2.svg\" /></ac:image> <ac:image ac:width=\"40\"><ri:attachment ri:filename=\"c-0123456789ABCDEF-ff531efba6f69aa5.svg\" /></ac:image></p>",
+    "lost": "",
+    "images": [
+      [
+        "구조-a972ba7e8af82a61.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>"
+      ],
+      [
+        "b-c1c9a61861fca3ad.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/><g/></svg>"
+      ],
+      [
+        "0123456789abcdef-945464d5be1fa0b2.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/><g a=\"1\"/></svg>"
+      ],
+      [
+        "c-0123456789ABCDEF-ff531efba6f69aa5.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/><g a=\"2\"/></svg>"
+      ]
+    ],
+    "files": {
+      "구조-a972ba7e8af82a61.svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>",
+      "b-0123456789abcdef.svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/><g/></svg>",
+      "0123456789abcdef.svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/><g a=\"1\"/></svg>",
+      "c-0123456789ABCDEF.svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/><g a=\"2\"/></svg>"
+    }
+  },
+  {
     "name": "svg-once-for-one-content",
     "markdown": "![](b.svg) <svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg> ![](c.svg)",
     "storage": "<p><ac:image ac:width=\"40\"><ri:attachment ri:filename=\"b-a972ba7e8af82a61.svg\" /></ac:image> <ac:image ac:width=\"40\"><ri:attachment ri:filename=\"b-a972ba7e8af82a61.svg\" /></ac:image> <ac:image ac:width=\"40\"><ri:attachment ri:filename=\"b-a972ba7e8af82a61.svg\" /></ac:image></p>",

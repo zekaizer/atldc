@@ -1109,9 +1109,13 @@ fn svg_path(url: &str) -> Option<String> {
 
 /// The name of an SVG file without its extension, with only such characters as no server and no URL changes. Jira takes
 /// no others in the name of an image than digits of ASCII and letters that Java has in one `char`.
+///
+/// Without the hash that `Drawing::new` puts at the end, so that a name does not grow each time a text is written.
 fn stem(path: &str) -> String {
     let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
-    let stem = name[..name.len() - ".svg".len()].chars();
+    let stem = &name[..name.len() - ".svg".len()];
+    let is_hash = |end: &str| end.len() == 16 && end.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    let stem = stem.rsplit_once('-').filter(|(_, end)| is_hash(end)).map_or(stem, |(start, _)| start).chars();
     let is_letter = |c: char| c.is_alphabetic() && !c.is_numeric() && c <= '\u{ffff}';
     let stem = stem.map(|c| if c.is_ascii_digit() || is_letter(c) || "-_".contains(c) { c } else { '-' });
     let stem: String = stem.collect();
