@@ -237,7 +237,10 @@ impl<'a> Client<'a> {
     }
 
     fn unreachable(&self, error: &ureq::Error) -> Failure {
-        Failure::new(Failure::OTHER, format!("cannot reach server {} at {}: {error}", self.server, self.base))
+        // The server can also need too long, as for a search that is too wide.
+        let is_late = matches!(error, ureq::Error::Timeout(_)) && !unconnected(error);
+        let problem = if is_late { "no answer from" } else { "cannot reach" };
+        Failure::new(Failure::OTHER, format!("{problem} server {} at {}: {error}", self.server, self.base))
     }
 
     fn not_accepted(&self) -> Failure {
