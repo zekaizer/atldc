@@ -47,8 +47,9 @@ impl Lost {
         self.0.is_empty()
     }
 
+    /// The name of a macro may have a line break.
     fn add(&mut self, what: &str) {
-        *self.0.entry(what.to_owned()).or_default() += 1;
+        *self.0.entry(what.replace(char::is_control, " ")).or_default() += 1;
     }
 }
 

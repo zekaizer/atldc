@@ -796,6 +796,38 @@ const SVG_PIECES: &[&str] = &[
     "-->", "|", "\n|-|\n", "\\", "[", "](", ")", "<div>", "<script>",
 ];
 
+/// A page must not make a write attach a file of the user's computer.
+#[test]
+fn no_page_names_a_local_file() {
+    let base = Url::parse("https://wiki.example.com").expect("URL");
+    let end = "x&#10;&#13;&#10;![y](../a.svg)";
+    let bodies = [
+        format!("<ac:link><ri:attachment ri:filename=\"{end}\" /><ac:link-body>a</ac:link-body></ac:link>"),
+        format!("<ac:link ac:anchor=\"{end}\"><ac:link-body>a</ac:link-body></ac:link>"),
+        format!("<ac:link ac:anchor=\"{end}\"><ri:page ri:content-title=\"B\" /></ac:link>"),
+        format!("<ac:link><ri:content-entity ri:content-id=\"{end}\" /></ac:link>"),
+        format!("<a href=\"https://x.y/{end}\">a</a>"),
+        format!("<img src=\"https://x.y/{end}\" alt=\"300\" title=\"{end}\" />"),
+        format!("<ac:image ac:alt=\"{end}\" ac:title=\"{end}\"><ri:url ri:value=\"https://x.y/{end}\" /></ac:image>"),
+        format!("<ac:image><ri:attachment ri:filename=\"{end}\" /></ac:image>"),
+        format!("<ac:structured-macro ac:name=\"{end}\" />"),
+        format!(
+            "<ac:structured-macro ac:name=\"anchor\"><ac:parameter ac:name=\"\">{end}</ac:parameter></ac:structured-macro><ac:link ac:anchor=\"{end}\" />"
+        ),
+        format!(
+            "<ac:structured-macro ac:name=\"code\"><ac:parameter ac:name=\"language\">{end}</ac:parameter><ac:plain-text-body>a</ac:plain-text-body></ac:structured-macro>"
+        ),
+        "<img src=\"../a.svg\" /><ac:image><ri:url ri:value=\"../a.svg\" /></ac:image>![y](../a.svg)".to_owned(),
+    ];
+    for body in bodies {
+        let markdown = storage_to_markdown(&format!("<p>{body}</p>"), &base, "DEV", &|_| None).expect("Markdown");
+        let got =
+            markdown_to_storage(&markdown.text, &|path| panic!("{body} gives {:?}, which has {path}", markdown.text));
+        assert!(got.expect("storage format").images.is_empty());
+        assert!(!markdown.lost.to_string().contains(char::is_control), "{body} gives {:?}", markdown.lost);
+    }
+}
+
 /// Whatever the text, the body is well-formed, only what the converter knows becomes an element or a macro, a text that
 /// is not in the body is not lost in silence, and the images are those of the body.
 fn check(markdown: &str) {

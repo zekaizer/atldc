@@ -381,7 +381,7 @@ fn bits(pieces: &[Piece], role: Role) -> Vec<(Bit<'_>, usize)> {
                 for (name, value) in [("src", target), ("alt", alt), ("title", title), ("width", &width)] {
                     if !value.is_empty() {
                         // In a cell this backslash would escape that of the bar.
-                        let value = escape_xml(value.as_str()).replace("\\|", "\\&#124;");
+                        let value = escape_xml(one_line(value)).replace("\\|", "\\&#124;");
                         tag += &format!(" {name}=\"{value}\"");
                     }
                 }
@@ -917,8 +917,14 @@ fn is_mail_end(rest: &[char]) -> bool {
     host > 0 && rest.get(host) == Some(&'>')
 }
 
+/// A line break in a target would end it, so that the rest is Markdown that the page has chosen.
+fn one_line(text: &str) -> String {
+    text.replace(char::is_control, " ")
+}
+
 /// The target of a link or an image between its brackets.
 fn target(url: &str, title: &str) -> String {
+    let (url, title) = (one_line(url), one_line(title));
     let text = |text: &str, marks: &str| {
         let chars = text.chars().collect::<Vec<_>>();
         let mut escaped = String::new();
@@ -934,10 +940,9 @@ fn target(url: &str, title: &str) -> String {
         }
         escaped
     };
-    let is_bare =
-        !url.is_empty() && !url.starts_with('<') && !url.contains(|c: char| " ()".contains(c) || c.is_control());
-    let url = if is_bare { text(url, "") } else { format!("<{}>", text(url, "<>")) };
-    if title.is_empty() { url } else { format!("{url} \"{}\"", text(title, "\"")) }
+    let is_bare = !url.is_empty() && !url.starts_with('<') && !url.contains([' ', '(', ')']);
+    let url = if is_bare { text(&url, "") } else { format!("<{}>", text(&url, "<>")) };
+    if title.is_empty() { url } else { format!("{url} \"{}\"", text(&title, "\"")) }
 }
 
 fn code(text: &str) -> String {
