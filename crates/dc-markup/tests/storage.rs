@@ -48,6 +48,14 @@ fn every_form_has_its_storage_format() {
     assert!(wrong.is_empty(), "{wrong}");
 }
 
+/// Graphviz writes such an instruction for its attribute `stylesheet`. A page shows the image without the styles.
+#[test]
+fn the_stylesheet_of_an_svg_is_lost() {
+    let file = "<?xml-stylesheet href=\"a.css\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\"/>";
+    let got = markdown_to_storage("![](a.svg)", &|_| Some(file.to_owned())).expect("storage format");
+    assert_eq!((got.images.len(), got.lost.to_string().as_str()), (1, "SVG external reference"));
+}
+
 /// The Markdown of a body, and the body that this Markdown gives.
 fn again(storage: &str) -> (String, String) {
     let base = Url::parse("https://wiki.example.com").expect("URL");
