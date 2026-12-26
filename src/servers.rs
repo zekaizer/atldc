@@ -179,9 +179,13 @@ fn config_path() -> Result<PathBuf, String> {
     Ok(dir.ok_or("neither XDG_CONFIG_HOME nor HOME is set")?.join("atldc/config.toml"))
 }
 
-/// Leaves out the source line that the error's own Display quotes: it can hold a token.
+/// Leaves out the source line that the error's own Display quotes, and a string in its message: they can hold a token.
 fn describe(path: &Path, text: &str, error: &toml::de::Error) -> String {
     let at = error.span().and_then(|span| text.get(..span.start));
     let line = at.map_or(String::new(), |before| format!(" line {}", before.matches('\n').count() + 1));
-    format!("{}{line}: {}", path.display(), error.message())
+    let message = match error.message().split_once('"') {
+        Some((before, rest)) => rest.rsplit_once('"').map(|(_, after)| format!("{before}\"...\"{after}")),
+        None => None,
+    };
+    format!("{}{line}: {}", path.display(), message.as_deref().unwrap_or(error.message()))
 }

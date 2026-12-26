@@ -271,6 +271,17 @@ fn a_config_error_does_not_print_values() {
     let out = atldc("leak", Some(&config), &["read", "issue", "show", "PROJ-1"]);
     refused(&out, &["token", "line 5"]);
     assert!(!out.stderr.contains("s3cret"), "stderr: {}", out.stderr);
+
+    // The token in the place of another value.
+    for (config, reason) in [
+        ("[servers.lab]\njira = \"s3cret-value\"\n", "relative URL"),
+        ("[servers.lab]\nread_only = \"s3cret \\\"value\\\"\"\n", "expected a boolean"),
+        ("[servers]\nlab = \"s3cret-value\"\n", "invalid type"),
+    ] {
+        let out = atldc("leak", Some(config), &["read", "issue", "show", "PROJ-1"]);
+        refused(&out, &["line 2", reason]);
+        assert!(!out.stderr.contains("s3cret") && !out.stderr.contains("value"), "stderr: {}", out.stderr);
+    }
 }
 
 #[test]
