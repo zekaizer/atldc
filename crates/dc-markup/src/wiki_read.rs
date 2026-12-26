@@ -37,6 +37,9 @@ const LIST_LEVELS: usize = 10;
 /// The macros of other servers whose names stand for a macro wherever they are.
 const MACROS: &[&str] = &["info", "tip", "note", "warning", "expand", "status", "section", "column", "excerpt"];
 
+/// The bytes in the name of a heading or an anchor. Each link has the name, so many links to a long one would be too much.
+const LONGEST: usize = 200;
+
 struct Reader<'t> {
     text: &'t [char],
     /// The places of the end tags of each macro.
@@ -1441,7 +1444,7 @@ fn shown(name: &str) -> Option<String> {
     }
     shown += rest;
     let is_safe = |name: &str| !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || "-_.".contains(c));
-    [shown, name.replace(char::is_whitespace, "")].into_iter().find(|name| is_safe(name))
+    [shown, name.replace(char::is_whitespace, "")].into_iter().find(|name| is_safe(name) && name.len() <= LONGEST)
 }
 
 fn resolve(
@@ -1457,6 +1460,11 @@ fn resolve(
                 let key = key(&name);
                 let to = match (anchors.get(&key), headings.get(&key)) {
                     (Some(name), _) => Target::Anchor(name.clone()),
+                    (_, Some((text, _))) if text.len() > LONGEST => {
+                        lost.add("link to a long heading");
+                        resolved.extend(content);
+                        continue;
+                    }
                     (_, Some((text, earlier))) => Target::Heading { text: text.clone(), earlier: *earlier },
                     _ => {
                         lost.add("link to a missing heading");

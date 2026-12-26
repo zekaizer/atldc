@@ -188,7 +188,7 @@
   {
     "name": "table",
     "wiki": "||a||b||\n|c|d|\n|e|",
-    "markdown": "| a | b |\n| --- | --- |\n| c | d |\n| e |  |",
+    "markdown": "| a | b |\n| --- | --- |\n| c | d |\n| e |",
     "lost": ""
   },
   {

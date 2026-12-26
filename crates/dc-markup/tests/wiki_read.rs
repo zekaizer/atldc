@@ -102,6 +102,20 @@ fn no_text_names_a_local_file() {
     }
 }
 
+/// A small text cannot fill the memory of the caller.
+#[test]
+fn the_markdown_is_not_much_longer() {
+    let many = 3_000;
+    for wiki in [
+        format!("{}|\n{}", "|a".repeat(many), "|a|\n".repeat(many)),
+        format!("h1. {}\n{}", "-".repeat(12_000) + "a", "[b|#a]\n".repeat(many)),
+        format!("{{anchor:{}a}}b\n{}", "-".repeat(12_000), "[b|#a]\n".repeat(many)),
+    ] {
+        let markdown = wiki_to_markdown(&wiki, &|_| None).text;
+        assert!(markdown.len() < 10 * wiki.len(), "{} become {}: {}", wiki.len(), markdown.len(), &wiki[..40]);
+    }
+}
+
 const PIECES: &str = "{quote} {code} {code:java} {color:red} {color} {anchor:x} {noformat} {panel:title=t} {panel} {foo} \
     {foo:a=b} { } {{ }} {*} {_} {-} * ** _ - + ^ ~ ~~ ?? ` `` [ ] [w|https://a.b] [w|#x] [^f.txt] [~u] | || ! !a.png! \
     !a.png|width=3! !https://a.b/c.png! !a.svg! ![w](a.svg) ]](a.svg) \\ \\\\ &#42; &amp; & ; : $ (x) :) --- ---- https://a.b https://a.b/c_d file: \

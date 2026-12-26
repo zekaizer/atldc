@@ -1176,10 +1176,11 @@ pub(crate) fn table(mut rows: Vec<Vec<String>>, columns: &[Option<Align>]) -> St
     {
         cell.insert(0, '\\');
     }
-    let line = |mut cells: Vec<String>| {
-        cells.resize(columns.len(), String::new());
-        format!("| {} |", cells.join(" | "))
-    };
+    // The parser fills the other rows. Doing so here would make a very long text of a small table.
+    if let Some(header) = rows.first_mut() {
+        header.resize(columns.len(), String::new());
+    }
+    let line = |cells: Vec<String>| format!("| {} |", cells.join(" | "));
     let rule = columns.iter().map(|align| match align {
         None => "---",
         Some(Align::Left) => ":--",

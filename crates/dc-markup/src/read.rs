@@ -1657,7 +1657,7 @@ mod tests {
     fn tables() {
         check(
             "<table><colgroup><col/></colgroup><thead><tr><th>A</th><th><p>B</p></th></tr></thead><tbody><tr><td>a|b</td><td><p>c</p><p>d</p></td></tr><tr><td/></tr></tbody></table>",
-            "| A | B |\n| --- | --- |\n| a\\|b | c<br>d |\n|  |  |",
+            "| A | B |\n| --- | --- |\n| a\\|b | c<br>d |\n|  |",
         );
         check("<table><tbody><tr><th>A</th><td>1</td></tr></tbody></table>", "|  |  |\n| --- | --- |\n| **A** | 1 |");
         check(
