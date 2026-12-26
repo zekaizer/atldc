@@ -154,13 +154,16 @@ fn issue() -> Value {
     json!({
         "key": "PROJ-1",
         "names": {"summary": "Summary", "status": "Status", "assignee": "Assignee", "customfield_10001": "Epic Link",
-                  "customfield_10002": "Team", "customfield_10003": "Odd", "customfield_10004": "개발", "customfield_10005": "순위", "resolution": "Resolution", "labels": "Labels",
+                  "customfield_10002": "Team", "customfield_10003": "Odd", "customfield_10004": "개발", "customfield_10005": "순위", "customfield_10006": "Sprint", "resolution": "Resolution", "labels": "Labels",
                   "issuelinks": "Linked Issues", "description": "Description", "comment": "Comment"},
         "schema": {
             "customfield_10001": {"type": "any", "custom": "com.pyxis.greenhopper.jira:gh-epic-link"},
             "customfield_10004": {"custom": "com.atlassian.jira.plugins.jira-development-integration-plugin:devsummary"},
             "customfield_10005": {"custom": "com.pyxis.greenhopper.jira:gh-lexo-rank"}},
         "fields": {
+            "customfield_10006": [
+                "com.atlassian.greenhopper.service.sprint.Sprint@5bbe[id=1,rapidViewId=1,state=CLOSED,name=Sprint 1, a,startDate=<null>,goal=x]",
+                "com.atlassian.greenhopper.service.sprint.Sprint@6bbe[id=2,rapidViewId=1,state=ACTIVE,name=Sprint 2,startDate=<null>,goal=<null>]"],
             "customfield_10004": "{summaryBean=com.atlassian.SummaryBean@57c83bae[]}", "customfield_10005": "0|i0006v:",
             "summary": "Login fails", "status": {"name": "Open", "id": "1"}, "assignee": kim, "resolution": null,
             "labels": ["a", "b"], "customfield_10001": "PROJ-9", "customfield_10002": {"value": "Core", "id": "7"},
@@ -239,6 +242,7 @@ Labels: a, b
 Epic Link: PROJ-9
 Linked Issues: blocks PROJ-3 Release, is blocked by PROJ-4 Fix
 Odd: (only in --json)
+Sprint: Sprint 1, a (CLOSED), Sprint 2 (ACTIVE)
 Team: Core
 
 Description (Jira wiki markup):

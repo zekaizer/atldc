@@ -133,6 +133,7 @@ pub fn show_text(client: &Client<'_>, issue: &Value) -> String {
 fn plain(value: &Value) -> Option<String> {
     match value {
         Value::Null => None,
+        Value::String(text) if text.starts_with(SPRINT) => Some(sprint(text).unwrap_or_else(|| text.clone())),
         Value::String(text) => Some(text.trim_end().replace("\r\n", "\n")).filter(|text| !text.is_empty()),
         Value::Array(items) => {
             Some(items.iter().filter_map(plain).collect::<Vec<_>>().join(", ")).filter(|text| !text.is_empty())
@@ -140,6 +141,16 @@ fn plain(value: &Value) -> Option<String> {
         Value::Object(_) => Some(object(value).unwrap_or_else(|| "(only in --json)".to_owned())),
         other => Some(other.to_string()),
     }
+}
+
+/// Jira 9.12 sends a sprint as the text that Java makes of the object.
+const SPRINT: &str = "com.atlassian.greenhopper.service.sprint.Sprint@";
+
+fn sprint(text: &str) -> Option<String> {
+    let (_, rest) = text.split_once("state=")?;
+    let (state, rest) = rest.split_once(",name=")?;
+    let (name, _) = rest.split_once(",startDate=")?;
+    Some(format!("{name} ({state})"))
 }
 
 fn object(value: &Value) -> Option<String> {
