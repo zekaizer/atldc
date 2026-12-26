@@ -18,7 +18,9 @@ use crate::{Converted, Lost};
 /// `attachments` are the names of those that the issue has: `[^a-z]` is a link only if one is called `a-z`. `file` gives
 /// the relative path of the file that has an attached image, by its name. The others stay attachments.
 ///
-/// No text becomes a format or a link, so `markdown_to_wiki` makes the same text of it, without what is lost.
+/// No text becomes a format or a link. A tag that the server does not know, such as `{status}`, is text, as the server
+/// shows it, but a macro of another server if it has a line of its own or a parameter. An icon becomes a character, and
+/// the one in `f(x)` stays text, although the server shows it.
 pub fn wiki_to_markdown(wiki: &str, attachments: &[&str], file: &dyn Fn(&str) -> Option<String>) -> Converted {
     let mut lost = Lost::default();
     let is_bad = |c: char| (c.is_control() && !matches!(c, '\t' | '\n')) || matches!(c, '\u{fffe}' | '\u{ffff}');

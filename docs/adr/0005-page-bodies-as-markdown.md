@@ -46,8 +46,9 @@ table of contents, only on the server, and Markdown has no colours and no merged
 
 - An agent that edits a body can send the Markdown, but what the `simplified` list names is then
   gone from the server. To keep it, the agent needs the stored body from `--json`.
-- Each new element of Confluence and each unknown macro of Jira appears in the list until atldc knows
-  it.
+- Each new element of Confluence appears in the list until atldc knows it. In Jira a tag that it does
+  not know is text, as Jira shows it, because `/orders/{status}` has the same form. It is a macro, and
+  in the list, only on a line of its own or with a parameter such as `{status:colour=Red}`.
 - A Jira field can be set up to show its text without markup. atldc reads that as wiki markup too.
 
 ## Alternatives rejected
