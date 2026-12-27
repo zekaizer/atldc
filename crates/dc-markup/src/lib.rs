@@ -8,6 +8,7 @@ mod model;
 mod parse;
 mod raster;
 mod read;
+mod source;
 mod storage;
 mod svg;
 mod wiki;
@@ -18,6 +19,7 @@ use std::fmt;
 
 pub use raster::has_image_ending;
 pub use read::storage_to_markdown;
+pub use source::{CodeBlock, source, with_source};
 pub use storage::markdown_to_storage;
 pub use svg::is_image;
 pub use wiki::markdown_to_wiki;
