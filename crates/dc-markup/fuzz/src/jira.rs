@@ -5,9 +5,9 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
-use dc_markup::{Body, has_image_ending, markdown_to_storage, markdown_to_wiki, wiki_to_markdown};
+use dc_markup::{Body, CodeBlock, Files, markdown_to_storage, markdown_to_wiki, wiki_to_markdown, with_source};
 
-use crate::check::{body_has, file, is_named, once, strict, text};
+use crate::check::{DRAWING, body_has, diagrams_stay, file, is_named, once, saved, strict, text};
 use crate::known;
 use crate::shown::{Place, letters};
 use crate::tree::Node;
@@ -120,21 +120,28 @@ pub fn settles(wiki: &str) {
     panic!("not the same\n{wiki}\n---\n{markdown}\n---\n{first}\n---\n{again}\n---\n{second}\n---\n{last}");
 }
 
-/// The path of a file in the Markdown is the one that the reader got, and there is no other.
-pub fn files_stay(wiki: &str) {
-    let (given, asked) = (RefCell::new(HashSet::new()), RefCell::new(HashSet::new()));
-    let path_of = |name: &str| {
-        let path = has_image_ending(name).then(|| format!("img/{name}"))?;
-        given.borrow_mut().insert(path.clone());
-        Some(path)
+/// `diagrams_stay` for an issue.
+pub fn diagrams_of_an_issue_stay(markdown: &str) {
+    let read = |body: &Body, files: Files<'_>| {
+        let names: Vec<_> = body.images.iter().map(|image| image.name.as_str()).collect();
+        Some(wiki_to_markdown(&body.text, &names, files).text)
     };
-    let markdown = wiki_to_markdown(wiki, ATTACHMENTS, &path_of).text;
+    diagrams_stay(markdown, &|markdown, draw| markdown_to_wiki(markdown, &file, draw).ok(), &read);
+}
+
+/// The path of each file in the Markdown is among those that the reader names, and there is no other.
+pub fn files_stay(wiki: &str) {
+    let asked = RefCell::new(HashSet::new());
+    let drawn = with_source(DRAWING, &CodeBlock { info: "a".to_owned(), text: "b\n".to_owned() }).expect("SVG");
+    let got = wiki_to_markdown(wiki, ATTACHMENTS, &|name| saved(name, &drawn));
+    let given: HashSet<_> = got.files.iter().map(|name| format!("img/{name}")).collect();
+    let markdown = got.text;
     let ask = |path: &str| {
         asked.borrow_mut().insert(path.to_owned());
         file(path)
     };
     let body = markdown_to_wiki(&markdown, &ask, &|_| None).unwrap_or_else(|e| panic!("{e}\n{wiki}\n---\n{markdown}"));
-    let (given, asked) = (given.into_inner(), asked.into_inner());
+    let asked = asked.into_inner();
     // The parser drops a note that only the note itself refers to, with the images in it.
     let is_right = given == asked || asked.is_subset(&given) && body.lost.to_string().contains("unused footnote");
     assert!(is_right, "asks for {asked:?}, not {given:?}\n{wiki}\n---\n{markdown}");

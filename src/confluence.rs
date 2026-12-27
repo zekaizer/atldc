@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use dc_markup::{Converted, Image, storage_to_markdown};
+use dc_markup::{Converted, Files, Image, storage_to_markdown};
 use percent_encoding::percent_decode_str;
 use serde_json::{Value, json};
 use url::Url;
@@ -149,7 +149,7 @@ fn stored(page: &Value) -> &str {
     page["body"]["storage"]["value"].as_str().unwrap_or("")
 }
 
-fn markdown(client: &Client<'_>, page: &Value, image: &dyn Fn(&str) -> Option<String>) -> Result<Converted, String> {
+fn markdown(client: &Client<'_>, page: &Value, image: Files<'_>) -> Result<Converted, String> {
     storage_to_markdown(stored(page), client.base, page["space"]["key"].as_str().unwrap_or(""), image)
 }
 

@@ -2,11 +2,11 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File};
+use std::fs;
 use std::io::{ErrorKind, Write};
 use std::path::Path;
 
-use dc_markup::{Converted, has_image_ending, is_image};
+use dc_markup::{Converted, File, Files, has_image_ending, is_image};
 
 use crate::http::Failure;
 
@@ -30,9 +30,9 @@ pub fn save(
     what: &str,
     file: &Path,
     download: impl Fn(&str) -> Result<Option<Vec<u8>>, Failure>,
-    convert: impl Fn(&dyn Fn(&str) -> Option<String>) -> Result<Converted, String>,
+    convert: impl Fn(Files<'_>) -> Result<Converted, String>,
 ) -> Result<String, Failure> {
-    let convert = |image: &dyn Fn(&str) -> Option<String>| {
+    let convert = |image: Files<'_>| {
         convert(image).map_err(|e| failed(format!("cannot convert the body: {e}; --json has the original")))
     };
     let names = RefCell::new(BTreeSet::new());
@@ -47,8 +47,10 @@ pub fn save(
             None => left.push(name.replace(char::is_control, " ")),
         }
     }
-    let markdown = convert(&|name| images.contains_key(name).then(|| name.to_owned()))?;
+    let markdown = convert(&|name| images.get(name).map(|content| File { path: name.to_owned(), content }))?;
     let format = format(&markdown);
+    images.retain(|name, _| markdown.files.contains(name));
+    let blocks: Vec<_> = markdown.as_code.into_iter().collect();
 
     let folder = file.parent().unwrap_or(Path::new(""));
     let mut all: Vec<_> = images.into_iter().map(|(name, content)| (folder.join(name), content)).collect();
@@ -68,7 +70,8 @@ pub fn save(
     let mut out = format!("\n{what} ({format}): saved to {}\n", file.display());
     let not_saved = "Images not saved, as only attached SVG, PNG, JPEG, GIF, WebP and BMP files up to 64 MB with a valid \
                      file name can be";
-    for (what, names) in [("Images", saved), (not_saved, left)] {
+    let as_blocks = "Images saved as the code blocks that they are drawn from";
+    for (what, names) in [("Images", saved), (as_blocks, blocks), (not_saved, left)] {
         if !names.is_empty() {
             out += &format!("{what}: {}\n", names.join(", "));
         }
@@ -111,7 +114,7 @@ fn place<'a>(path: &'a Path, content: &[u8], made: &mut Vec<&'a Path>) -> Result
     let mut number = 0;
     let (part, file) = loop {
         let part = path.with_file_name(format!(".atldc-{}-{number}", std::process::id()));
-        match File::create_new(&part) {
+        match fs::File::create_new(&part) {
             // Of an atldc that was killed, or of one in another container.
             Err(e) if e.kind() == ErrorKind::AlreadyExists => number += 1,
             file => break (part, file),

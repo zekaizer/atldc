@@ -1303,11 +1303,15 @@ pub(crate) fn heading_names(headings: &[String]) -> Vec<String> {
     headings.iter().zip(slugs(headings)).map(name).collect()
 }
 
-pub(crate) fn fence(language: &str, code: &str) -> String {
-    let ticks = "`".repeat(longest_ticks(code).max(2) + 1);
-    // A backtick cannot be there, and the others would start an escape.
-    let language = if language.contains(['`', '\\', '&', '\n', '\r']) { "" } else { language };
-    format!("{ticks}{language}\n{code}\n{ticks}")
+/// Each line of `text` ends with a line feed.
+pub(crate) fn fence(info: &str, text: &str) -> String {
+    // The info string after backticks cannot have one.
+    let (mark, space) = if info.contains('`') { ('~', " ") } else { ('`', "") };
+    let longest = text.split(|c| c != mark).map(str::len).max().unwrap_or_default();
+    let marks = mark.to_string().repeat(longest.max(2) + 1);
+    let info = info.trim().replace('\\', "\\\\").replace('&', "&amp;").replace('\n', "&#10;").replace('\r', "&#13;");
+    let end = if text.is_empty() || text.ends_with('\n') { "" } else { "\n" };
+    format!("{marks}{space}{info}\n{text}{end}{marks}")
 }
 
 pub(crate) fn quote(text: &str) -> String {

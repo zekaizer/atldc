@@ -4,7 +4,10 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
-use dc_markup::{Body, Image, has_image_ending, is_image, markdown_to_storage, storage_to_markdown};
+use dc_markup::{
+    Body, CodeBlock, Draw, File, Files, Image, has_image_ending, is_image, markdown_to_storage, source,
+    storage_to_markdown, with_source,
+};
 use url::Url;
 
 use crate::known;
@@ -390,18 +393,60 @@ pub fn settles(storage: &str) {
     same(&format!("{storage}\n---\n{first}"), &before, "", &second, &after);
 }
 
-/// The path of a file in the Markdown is the one that the reader got, and there is no other, also not in what is known to
-/// change.
+pub const DRAWING: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\"/>";
+
+/// The file of an attached image. Each SVG is drawn from a code block.
+pub fn saved<'a>(name: &str, drawn: &'a str) -> Option<File<'a>> {
+    let content = if name.ends_with(".svg") { drawn } else { "" };
+    has_image_ending(name).then(|| File { path: format!("img/{name}"), content: content.as_bytes() })
+}
+
+/// A code block that became an image comes back as it was. `write` and `read` are the converters of one server.
+pub fn diagrams_stay(
+    markdown: &str,
+    write: &dyn Fn(&str, Draw<'_>) -> Option<Body>,
+    read: &dyn Fn(&Body, Files<'_>) -> Option<String>,
+) {
+    let blocks = |body: &Body| -> HashSet<CodeBlock> {
+        body.images
+            .iter()
+            .filter(|image| image.name.ends_with(".svg"))
+            .filter_map(|image| source(&image.content))
+            .collect()
+    };
+    // A page has `text` for a block without a language.
+    let draw: Draw<'_> = &|block| match block.language() {
+        "" | "text" => None,
+        _ if block.text.contains("https") => Some(Err("https".to_owned())),
+        _ => Some(Ok(DRAWING.to_owned())),
+    };
+    let Some(body) = write(markdown, draw) else { return };
+    let file = |name: &str| {
+        let image = body.images.iter().find(|image| image.name == name)?;
+        Some(File { path: name.to_owned(), content: &image.content })
+    };
+    let Some(again) = read(&body, &file) else { return };
+    let Some(second) = write(&again, draw) else { return };
+    let (before, after) = (blocks(&body), blocks(&second));
+    assert!(before == after, "{before:?} are now {after:?}\n{markdown}\n---\n{}\n---\n{again}", body.text);
+}
+
+/// `diagrams_stay` for a page.
+pub fn diagrams_of_a_page_stay(markdown: &str) {
+    let base = Url::parse("https://wiki.example.com").expect("URL");
+    let read = |body: &Body, files: Files<'_>| Some(storage_to_markdown(&body.text, &base, "DEV", files).ok()?.text);
+    diagrams_stay(markdown, &|markdown, draw| markdown_to_storage(markdown, &file, draw).ok(), &read);
+}
+
+/// The path of each file in the Markdown is among those that the reader names, and there is no other, also not in what is
+/// known to change.
 pub fn files_stay(storage: &str) {
     let Some(nodes) = parse(storage, DEEPEST) else { return };
-    let (given, asked) = (RefCell::new(HashSet::new()), RefCell::new(HashSet::new()));
+    let asked = RefCell::new(HashSet::new());
     let base = Url::parse("https://wiki.example.com").expect("URL");
-    let path_of = |name: &str| {
-        let path = has_image_ending(name).then(|| format!("img/{name}"))?;
-        given.borrow_mut().insert(path.clone());
-        Some(path)
-    };
-    let Ok(got) = storage_to_markdown(storage, &base, "DEV", &path_of) else { return };
+    let drawn = with_source(DRAWING, &CodeBlock { info: "a".to_owned(), text: "b\n".to_owned() }).expect("SVG");
+    let Ok(got) = storage_to_markdown(storage, &base, "DEV", &|name| saved(name, &drawn)) else { return };
+    let given: HashSet<_> = got.files.iter().map(|name| format!("img/{name}")).collect();
     let ask = |path: &str| {
         asked.borrow_mut().insert(path.to_owned());
         file(path)
@@ -409,7 +454,7 @@ pub fn files_stay(storage: &str) {
     if markdown_to_storage(&got.text, &ask, &|_| None).is_err() {
         return;
     }
-    let (given, asked) = (given.into_inner(), asked.into_inner());
+    let asked = asked.into_inner();
     let is_right = given == asked || asked.is_subset(&given) && known::changes(&nodes);
     assert!(is_right, "asks for {asked:?}, not {given:?}\n{storage}\n---\n{}", got.text);
 }

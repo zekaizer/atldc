@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::thread;
 
+use dc_markup::{CodeBlock, with_source};
 use serde_json::{Value, json};
 
 use common::{Out, Reply, Server, call, configure, done, failed, home, lab, ok, run, status};
@@ -119,6 +120,29 @@ Images: docs/new/a.png, docs/new/구조 도.svg
     let sent = run("page", &lab(&server), &args);
     done(&sent);
     assert!(sent.stdout.contains("\nAttachments: 구조-도-"), "{}", sent.stdout);
+}
+
+#[test]
+fn a_diagram_is_saved_as_its_code_block() {
+    let block = CodeBlock { info: "mermaid".to_owned(), text: "flowchart LR\n  가 --> 나\n".to_owned() };
+    let drawn = with_source(SVG, &block).expect("SVG");
+    let home = clean("diagram");
+    let in_text = format!("<p>in {}", &image("b.svg")[3..]);
+    let body = [image("a.svg"), image("b.svg"), in_text, image("c.svg")].concat();
+    let server = page_with(&body, move |path| {
+        let content = if path.contains("c.svg") { SVG } else { &drawn };
+        path.starts_with("/download/").then(|| Reply { body: content.into(), ..ok(Value::Null) })
+    });
+    let out = save("diagram", &server, "notes.md");
+    done(&out);
+    let names = "Images: b.svg, c.svg\nImages saved as the code blocks that they are drawn from: a.svg, b.svg\n";
+    assert!(out.stdout.ends_with(&format!("): saved to notes.md\n{names}")), "{}", out.stdout);
+    let fence = "```mermaid\nflowchart LR\n  가 --> 나\n```";
+    assert_eq!(
+        fs::read_to_string(home.join("notes.md")).expect("Markdown"),
+        format!("{fence}\n\n{fence}\n\nin ![그림](b.svg)\n\n![그림](c.svg)\n")
+    );
+    assert_eq!(files(&home), ["b.svg", "c.svg", "notes.md"]);
 }
 
 #[test]
