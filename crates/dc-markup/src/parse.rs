@@ -161,17 +161,27 @@ fn keep_text(source: &str, mark: &str) -> String {
     let used = references(root);
     let lines: Vec<usize> = std::iter::once(0).chain(source.match_indices('\n').map(|(end, _)| end + 1)).collect();
     let (mut text, mut done) = (String::new(), 0);
-    for node in root.descendants() {
-        let node = node.data();
+    let mut kept: Option<Node<'_>> = None;
+    for item in root.descendants() {
+        let node = item.data();
         let NodeValue::LinkReferenceDefinition(definition) = &node.value else { continue };
-        let is_unused = !used.contains(&definition.normalized_label)
-            && !matches!(definition.url.as_str(), "" | "#")
-            && scheme(&definition.url).is_none_or(|scheme| scheme == "svg");
+        let is_unused = !used.contains(&definition.normalized_label) && !matches!(definition.url.as_str(), "" | "#");
+        let is_text = is_unused && scheme(&definition.url).is_none_or(|scheme| scheme == "svg");
         let has_mark = definition.title.contains(mark) || definition.url.find(mark).is_some_and(|place| place > 0);
-        if is_unused || has_mark {
-            let place = lines[node.sourcepos.start.line - 1] + node.sourcepos.start.column - 1;
+        let start = lines[node.sourcepos.start.line - 1];
+        let place = start + node.sourcepos.start.column - 1;
+        let is_behind_text = kept.zip(item.previous_sibling()).is_some_and(|(kept, before)| before.same_node(kept));
+        if is_text || has_mark {
             text.extend([&source[done..place], "\\"]);
             done = place;
+            kept = Some(item);
+        } else if is_behind_text && is_unused {
+            // It goes on with the paragraph, like `[link]: https://…` in a list of names and values.
+            kept = Some(item);
+        } else if is_behind_text {
+            // A definition cannot start inside a paragraph, so a blank line in the same quotes ends the text before it.
+            text.extend([&source[done..start], source[start..place].trim_end(), "\n"]);
+            done = start;
         }
     }
     text + &source[done..]
@@ -881,12 +891,24 @@ impl Parser<'_> {
     }
 
     fn link(&mut self, node: Node<'_>, link: &NodeLink, content: &mut Content) {
-        let line = self.inlines(node);
-        let url = self.clean(&link.url);
+        let mut line = self.inlines(node);
+        let mut url = self.clean(&link.url);
+        // A bare address takes all letters behind it, but a port ends where its digits do.
+        let mut rest = String::new();
+        if let [Inline::Text(shown)] = &mut line[..]
+            && let Some(end) = port_end(&url)
+            && shown.ends_with(&url[end..])
+        {
+            rest = url.split_off(end);
+            shown.truncate(shown.len() - rest.len());
+        }
         match self.target(&url) {
             Ok((to, name)) => {
                 let line = if line.is_empty() { vec![Inline::Text(name)] } else { self.unlinked(line) };
                 content.push(Inline::Link { to, title: self.clean(&link.title), content: line });
+                if !rest.is_empty() {
+                    content.push(Inline::Text(rest));
+                }
             }
             // `<std::string>` is a link by the rules of Markdown.
             Err(_) if in_angle_brackets(node, link) => {
@@ -920,6 +942,9 @@ impl Parser<'_> {
     /// With what a link shows that has no text of its own. An error is what is lost with the link.
     fn target(&mut self, url: &str) -> Result<(Target, String), String> {
         if let Some(name) = url.strip_prefix('#') {
+            // Browsers and tools for tables of contents write a heading of other letters than ASCII as `#%EC%84%A4`.
+            let decoded = String::from_utf8(percent_decoded(name)).unwrap_or_default();
+            let name = if self.targets.contains_key(name) { name } else { &decoded };
             return match self.targets.get(name) {
                 Some(Some((text, earlier))) => {
                     Ok((Target::Heading { text: text.clone(), earlier: *earlier }, text.clone()))
@@ -1155,6 +1180,19 @@ fn stem(path: &str) -> String {
 
 fn scheme(url: &str) -> Option<String> {
     url.split_once(':').map(|(scheme, _)| scheme.to_ascii_lowercase()).filter(|scheme| is_scheme(scheme))
+}
+
+/// Where the port of an address ends that has letters of a language behind it.
+fn port_end(url: &str) -> Option<usize> {
+    // With another scheme there is no link, and all of the address stays text.
+    scheme(url).filter(|scheme| SCHEMES.contains(&scheme.as_str()))?;
+    let start = url.find("://")? + 3;
+    let host = url[start..].split(['/', '?', '#']).next()?;
+    let (_, port) = host.rsplit_once(':')?;
+    let rest = port.trim_start_matches(|c: char| c.is_ascii_digit());
+    // The colon can also be in a password or an IPv6 address.
+    let is_text = rest.len() < port.len() && !rest.is_ascii() && !rest.contains(['@', ']']);
+    is_text.then_some(start + host.len() - rest.len())
 }
 
 /// A single letter is the drive of a Windows path.

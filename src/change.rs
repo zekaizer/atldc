@@ -191,14 +191,14 @@ impl Printer<'_> {
                 let attachments: Vec<Value> = images.collect();
                 let preview =
                     json!({"server": name, "request": request, "attachments": attachments, "simplified": simplified});
-                format!("{preview}\n")
+                crate::json_line(&preview)
             }
             (None, false) => {
                 let first = "Preview: nothing was sent. The same command with write sends this to server";
                 format!("{first} {name} at {base}\n\n{about}")
             }
             (Some(answer), true) => {
-                format!("{}\n", json!({"server": name, "response": answer, "simplified": simplified}))
+                crate::json_line(&json!({"server": name, "response": answer, "simplified": simplified}))
             }
             (Some(answer), false) => {
                 let simplified = simplified.map_or(String::new(), |lost| format!("simplified: {lost}\n"));

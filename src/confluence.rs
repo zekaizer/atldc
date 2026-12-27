@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use url::Url;
 
 use crate::http::{Client, Failure, Post, below};
+use crate::jira::one_line;
 use crate::parts::Long;
 use crate::save;
 
@@ -78,18 +79,18 @@ fn tiny(code: &str) -> Option<Page> {
 
 pub fn search(client: &Client<'_>, cql: &str, limit: u32) -> Result<Value, Failure> {
     let query = [("cql", cql), ("limit", &limit.to_string()), ("expand", "content.space")];
-    client.get(&["rest", "api", "search"], &query)
+    client.get(&["rest", "api", "search"], &query, "results")
 }
 
-pub fn search_text(client: &Client<'_>, found: &Value) -> String {
+pub fn search_text(client: &Client<'_>, found: &Value, limit: u32) -> String {
     let results = found["results"].as_array().map_or(&[][..], Vec::as_slice);
-    let mut out = crate::count(results.len(), &found["totalSize"], "result", client.server);
+    let mut out = crate::count(results.len(), &found["totalSize"], limit, &found["limit"], "result", client.server);
     if !results.is_empty() {
         out += "ID | TYPE | SPACE | MODIFIED | TITLE\n";
     }
     for result in results {
         let content = &result["content"];
-        let first = |values: [&Value; 2]| values.iter().find_map(|v| v.as_str()).unwrap_or("-").to_owned();
+        let first = |values: [&Value; 2]| one_line(values.iter().find_map(|v| v.as_str()).unwrap_or("-"));
         let id = first([&content["id"], &Value::Null]);
         let kind = first([&content["type"], &result["entityType"]]);
         let space = first([&content["space"]["key"], &result["space"]["key"]]);
@@ -107,10 +108,10 @@ pub fn show(client: &Client<'_>, page: &Page) -> Result<Value, Failure> {
 fn find(client: &Client<'_>, page: &Page, expand: &str) -> Result<Value, Failure> {
     let expand = ("expand", expand);
     match page {
-        Page::Id(id) => client.get(&["rest", "api", "content", id], &[expand]),
+        Page::Id(id) => client.get(&["rest", "api", "content", id], &[expand], "id"),
         Page::Titled { space, title } => {
             let mut found =
-                client.get(&["rest", "api", "content"], &[("spaceKey", space), ("title", title), expand])?;
+                client.get(&["rest", "api", "content"], &[("spaceKey", space), ("title", title), expand], "results")?;
             let first = found["results"].get_mut(0).map(Value::take);
             let message = format!("no page {title:?} in space {space} on server {}", client.server);
             first.ok_or_else(|| Failure::new(Failure::NOT_FOUND, message))
@@ -211,7 +212,7 @@ pub fn comment(base: &Url, page: &str, body: &str) -> Post {
 
 /// Refuses a title that the space has already: only publishing would fail, and leave the draft behind.
 pub fn refuse_taken(client: &Client<'_>, space: &str, title: &str) -> Result<(), Failure> {
-    let found = client.get(&["rest", "api", "content"], &[("spaceKey", space), ("title", title)])?;
+    let found = client.get(&["rest", "api", "content"], &[("spaceKey", space), ("title", title)], "results")?;
     match found["results"].get(0) {
         None => Ok(()),
         Some(page) => {
@@ -264,7 +265,8 @@ pub fn missing<'a>(client: &Client<'_>, page: &str, images: &'a [Svg]) -> Result
 }
 
 fn is_attached(client: &Client<'_>, page: &str, name: &str) -> Result<bool, Failure> {
-    let found = client.get(&["rest", "api", "content", page, "child", "attachment"], &[("filename", name)])?;
+    let found =
+        client.get(&["rest", "api", "content", page, "child", "attachment"], &[("filename", name)], "results")?;
     Ok(found["results"].get(0).is_some())
 }
 
@@ -280,7 +282,7 @@ pub fn made_text(kind: &str, made: &Value) -> String {
 }
 
 fn text(value: &Value) -> String {
-    value.as_str().unwrap_or("-").to_owned()
+    one_line(value.as_str().unwrap_or("-"))
 }
 
 #[cfg(test)]

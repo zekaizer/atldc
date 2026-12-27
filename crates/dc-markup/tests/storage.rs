@@ -48,6 +48,14 @@ fn every_form_has_its_storage_format() {
     assert!(wrong.is_empty(), "{wrong}");
 }
 
+/// Graphviz writes such an instruction for its attribute `stylesheet`. A page shows the image without the styles.
+#[test]
+fn the_stylesheet_of_an_svg_is_lost() {
+    let file = "<?xml-stylesheet href=\"a.css\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\"/>";
+    let got = markdown_to_storage("![](a.svg)", &|_| Some(file.to_owned())).expect("storage format");
+    assert_eq!((got.images.len(), got.lost.to_string().as_str()), (1, "SVG external reference"));
+}
+
 /// The Markdown of a body, and the body that this Markdown gives.
 fn again(storage: &str) -> (String, String) {
     let base = Url::parse("https://wiki.example.com").expect("URL");
@@ -857,6 +865,8 @@ fn no_page_names_a_local_file() {
         format!(
             "<ac:structured-macro ac:name=\"code\"><ac:parameter ac:name=\"language\">{end}</ac:parameter><ac:plain-text-body>a</ac:plain-text-body></ac:structured-macro>"
         ),
+        // A backtick there makes the line text, and then the code too.
+        "<ac:structured-macro ac:name=\"code\"><ac:parameter ac:name=\"language\">a`</ac:parameter><ac:plain-text-body>![y](../a.svg)</ac:plain-text-body></ac:structured-macro>".to_owned(),
         "<img src=\"../a.svg\" /><ac:image><ri:url ri:value=\"../a.svg\" /></ac:image>![y](../a.svg)".to_owned(),
     ];
     for body in bodies {
@@ -1007,6 +1017,8 @@ fn long_texts_take_no_longer_than_their_length() {
         ("marks", "<svg:0:".repeat(50_000)),
         ("many", svg.repeat(20_000)),
         ("many in blocks", format!("{svg}\n\n").repeat(20_000)),
+        // Each fence hides the drawings behind it until its own is out of the text.
+        ("fences in drawings", "<svg><style><![CDATA[\n\n```a\n\n]]></style></svg>\n\n".repeat(2_000)),
         ("cells", in_cells),
         ("cells of a row", format!("|{0}\n|{1}\n|{0}", format!("{svg}|").repeat(10_000), "-|".repeat(10_000))),
         ("quotes", quoted),

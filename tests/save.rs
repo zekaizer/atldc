@@ -5,11 +5,12 @@ mod common;
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::thread;
 
 use serde_json::{Value, json};
 
-use common::{Out, Reply, Server, call, done, failed, home, lab, ok, run, status};
+use common::{Out, Reply, Server, call, configure, done, failed, home, lab, ok, run, status};
 
 const SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\"/>";
 const PAGE: &str = "GET /rest/api/content/123?expand=body.storage%2Cversion%2Cspace%2Cancestors";
@@ -33,7 +34,13 @@ fn page(body: &str) -> Server {
         _ if path.starts_with("/rest/api/content/123/child/attachment?") => ok(json!({"results": [{}]})),
         "/download/attachments/123/gone.svg" => status(302, Value::Null).header("Location", "/login.action"),
         "/download/attachments/123/broken.svg" => status(500, Value::Null),
-        "/download/attachments/123/login.svg" => Reply { body: "<html>Log in</html>".to_owned(), ..ok(Value::Null) },
+        "/download/attachments/123/login.svg" => {
+            Reply { body: format!("<!DOCTYPE html><html><body>{SVG}Log in</body></html>"), ..ok(Value::Null) }
+        }
+        "/download/attachments/123/html.svg" => {
+            let text = "<foreignObject><html xmlns=\"http://www.w3.org/1999/xhtml\"/></foreignObject>";
+            Reply { body: format!("<svg xmlns=\"http://www.w3.org/2000/svg\">{text}</svg>"), ..ok(Value::Null) }
+        }
         _ if path.starts_with("/download/attachments/123/") => Reply { body: SVG.to_owned(), ..ok(Value::Null) },
         _ => status(404, Value::Null),
     })
@@ -154,6 +161,24 @@ fn pages_with_the_same_images_can_be_saved_at_once() {
     assert_eq!(files(&home).len(), 30 + 1 + 40);
 }
 
+/// An atldc that was killed left them, or one runs in another container, where the ids of the processes are the same.
+#[test]
+fn a_file_of_an_atldc_with_the_same_process_id_is_no_obstacle() {
+    let home = clean("same-id");
+    let server = page(&image("a.svg"));
+    configure("same-id", &lab(&server));
+    let out = Command::new("sh")
+        .args(["-c", "touch .atldc-$$ .atldc-$$-0; exec \"$0\" \"$@\"", env!("CARGO_BIN_EXE_atldc")])
+        .args(["read", "page", "show", "123", "--save", "notes.md"])
+        .env("XDG_CONFIG_HOME", &home)
+        .current_dir(&home)
+        .output()
+        .expect("run");
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let files = files(&home);
+    assert_eq!((files.len(), &files[2..]), (4, &["a.svg".to_owned(), "notes.md".to_owned()][..]), "{files:?}");
+}
+
 /// Users allow `atldc read` for good, so it must not make a file that some program runs.
 #[test]
 fn only_markdown_files_are_made() {
@@ -161,6 +186,8 @@ fn only_markdown_files_are_made() {
     let server = page("<p>a</p>");
     for file in ["run.sh", "docs", ".bashrc", ".md", "docs/", "a.md/", "-"] {
         failed(&save("kinds", &server, file), 2, &["name of a Markdown file"]);
+        let issue = run("kinds", &lab(&server), &["read", "issue", "show", "PROJ-1", "--save", file]);
+        failed(&issue, 2, &["name of a Markdown file"]);
         assert!(!home.join(file).exists(), "{file}");
     }
     assert_eq!(server.lines(), [""; 0]);
@@ -200,17 +227,21 @@ fn the_name_of_an_image_is_encoded_in_its_url() {
 #[test]
 fn what_the_server_does_not_have_as_svg_stays_an_attachment() {
     let home = clean("gone");
-    let server = page(&[image("gone.svg"), image("a.svg"), image("login.svg")].concat());
+    let server = page(&[image("gone.svg"), image("a.svg"), image("login.svg"), image("html.svg")].concat());
     let out = save("gone", &server, "notes.md");
     done(&out);
     assert!(
-        out.stdout
-            .ends_with("\nImages: a.svg\nImages not saved, as only attached SVG files can be: gone.svg, login.svg\n"),
+        out.stdout.ends_with(
+            "\nImages: a.svg, html.svg\nImages not saved, as only attached SVG files can be: gone.svg, login.svg\n"
+        ),
         "{}",
         out.stdout
     );
     let markdown = fs::read_to_string(home.join("notes.md")).expect("Markdown");
-    assert_eq!(markdown, "![그림](attachment:gone.svg)\n\n![그림](a.svg)\n\n![그림](attachment:login.svg)\n");
+    assert_eq!(
+        markdown,
+        "![그림](attachment:gone.svg)\n\n![그림](a.svg)\n\n![그림](attachment:login.svg)\n\n![그림](html.svg)\n"
+    );
 }
 
 #[test]

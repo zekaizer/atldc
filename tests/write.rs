@@ -4,15 +4,16 @@
 mod common;
 
 use std::cell::Cell;
-use std::fs;
+use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
+use std::process::Command;
 use std::thread;
 
 use serde_json::{Value, json};
 
-use common::{Reply, Request, Server, TOKEN, done, failed, home, lab, ok, run, run_with, status};
+use common::{Reply, Request, Server, TOKEN, configure, done, failed, home, lab, ok, run, run_with, status};
 
 const UNSURE: &str = "may have been created";
 const PAGE: [&str; 7] = ["page", "create", "--space", "DEV", "--title", "Notes", "--body-file"];
@@ -368,7 +369,8 @@ fn write(name: &str, server: &Server) -> common::Out {
 #[test]
 fn nothing_is_sent_without_a_login() {
     let anonymous = || Reply { headers: vec![], ..ok(json!({"type": "anonymous", "displayName": "Anonymous"})) };
-    for reply in [anonymous, || status(401, json!({}))] {
+    let named = || ok(json!({"type": "anonymous", "displayName": "Anonymous"})).header("X-AUSERNAME", "anonymous");
+    for reply in [anonymous, named, || status(401, json!({}))] {
         let server = Server::start(move |_, _| reply());
         let words = ["server lab does not accept the token ATLDC_LAB_CONFLUENCE_TOKEN"];
         failed(&write("login", &server), 3, &words);
@@ -418,6 +420,44 @@ fn a_post_that_may_have_worked_is_not_sent_again() {
         failed(&write("unsure", &server), 1, &[reason, UNSURE, "check the server before"]);
         assert_eq!(posts(&server), 1);
     }
+}
+
+/// Some proxies answer with 200 and an error of their own.
+#[test]
+fn an_answer_that_names_nothing_new_is_no_success() {
+    let body = file("nothing-new", "x");
+    // A list is the answer to an attachment only.
+    for server in [answering(|| ok(json!({"code": "E403", "message": "Blocked"}))), answering(|| ok(json!([])))] {
+        for args in [&PAGE[..], &PAGE_COMMENT, &ISSUE, &ISSUE_COMMENT] {
+            let before = posts(&server);
+            let out = run("nothing-new", &lab(&server), &[&["write"], args, &[&body]].concat());
+            failed(&out, 1, &["server lab", "does not name", UNSURE]);
+            assert_eq!(posts(&server) - before, 1);
+        }
+    }
+}
+
+/// The caller would else send it again.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_change_that_cannot_be_printed_is_no_failure_of_the_change() {
+    let server = answering(made_issue);
+    configure("full", &lab(&server));
+    let on_a_full_disk = |args: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_atldc"));
+        let disk = File::options().write(true).open("/dev/full").expect("device");
+        let out = command.args(args).env_clear().env("XDG_CONFIG_HOME", home("full")).stdout(disk).output();
+        let out = out.expect("run");
+        assert_eq!(out.status.code(), Some(1));
+        String::from_utf8(out.stderr).expect("utf-8")
+    };
+    let problem = "error: cannot write the result: No space left on device (os error 28)";
+    let made = format!("Created issue OPS-24 Login fails\n{}/browse/OPS-24 (server lab)\n", server.url);
+    assert_eq!(
+        on_a_full_disk(&[&["write"], &ISSUE[..8]].concat()),
+        format!("{problem}; the change was made, so do not send it again:\n{made}")
+    );
+    assert_eq!(on_a_full_disk(&[&["preview"], &ISSUE[..8]].concat()), format!("{problem}\n"));
 }
 
 #[test]
@@ -653,7 +693,8 @@ fn a_comment_on_an_issue_comes_after_its_images() {
     let known = first.clone();
     let server = attaching(move |path| {
         let attachments = json!([{"filename": "old.png"}, {"filename": known}]);
-        path.ends_with("?fields=attachment").then(|| ok(json!({"fields": {"attachment": attachments}})))
+        path.ends_with("?fields=attachment")
+            .then(|| ok(json!({"key": "PROJ-1", "fields": {"attachment": attachments}})))
     });
     let out = run("issue-images", &lab(&server), &[&["write"], &args[..]].concat());
     done(&out);
@@ -870,7 +911,9 @@ fn a_refusal_after_the_first_change_says_what_is_there() {
 
 #[test]
 fn a_change_that_may_have_worked_is_not_sent_again() {
-    for answer in [|| status(0, json!(0)), || status(502, json!(0))] {
+    // Some proxies answer with 200 and an error of their own.
+    let blocked = || ok(json!({"code": "E403", "message": "Blocked"}));
+    for answer in [|| status(0, json!(0)), || status(502, json!(0)), blocked] {
         let unsure = |args, path| stopped("unsure-images", args, path, 1, 1, answer);
         says(&unsure(&PAGE, DRAFT), &["draft", UNSURE, "before you send it again"], &["not attached"]);
         for (args, path, rest) in [

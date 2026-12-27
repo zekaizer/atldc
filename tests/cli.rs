@@ -188,6 +188,9 @@ fn a_url_of_no_registered_server_is_refused() {
         "https://wiki.corp.example.com/pages/1",
         "https://wiki.corp.example.com/confluence2/pages/1",
         "https://jira.lab.example.com/browse/PROJ-77",
+        // A tool that tidies paths makes one slash of two, and a URL can still be read from it.
+        "https:/wiki.other.example.com/pages/viewpage.action?pageId=1",
+        "https:wiki.other.example.com/pages/viewpage.action?pageId=1",
     ] {
         refused(
             &atldc("foreign", Some(TWO), &["read", "page", "show", url]),
@@ -247,6 +250,9 @@ fn a_bad_config_is_refused_with_its_path() {
     refused(&atldc("empty", Some(""), &show), &["Jira", "empty/atldc/config.toml"]);
     refused(&atldc("syntax", Some("[servers.lab"), &show), &["syntax/atldc/config.toml"]);
     refused(&atldc("typo", Some(&ONE.replace("jira", "jria")), &show), &["typo/atldc/config.toml", "jria"]);
+    // Above the first table it would protect no server.
+    let above = format!("read_only = true\n{ONE}");
+    refused(&atldc("above", Some(&above), &show), &["above/atldc/config.toml", "line 1", "read_only"]);
     refused(
         &atldc("scheme", Some("[servers.lab]\njira = \"ftp://jira.lab.example.com\"\n"), &show),
         &["ftp://jira.lab.example.com"],
@@ -268,6 +274,28 @@ fn a_config_error_does_not_print_values() {
     let out = atldc("leak", Some(&config), &["read", "issue", "show", "PROJ-1"]);
     refused(&out, &["token", "line 5"]);
     assert!(!out.stderr.contains("s3cret"), "stderr: {}", out.stderr);
+
+    // The token in the place of another value.
+    for (config, reason) in [
+        ("[servers.lab]\njira = \"s3cret-value\"\n", "relative URL"),
+        ("[servers.lab]\nread_only = \"s3cret \\\"value\\\"\"\n", "expected a boolean"),
+        ("[servers]\nlab = \"s3cret-value\"\n", "invalid type"),
+    ] {
+        let out = atldc("leak", Some(config), &["read", "issue", "show", "PROJ-1"]);
+        refused(&out, &["line 2", reason]);
+        assert!(!out.stderr.contains("s3cret") && !out.stderr.contains("value"), "stderr: {}", out.stderr);
+    }
+}
+
+/// atldc shows the base URL in links and errors, and signs in with nothing but the token.
+#[test]
+fn a_base_url_with_a_password_is_refused() {
+    for url in ["https://kim:s3cret@jira.example.com", "https://s3cret@jira.example.com", "ftp://kim:s3cret@j"] {
+        let config = format!("[servers.lab]\njira = \"{url}\"\n");
+        let out = atldc("userinfo", Some(&config), &["read", "issue", "show", "PROJ-1"]);
+        refused(&out, &["userinfo/atldc/config.toml", "server lab", "user name or password"]);
+        assert!(!out.stderr.contains("s3cret"), "stderr: {}", out.stderr);
+    }
 }
 
 #[test]
@@ -300,6 +328,8 @@ fn a_token_comes_from_the_env_file() {
         "# lab\n\nATLDC_LAB_JIRA_TOKEN = abc \nOTHER=1\n",
         "export ATLDC_LAB_JIRA_TOKEN=\"abc\"\r\n",
         "ATLDC_LAB_JIRA_TOKEN='abc'\n",
+        // Some editors on Windows start a file with a byte order mark.
+        "\u{feff}ATLDC_LAB_JIRA_TOKEN=abc\r\n",
     ] {
         has_token(&with_env("token", env, 0o600, &LAB_ISSUE));
     }

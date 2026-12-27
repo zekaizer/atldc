@@ -185,6 +185,22 @@ impl Line {
         self.open.push((!target.is_empty()).then(|| Mark::Link(self.added, target.to_owned(), title.to_owned())));
     }
 
+    pub fn has_target(&self) -> bool {
+        self.pieces.iter().any(|piece| matches!(piece, Piece::LinkStart))
+    }
+
+    /// The text without a mark, for code.
+    pub fn shown(&self) -> String {
+        let shown = |piece: &Piece| match piece {
+            Piece::Text(text) | Piece::Code(text) | Piece::Url(text) => text.clone(),
+            Piece::Break => " ".to_owned(),
+            Piece::Image { alt, .. } => alt.clone(),
+            Piece::Note(number) => format!("[{number}]"),
+            Piece::Start(_) | Piece::End(_) | Piece::LinkStart | Piece::LinkEnd { .. } => String::new(),
+        };
+        self.pieces.iter().map(shown).collect()
+    }
+
     pub fn in_link(&self) -> bool {
         self.open.iter().flatten().any(|open| matches!(open, Mark::Link(..)))
     }
@@ -1152,6 +1168,8 @@ pub(crate) fn document(parts: &[Part]) -> String {
     let text = join(parts, false);
     match text.strip_prefix('\u{feff}') {
         Some(rest) => format!("&#65279;{rest}"),
+        // Viewers hide what is between two of these at the start of a file.
+        None if matches!(parts.first(), Some(Part { shape: Shape::Rule, .. })) => text.replacen("---", "***", 1),
         None => text,
     }
 }

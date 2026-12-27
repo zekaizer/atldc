@@ -8,6 +8,7 @@ mod save;
 mod servers;
 mod token;
 
+use std::fmt::Write as _;
 use std::io::{ErrorKind, Write};
 use std::process::ExitCode;
 
@@ -20,10 +21,12 @@ use parts::Output;
 use servers::Config;
 
 fn main() -> ExitCode {
-    match run(Cli::parse()) {
-        Ok(output) => print(&output),
+    let cli = Cli::parse();
+    let writes = matches!(cli.grade, Grade::Write(_));
+    match run(cli) {
+        Ok(output) => print(&output, writes),
         Err(failure) => {
-            eprintln!("error: {}", failure.message);
+            eprintln!("error: {}", printable(&failure.message));
             ExitCode::from(failure.code)
         }
     }
@@ -59,7 +62,7 @@ fn read(command: &Read, client: &Client<'_>, json: bool) -> Result<Output, Failu
         }
         Read::Issue(ReadIssue::Search { query, paging, .. }) => {
             let found = jira::search(client, query, paging.limit)?;
-            let shown = whole(jira::search_text(client, &found));
+            let shown = whole(jira::search_text(client, &found, paging.limit));
             (found, shown)
         }
         Read::Page(ReadPage::Show { page, cut, .. }) => {
@@ -74,35 +77,57 @@ fn read(command: &Read, client: &Client<'_>, json: bool) -> Result<Output, Failu
         }
         Read::Page(ReadPage::Search { query, paging, .. }) => {
             let found = confluence::search(client, query, paging.limit)?;
-            let shown = whole(confluence::search_text(client, &found));
+            let shown = whole(confluence::search_text(client, &found, paging.limit));
             (found, shown)
         }
     };
     if json {
-        let text = format!("{}\n", json!({"server": client.server, "response": response}));
+        let text = json_line(&json!({"server": client.server, "response": response}));
         return Ok(Output { text, note: None });
     }
     shown.map_err(|message| Failure::new(Failure::OTHER, message))
 }
 
-/// The first line of a search: how much is shown, and of how much.
-fn count(shown: usize, total: &Value, what: &str, server: &str) -> String {
+/// The first line of a search: how much is shown, and of how much. `most` is the limit that the server used, which can
+/// be below `limit`.
+fn count(shown: usize, total: &Value, limit: u32, most: &Value, what: &str, server: &str) -> String {
     let total = total.as_u64().unwrap_or(shown as u64);
     let plural = if total == 1 { "" } else { "s" };
     if shown as u64 >= total {
         return format!("{total} {what}{plural} on server {server}\n");
     }
-    format!("{shown} of {total} {what}{plural} on server {server}; raise --limit or narrow the query for the rest\n")
+    let advice = match most.as_u64() {
+        Some(most) if most < u64::from(limit) => "the server returns no more at once, so narrow the query",
+        _ => "raise --limit or narrow the query",
+    };
+    format!("{shown} of {total} {what}{plural} on server {server}; {advice} for the rest\n")
 }
 
-fn print(output: &Output) -> ExitCode {
+/// `text` without the control characters that command a terminal. Other users wrote much of it.
+fn printable(text: &str) -> String {
+    text.replace(|c: char| c.is_control() && !matches!(c, '\n' | '\t'), " ")
+}
+
+/// JSON leaves U+007F to U+009F as they are, and they can only be in its strings.
+fn json_line(value: &Value) -> String {
+    let mut out = String::new();
+    for c in value.to_string().chars() {
+        let _ = if c.is_control() { write!(out, "\\u{:04x}", u32::from(c)) } else { out.write_char(c) };
+    }
+    out + "\n"
+}
+
+/// `changed` says that `output` is of a change that the server has made.
+fn print(output: &Output, changed: bool) -> ExitCode {
     if let Some(note) = &output.note {
         eprintln!("{note}");
     }
-    match std::io::stdout().write_all(output.text.as_bytes()) {
+    let text = printable(&output.text);
+    match std::io::stdout().write_all(text.as_bytes()) {
         // The reader has what it wanted, as with `| head`.
         Err(e) if e.kind() != ErrorKind::BrokenPipe => {
-            eprintln!("error: cannot write the result: {e}");
+            let made = format!("; the change was made, so do not send it again:\n{}", text.trim_end());
+            eprintln!("error: cannot write the result: {e}{}", if changed { &made } else { "" });
             ExitCode::FAILURE
         }
         _ => ExitCode::SUCCESS,

@@ -79,6 +79,10 @@ impl Config {
                 return Err(format!("{}: {name:?} is not a server name; {rule}", path.display()));
             }
             for base in [&server.jira, &server.confluence].into_iter().flatten() {
+                if !base.username().is_empty() || base.password().is_some() {
+                    let problem = "a URL has a user name or password; atldc signs in with the token in .env only";
+                    return Err(format!("{}: server {name}: {problem}", path.display()));
+                }
                 if !matches!(base.scheme(), "http" | "https") {
                     return Err(format!("{}: server {name}: {base} is not an http or https URL", path.display()));
                 }
@@ -112,7 +116,8 @@ impl Config {
                 return Err(format!("server {server} {problem} {product}; servers with {product}: {listed}"));
             }
         }
-        if let Some(url) = call.target.as_deref().filter(|t| t.contains("://")) {
+        // No key or id has a colon, and `https:/host` is a URL as well.
+        if let Some(url) = call.target.as_deref().filter(|t| t.contains(':')) {
             let parsed = Url::parse(url).map_err(|e| format!("{url}: {e}"))?;
             let owners = self.owners(product, &parsed);
             if owners.is_empty() {
@@ -178,9 +183,13 @@ fn config_path() -> Result<PathBuf, String> {
     Ok(dir.ok_or("neither XDG_CONFIG_HOME nor HOME is set")?.join("atldc/config.toml"))
 }
 
-/// Leaves out the source line that the error's own Display quotes: it can hold a token.
+/// Leaves out the source line that the error's own Display quotes, and a string in its message: they can hold a token.
 fn describe(path: &Path, text: &str, error: &toml::de::Error) -> String {
     let at = error.span().and_then(|span| text.get(..span.start));
     let line = at.map_or(String::new(), |before| format!(" line {}", before.matches('\n').count() + 1));
-    format!("{}{line}: {}", path.display(), error.message())
+    let message = match error.message().split_once('"') {
+        Some((before, rest)) => rest.rsplit_once('"').map(|(_, after)| format!("{before}\"...\"{after}")),
+        None => None,
+    };
+    format!("{}{line}: {}", path.display(), message.as_deref().unwrap_or(error.message()))
 }

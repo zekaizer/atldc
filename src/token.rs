@@ -45,7 +45,7 @@ fn read_private(mut file: File, path: &Path) -> Result<String, String> {
 /// none of these, and a value that seems to is refused.
 fn find(text: &str, variable: &str) -> Result<Option<String>, String> {
     let mut found = None;
-    for (index, line) in text.lines().enumerate() {
+    for (index, line) in text.trim_start_matches('\u{feff}').lines().enumerate() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
             continue;

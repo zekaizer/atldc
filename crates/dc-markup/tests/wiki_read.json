@@ -150,6 +150,12 @@
     "lost": ""
   },
   {
+    "name": "list-with-too-many-levels",
+    "wiki": "*********** a",
+    "markdown": "-\n  -\n    -\n      -\n        -\n          -\n            -\n              -\n                -\n                  - a",
+    "lost": "list level"
+  },
+  {
     "name": "code-in-an-item",
     "wiki": "# a\n{code:bash}\nls\n\nid\n{code}\nb\n# c",
     "markdown": "1. a\n   ```bash\n   ls\n\n   id\n   ```\n   b\n2. c",
@@ -474,6 +480,12 @@
     "lost": ""
   },
   {
+    "name": "links-of-other-schemes",
+    "wiki": "[a|javascript:alert(1)] [tel:1] [a|data:b]",
+    "markdown": "[a|javascript:alert(1)] [tel:1] [a|data:b]",
+    "lost": ""
+  },
+  {
     "name": "images-of-other-schemes",
     "wiki": "!file:///etc/x.png! !ftp://a.b/c.png|width=3!\n|!file:a.png!|\n!HTTPS://a.b/c.png!",
     "markdown": "!file:///etc/x.png! !ftp\\://a.b/c.png|width=3!\n\n|  |\n| --- |\n| !file:a.png! |\n\n![](HTTPS://a.b/c.png)",
@@ -562,6 +574,12 @@
     "wiki": "!a.png|thumbnail! !b.png|thumbnail,width=5,height=6!",
     "markdown": "![](attachment:a.png) ![|5](attachment:b.png)",
     "lost": "thumbnail (2)"
+  },
+  {
+    "name": "text-in-the-options-of-an-image",
+    "wiki": "!a.png|width=300,height=200!를 보면 안 됩니다! 다음\n!b.png|width=300,height=50%!",
+    "markdown": "![|300](attachment:a.png) 다음\n![|300](attachment:b.png)",
+    "lost": "image option (2)"
   },
   {
     "name": "images-in-links",

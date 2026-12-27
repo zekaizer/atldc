@@ -426,6 +426,12 @@
     "lost": ""
   },
   {
+    "name": "image-web-with-a-space",
+    "markdown": "![](<https://example.invalid/a b.png>)",
+    "storage": "<p><ac:image><ri:url ri:value=\"https://example.invalid/a%20b.png\" /></ac:image></p>",
+    "lost": ""
+  },
+  {
     "name": "image-title",
     "markdown": "![a](https://example.invalid/a.png \"캡션\")",
     "storage": "<p><ac:image ac:alt=\"a\" ac:title=\"캡션\"><ri:url ri:value=\"https://example.invalid/a.png\" /></ac:image></p>",
@@ -610,6 +616,30 @@
     "markdown": "[보기](#a--b)\n\n## A & \"B\"",
     "storage": "<p><ac:link ac:anchor=\"A &amp; &quot;B&quot;\"><ac:link-body>보기</ac:link-body></ac:link></p><h2>A &amp; &quot;B&quot;</h2>",
     "lost": ""
+  },
+  {
+    "name": "address-with-text-behind-the-port",
+    "markdown": "http://localhost:3000에서 (www.x.y:80을) http://x.y:80/a에서 https://x.y에서 [가](http://x.y:3에서) **http://x.y:3**에 <http://[::1]/가> http://a:1가@x.y/",
+    "storage": "<p><a href=\"http://localhost:3000\">http://localhost:3000</a>에서 (<a href=\"http://www.x.y:80\">www.x.y:80</a>을) <a href=\"http://x.y:80/a에서\">http://x.y:80/a에서</a> <a href=\"https://x.y에서\">https://x.y에서</a> <a href=\"http://x.y:3에서\">가</a> **<a href=\"http://x.y:3\">http://x.y:3</a>**에 <a href=\"http://[::1]/가\">http://[::1]/가</a> <a href=\"http://a:1가@x.y/\">http://a:1가@x.y/</a></p>",
+    "lost": ""
+  },
+  {
+    "name": "address-behind-text-like-a-definition",
+    "markdown": "[INFO]: 완료\n[링크]: https://a.b/c\n[//]: # (주석)\n[d]: https://d.e\n\n[d]",
+    "storage": "<p>[INFO]: 완료<br />[링크]: <a href=\"https://a.b/c\">https://a.b/c</a></p><p><a href=\"https://d.e\">d</a></p>",
+    "lost": "unused link definition"
+  },
+  {
+    "name": "address-of-another-scheme-with-text-behind-the-port",
+    "markdown": "<redis://localhost:6379에서> <ssh://git@x.y:7999/a> [ssh://x.y:22에서](ssh://x.y:22에서)",
+    "storage": "<p>&lt;redis://localhost:6379에서&gt; &lt;ssh://git@x.y:7999/a&gt; ssh://x.y:22에서</p>",
+    "lost": "link ssh:"
+  },
+  {
+    "name": "link-heading-with-escapes",
+    "markdown": "- [보기](#%EC%84%A4%EC%B9%98-%EB%B0%A9%EB%B2%95)\n- [없음](#%EC%84)\n\n## 설치 방법",
+    "storage": "<ul><li><ac:link ac:anchor=\"설치 방법\"><ac:link-body>보기</ac:link-body></ac:link></li><li>없음</li></ul><h2>설치 방법</h2>",
+    "lost": "link to a missing heading"
   },
   {
     "name": "link-heading-without-text",
@@ -934,6 +964,12 @@
     "markdown": "[INFO]: **완료**\n[WARN]: 디스크\n\n- [시험 항목]: [결과]\n- [b 가]: c\n\n> [가 나]: 다\n\n[글][b 가]",
     "storage": "<p>[INFO]: <strong>완료</strong><br />[WARN]: 디스크</p><ul><li>[시험 항목]: [결과]</li><li><br /></li></ul><blockquote><p>[가 나]: 다</p></blockquote><p>글</p>",
     "lost": "relative link"
+  },
+  {
+    "name": "link-definition-after-text-that-looks-like-one",
+    "markdown": "[a] [b] [c]\n\n[none]: ./x.md\n[a]: https://example.com/a\n[INFO]: 완료\n[b]: https://example.com/b\n\n> [WARN]: 디스크\n> [c]: https://example.com/c",
+    "storage": "<p><a href=\"https://example.com/a\">a</a> <a href=\"https://example.com/b\">b</a> <a href=\"https://example.com/c\">c</a></p><p>[none]: ./x.md</p><p>[INFO]: 완료</p><blockquote><p>[WARN]: 디스크</p></blockquote>",
+    "lost": ""
   },
   {
     "name": "image-width",

@@ -97,8 +97,11 @@ fn svg(name: &str, download: impl Fn(&str) -> Result<Vec<u8>, Failure>) -> Resul
         return Ok(None);
     }
     match download(name) {
-        // The login page of a proxy is no image.
-        Ok(content) => Ok(str::from_utf8(&content).is_ok_and(|text| text.contains("<svg")).then_some(content)),
+        Ok(content) => {
+            // The login page of a proxy is no image, though it can have a logo in SVG.
+            let is_image = |text: &str| text.split("<html").next().is_some_and(|start| start.contains("<svg"));
+            Ok(str::from_utf8(&content).is_ok_and(is_image).then_some(content))
+        }
         Err(failure) if failure.code == Failure::NOT_FOUND => Ok(None),
         Err(failure) => Err(failure.and(&format!("the image {name} is missing, so nothing was saved"))),
     }
@@ -107,8 +110,16 @@ fn svg(name: &str, download: impl Fn(&str) -> Result<Vec<u8>, Failure>) -> Resul
 /// Makes the file, unless it is there with this content. It appears with all its content at once, as another atldc may
 /// save the same image at the same time.
 fn place<'a>(path: &'a Path, content: &[u8], made: &mut Vec<&'a Path>) -> Result<(), Failure> {
-    let part = path.with_file_name(format!(".atldc-{}", std::process::id()));
-    let written = File::create_new(&part).and_then(|mut file| file.write_all(content));
+    let mut number = 0;
+    let (part, file) = loop {
+        let part = path.with_file_name(format!(".atldc-{}-{number}", std::process::id()));
+        match File::create_new(&part) {
+            // Of an atldc that was killed, or of one in another container.
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => number += 1,
+            file => break (part, file),
+        }
+    };
+    let written = file.and_then(|mut file| file.write_all(content));
     let written = written.and_then(|()| fs::hard_link(&part, path));
     let removed = fs::remove_file(&part);
     match written.and(removed) {

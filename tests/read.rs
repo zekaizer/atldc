@@ -83,6 +83,28 @@ fn issue_search_lists_the_issues_and_the_total() {
     );
 }
 
+/// Jira returns 1000 issues at most, whatever the limit in the request.
+#[test]
+fn a_search_does_not_advise_a_limit_above_that_of_the_server() {
+    let server = Server::start(|path, _| match path.contains("/rest/api/2/") {
+        true => ok(json!({"maxResults": 1, "total": 9, "issues": [{"key": "PROJ-1"}]})),
+        false => ok(json!({"limit": 1, "totalSize": 9, "results": [{"title": "a"}]})),
+    });
+    for (what, noun) in [("issue", "issues"), ("page", "results")] {
+        let first = |limit| {
+            let out = run("most", &lab(&server), &["read", what, "search", "x", "--limit", limit]);
+            done(&out);
+            out.stdout.lines().next().expect("line").to_owned()
+        };
+        let shown = format!("1 of 9 {noun} on server lab; ");
+        assert_eq!(first("1"), format!("{shown}raise --limit or narrow the query for the rest"));
+        assert_eq!(
+            first("5000"),
+            format!("{shown}the server returns no more at once, so narrow the query for the rest")
+        );
+    }
+}
+
 #[test]
 fn an_empty_search_says_so() {
     let server = Server::start(|path, _| match path.contains("/rest/api/2/") {
@@ -281,6 +303,54 @@ Comments: 1, every line of a body starts with >
     done(&out);
     assert_eq!(out.stdout.lines().count(), 3, "{}", out.stdout);
     assert!(out.stdout.ends_with(&format!("| {shown}\n")), "{}", out.stdout);
+}
+
+/// A title, a name and a body are texts of other users. U+009B alone starts a command in some terminals.
+#[test]
+fn no_text_of_a_page_commands_a_terminal() {
+    let bad = "a\u{1b}[2J\u{9b}2J\u{7f}\r\nVersion: 9";
+    let shown = "a [2J 2J   Version: 9";
+    let mut found = page("123");
+    found["title"] = json!(bad);
+    found["space"]["name"] = json!(bad);
+    found["ancestors"] = json!([{"id": "11", "title": bad}]);
+    found["version"]["by"]["displayName"] = json!(bad);
+    found["body"]["storage"]["value"] = json!("<p>b\u{9b}2J &#27;[2J</p>");
+    let answer = found.clone();
+    let server = Server::start(move |path, _| match path {
+        _ if path.contains("/search?") => ok(json!({"results": [{"content": answer}], "totalSize": 1})),
+        _ if path.contains("/content/123?") => ok(answer.clone()),
+        _ => status(400, json!({"message": bad})),
+    });
+    let run = |args: &[&str]| run("terminal", &lab(&server), args);
+    let out = run(&["read", "page", "show", "123"]);
+    done(&out);
+    let expected = format!(
+        "{shown}
+{}/pages/viewpage.action?pageId=123 (server lab)
+
+Id: 123
+Space: DEV ({shown})
+Parent: 11 {shown}
+Version: 7, 2026-12-25T02:59:51.436Z, {shown} (kim)
+
+Body (Markdown):
+b 2J  [2J
+",
+        server.url
+    );
+    assert_eq!(out.stdout, expected);
+    let out = run(&["read", "page", "search", "x"]);
+    done(&out);
+    assert!(out.stdout.ends_with(&format!("\n123 | page | DEV | - | {shown}\n")), "{}", out.stdout);
+    let out = run(&["read", "page", "show", "5"]);
+    failed(&out, 1, &["400: a [2J 2J"]);
+    assert!(!out.stderr.contains(|c: char| c.is_control() && c != '\n'), "{:?}", out.stderr);
+
+    let out = run(&["read", "page", "show", "123", "--json"]);
+    done(&out);
+    assert!(!out.stdout.trim_end().contains(char::is_control), "{:?}", out.stdout);
+    assert_eq!(serde_json::from_str::<Value>(&out.stdout).expect("JSON")["response"], found);
 }
 
 /// The text that Jira sends for a sprint is a value of one field only.
@@ -506,6 +576,28 @@ fn a_proxy_may_drop_the_user_name() {
     done(&run("proxy", &lab(&server), &["read", "page", "show", "1"]));
 }
 
+/// The server is asked for the user when an answer does not name one, and that can fail without a wrong token.
+#[test]
+fn a_user_that_cannot_be_asked_for_is_not_a_refused_token() {
+    let cases: [(u16, &str, i32, &[&str]); 5] = [
+        (429, "{}", 5, &["rate limit"]),
+        (503, "{}", 1, &["503"]),
+        // Nothing of the product is at the base URL: its context path is missing in the config.
+        (404, "<html>Not found</html>", 1, &["right URL"]),
+        (200, "<html>Welcome</html>", 1, &["not JSON", "right URL"]),
+        (200, "{\"code\": \"E401\", \"message\": \"Log in\"}", 1, &["right URL"]),
+    ];
+    for (code, body, exit, words) in cases {
+        let server = Server::start(move |path, _| {
+            let user = || Reply { body: body.into(), ..status(code, json!(0)) }.header("Retry-After", "0");
+            let mut reply = if path.ends_with("/current") { user() } else { ok(page("1")) };
+            reply.headers.retain(|(name, _)| *name != "X-AUSERNAME");
+            reply
+        });
+        failed(&run("no-user", &lab(&server), &["read", "page", "show", "1"]), exit, words);
+    }
+}
+
 #[test]
 fn each_failure_has_its_code_and_the_words_of_the_server() {
     let cases: [(u16, Value, i32, &[&str]); 5] = [
@@ -538,12 +630,52 @@ fn an_answer_that_is_not_json_is_named() {
     failed(&run("html", &lab(&server), &["read", "issue", "show", "PROJ-1"]), 1, &["not JSON", "server lab"]);
 }
 
+/// Some proxies answer with 200 and an error of their own. It would pass for a search that finds nothing.
+#[test]
+fn an_answer_that_is_not_from_the_api_is_no_result() {
+    let server = Server::start(|_, _| ok(json!({"code": "E403", "message": "Blocked"})));
+    let title = format!("{}/display/DEV/Notes", server.url);
+    for (args, missing) in [
+        (["read", "issue", "search", "x"], "issues"),
+        (["read", "issue", "show", "PROJ-1"], "key"),
+        (["read", "page", "search", "x"], "results"),
+        (["read", "page", "show", "1"], "id"),
+        (["read", "page", "show", &title], "results"),
+    ] {
+        let words = ["the answer of server lab", &format!("no \"{missing}\""), "right URL"];
+        failed(&run("not-the-api", &lab(&server), &args), 1, &words);
+    }
+}
+
+/// Below a wrong path the server has a page for people, though it knows the user. It would pass for a missing issue.
+#[test]
+fn a_404_that_is_not_json_names_the_url() {
+    let show = |body: &'static str| {
+        let server = Server::start(move |_, _| Reply { body: body.into(), ..status(404, json!(0)) });
+        let out = run("html-404", &lab(&server), &["read", "issue", "show", "PROJ-1"]);
+        failed(&out, 4, &["404"]);
+        out.stderr.contains(&format!("is {}/ the right URL?", server.url))
+    };
+    assert!(show("<html>Dead link</html>"));
+    assert!(!show("{\"errorMessages\": [\"Issue Does Not Exist\"]}"));
+}
+
+/// The program has the whole answer in its memory.
+#[test]
+fn an_answer_that_is_too_large_is_an_error() {
+    let server = Server::start(|_, _| ok(json!("x".repeat(64 << 20))));
+    failed(&run("large", &lab(&server), &["read", "issue", "show", "PROJ-1"]), 1, &["server lab broke off", "limit"]);
+}
+
 #[test]
 fn a_redirect_is_not_followed() {
     let other = Server::start(|_, _| ok(issue()));
     let target = format!("{}/login?to=x", other.url);
     let server = Server::start(move |_, _| status(302, json!(0)).header("Location", &target));
-    failed(&run("redirect", &lab(&server), &["read", "issue", "show", "PROJ-1"]), 1, &["redirect", &other.url]);
+    let out = run("redirect", &lab(&server), &["read", "issue", "show", "PROJ-1"]);
+    failed(&out, 1, &["redirect", &other.url]);
+    // The query of a login page can have a ticket or a part of the request.
+    assert!(!out.stderr.contains("to=x"), "{}", out.stderr);
     assert_eq!((server.lines().len(), other.lines().len()), (1, 0));
 }
 
@@ -559,9 +691,11 @@ fn a_rate_limit_is_waited_out_a_few_times() {
     failed(&run("retry", &lab(&server), &["read", "issue", "show", "PROJ-1"]), 5, &["rate limit", "server lab"]);
     assert_eq!(server.lines().len(), 3);
 
-    let server = Server::start(move |_, _| busy().header("Retry-After", "3600"));
-    failed(&run("retry", &lab(&server), &["read", "issue", "show", "PROJ-1"]), 5, &["3600"]);
-    assert_eq!(server.lines().len(), 1);
+    for wait in ["31", "3600"] {
+        let server = Server::start(move |_, _| busy().header("Retry-After", wait));
+        failed(&run("retry", &lab(&server), &["read", "issue", "show", "PROJ-1"]), 5, &[wait]);
+        assert_eq!(server.lines().len(), 1);
+    }
 }
 
 #[test]
@@ -604,6 +738,23 @@ fn a_closed_pipe_is_no_error() {
     assert_eq!((out.status.code(), String::from_utf8_lossy(&out.stderr).as_ref()), (Some(0), ""));
 }
 
+/// A full disk, for example. With the code 0 the caller would take a part of the output for all of it.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_output_that_cannot_be_written_is_an_error() {
+    let server = Server::start(|_, _| ok(page("1")));
+    run("full", &lab(&server), &["read", "page", "show", "1"]);
+    let out = Command::new(env!("CARGO_BIN_EXE_atldc"))
+        .args(["read", "page", "show", "1"])
+        .env("XDG_CONFIG_HOME", common::home("full"))
+        .stdout(fs::File::create("/dev/full").expect("/dev/full"))
+        .output()
+        .expect("run");
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{error}");
+    assert!(error.contains("cannot write the result"), "{error}");
+}
+
 #[test]
 fn a_private_ca_is_trusted_only_when_the_config_names_it() {
     let ca = rcgen::generate_simple_self_signed(["localhost".to_owned()]).expect("certificate");
@@ -624,6 +775,9 @@ fn a_private_ca_is_trusted_only_when_the_config_names_it() {
         },
     );
     let show = ["read", "issue", "show", "PROJ-1"];
+    let other = rcgen::generate_simple_self_signed(["localhost".to_owned()]).expect("certificate");
+    fs::create_dir_all(common::home("ca")).expect("home");
+    fs::write(common::home("ca").join("system.pem"), other.cert.pem()).expect("system.pem");
     failed(&run("ca", &lab(&server), &show), 1, &["server lab", "certificate"]);
 
     let file = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("ca.pem");

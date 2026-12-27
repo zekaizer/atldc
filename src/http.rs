@@ -101,10 +101,19 @@ impl<'a> Client<'a> {
         Ok(Self { server: server.name, base: server.base, product, agent, token, known: Cell::new(false) })
     }
 
-    pub fn get(&self, path: &[&str], query: &[(&str, &str)]) -> Result<Value, Failure> {
+    /// The answer of the API, which always has `name`.
+    pub fn get(&self, path: &[&str], query: &[(&str, &str)], name: &str) -> Result<Value, Failure> {
         let mut url = self.url(path);
         url.query_pairs_mut().extend_pairs(query);
-        self.ask(&url)
+        let found = self.ask(&url)?;
+        if found[name].is_null() {
+            let Self { server, base, product, .. } = self;
+            let message = format!(
+                "the answer of server {server} has no {name:?}, unlike those of {product}; is {base} the right URL?"
+            );
+            return Err(Failure::new(Failure::OTHER, message));
+        }
+        Ok(found)
     }
 
     /// The content of an attachment. The server must have accepted the token in an answer before.
@@ -121,12 +130,17 @@ impl<'a> Client<'a> {
         self.answer(response)
     }
 
+    /// Creates what `post` has.
     pub fn post(&self, post: &Post) -> Result<Value, Failure> {
-        self.change(|| self.agent.post(post.url.as_str()).content_type("application/json"), &post.body.to_string())
+        self.change(
+            || self.agent.post(post.url.as_str()).content_type("application/json"),
+            &post.body.to_string(),
+            has_id,
+        )
     }
 
     pub fn put(&self, url: &Url, body: &Value) -> Result<Value, Failure> {
-        self.change(|| self.agent.put(url.as_str()).content_type("application/json"), &body.to_string())
+        self.change(|| self.agent.put(url.as_str()).content_type("application/json"), &body.to_string(), has_id)
     }
 
     /// Attaches `image` to what has its attachments at `url`.
@@ -145,12 +159,18 @@ impl<'a> Client<'a> {
             let request = self.agent.post(url.as_str()).header("X-Atlassian-Token", "no-check");
             request.content_type(format!("multipart/form-data; boundary={boundary}"))
         };
-        self.change(request, &body)
+        // Jira gives a list, and Confluence one in `results`.
+        self.change(request, &body, |made| made.is_array() || made["results"].is_array())
     }
 
     /// Asks who the user is before the first change: a server that ignores the token could let anyone write. Nothing is
-    /// asked after a change, as a failure would then hide that it worked.
-    fn change(&self, request: impl Fn() -> RequestBuilder<WithBody>, body: &str) -> Result<Value, Failure> {
+    /// asked after a change, as a failure would then hide that it worked. `names` says if an answer names what was made.
+    fn change(
+        &self,
+        request: impl Fn() -> RequestBuilder<WithBody>,
+        body: &str,
+        names: fn(&Value) -> bool,
+    ) -> Result<Value, Failure> {
         if !self.known.get() {
             self.ask(&self.me())?;
             self.known.set(true);
@@ -166,7 +186,12 @@ impl<'a> Client<'a> {
         })?;
         // A 5xx can come from a proxy that did not wait for the server, or from a step after the change.
         let unsure = matches!(response.status().as_u16(), 200..300 | 500..);
-        self.answer(response).map_err(|failure| Failure { unsure, ..failure })
+        let made = self.answer(response).map_err(|failure| Failure { unsure, ..failure })?;
+        if !names(&made) {
+            let message = format!("the answer of server {} does not name what was created", self.server);
+            return Err(Failure { unsure: true, ..Failure::new(Failure::OTHER, message) });
+        }
+        Ok(made)
     }
 
     /// Repeats a request that is answered with 429, which says that the server did not process it.
@@ -214,13 +239,26 @@ impl<'a> Client<'a> {
         if header(response, "X-AUSERNAME").is_some_and(|user| user != "anonymous") {
             return Ok(true);
         }
-        let mut me = self.send(&self.me())?;
-        let user: Option<Value> = me.body_mut().read_to_vec().ok().and_then(|body| serde_json::from_slice(&body).ok());
-        Ok(me.status() == 200 && user.is_some_and(|user| user.is_object() && user["type"] != "anonymous"))
+        let me = self.patiently(|| self.send(&self.me()))?;
+        let user = match me.status().as_u16() {
+            401 | 403 => return Ok(false),
+            404 => Value::Null,
+            _ => self.answer(me)?,
+        };
+        // Confluence has a `type`, Jira a `name`.
+        if !user["type"].is_string() && !user["name"].is_string() {
+            let message =
+                format!("server {} does not say who the user is; is {} the right URL?", self.server, self.base);
+            return Err(Failure::new(Failure::OTHER, message));
+        }
+        Ok(user["type"] != "anonymous")
     }
 
     fn unreachable(&self, error: &ureq::Error) -> Failure {
-        Failure::new(Failure::OTHER, format!("cannot reach server {} at {}: {error}", self.server, self.base))
+        // The server can also need too long, as for a search that is too wide.
+        let is_late = matches!(error, ureq::Error::Timeout(_)) && !unconnected(error);
+        let problem = if is_late { "no answer from" } else { "cannot reach" };
+        Failure::new(Failure::OTHER, format!("{problem} server {} at {}: {error}", self.server, self.base))
     }
 
     fn not_accepted(&self) -> Failure {
@@ -251,7 +289,12 @@ impl<'a> Client<'a> {
             return Ok(body);
         }
         let code = if matches!(status, 403 | 404) { Failure::NOT_FOUND } else { Failure::OTHER };
-        let reasons = serde_json::from_slice(&body).map_or(String::new(), |body| reasons(&body));
+        let reasons = match serde_json::from_slice(&body) {
+            Ok(body) => reasons(&body),
+            // The API says in JSON what it does not have.
+            Err(_) if status == 404 => format!("; is {} the right URL?", self.base),
+            Err(_) => String::new(),
+        };
         Err(Failure::new(code, format!("server {server} answered {status}{reasons}")))
     }
 }
@@ -266,6 +309,11 @@ pub fn below(base: &Url, path: &[&str]) -> Url {
     let path = path.iter().map(|segment| format!("/{}", utf8_percent_encode(segment, PLAIN)));
     url.set_path(&(start.to_owned() + &path.collect::<String>()));
     url
+}
+
+/// Each issue, page and comment that is made or changed comes back with its id.
+fn has_id(made: &Value) -> bool {
+    made["id"].is_string()
 }
 
 /// Whether the error came before there was a connection, so that the server cannot have seen the request.

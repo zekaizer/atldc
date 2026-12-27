@@ -125,9 +125,19 @@ impl Element {
             .then(|| self.attribute("ac:name").unwrap_or_default())
     }
 
+    /// The older form of a macro has an element of its own for the parameter without a name.
+    fn parameters(&self) -> impl Iterator<Item = &Element> {
+        self.elements().filter(|child| matches!(child.name.as_str(), "ac:parameter" | "ac:default-parameter"))
+    }
+
     fn parameter(&self, name: &str) -> Option<&Element> {
-        let mut parameters = self.elements().filter(|child| child.name == "ac:parameter");
-        parameters.find(|parameter| parameter.attribute("ac:name").unwrap_or_default() == name)
+        self.parameters().find(|parameter| parameter.attribute("ac:name").unwrap_or_default() == name)
+    }
+
+    /// What a box or code shows above its body.
+    fn title(&self) -> Option<&Element> {
+        let unnamed = || self.parameter("").filter(|_| self.macro_name() == Some("expand"));
+        self.parameter("title").or_else(unnamed)
     }
 
     /// The anchor that this links to, if it is on the same page.
@@ -214,6 +224,18 @@ fn is_block(node: &Node) -> bool {
     }
 }
 
+/// Whether the server makes the text of an element that is a part of a line.
+fn is_drawn(node: &Node) -> bool {
+    let Node::Element(element) = node else { return false };
+    let is_macro = element.macro_name().is_some() && !is_block(node);
+    is_macro || matches!(element.name.as_str(), "ac:link" | "ac:emoticon" | "time")
+}
+
+/// A page, a file, a user or another thing that a link, an image or a parameter names.
+fn is_resource(node: &Node) -> bool {
+    matches!(node, Node::Element(element) if element.name.starts_with("ri:"))
+}
+
 /// The macros that Markdown has as code.
 fn is_code(name: &str) -> bool {
     matches!(name, "code" | "noformat")
@@ -226,6 +248,13 @@ fn is_box(name: &str) -> bool {
 
 fn has_code(name: &str) -> bool {
     matches!(name, "code" | "samp" | "kbd" | "tt")
+}
+
+fn styles(element: &Element) -> Vec<Style> {
+    let decoration = property(element, "text-decoration").unwrap_or_default();
+    let lines = [("line-through", Style::Deleted), ("underline", Style::Underlined)];
+    let lines = lines.into_iter().filter(|(line, _)| decoration.split_whitespace().any(|word| word == *line));
+    style(&element.name).into_iter().chain(lines.map(|(_, style)| style)).collect()
 }
 
 fn style(name: &str) -> Option<Style> {
@@ -260,7 +289,7 @@ fn text_align(element: &Element) -> Option<&str> {
 
 fn property<'e>(element: &'e Element, name: &str) -> Option<&'e str> {
     let mut properties = element.attribute("style")?.split(';').filter_map(|rule| rule.split_once(':'));
-    properties.find(|(known, _)| known.trim() == name).map(|(_, value)| value)
+    properties.find(|(known, _)| known.trim().eq_ignore_ascii_case(name)).map(|(_, value)| value)
 }
 
 struct Writer<'a> {
@@ -390,14 +419,12 @@ impl Writer<'_> {
             }
             "table" => self.table(parts, element),
             name => {
-                let (style, in_code) = (style(name), self.in_code);
-                self.around.extend(style);
+                let (around, in_code) = (self.around.len(), self.in_code);
+                self.around.extend(styles(element));
                 self.in_code |= has_code(name);
                 self.add(parts, children);
                 self.in_code = in_code;
-                if style.is_some() {
-                    self.around.pop();
-                }
+                self.around.truncate(around);
             }
         }
     }
@@ -433,20 +460,16 @@ impl Writer<'_> {
                     self.block(parts, element);
                 }
                 name => {
-                    let (style, in_code) = (style(name), self.in_code);
+                    let (styles, around, in_code) = (styles(element), self.around.len(), self.in_code);
                     self.note(element);
                     line.apart();
-                    if let Some(style) = style {
-                        self.around.push(style);
-                        line.start(style);
-                    }
+                    styles.iter().for_each(|style| line.start(*style));
+                    self.around.extend(&styles);
                     self.in_code |= has_code(name);
                     self.heading(parts, line, level, &element.children);
                     self.in_code = in_code;
-                    if style.is_some() {
-                        self.around.pop();
-                        line.end();
-                    }
+                    self.around.truncate(around);
+                    styles.iter().for_each(|_| line.end());
                     line.apart();
                 }
             }
@@ -638,14 +661,14 @@ impl Writer<'_> {
             nodes.next().filter(|first| nodes.all(|align| align == *first)).flatten()
         };
         let align = alignment(cell).or_else(of_paragraphs);
+        let around = self.around.len();
         self.around.extend(is_bold.then_some(Style::Strong));
+        self.around.extend(styles(cell));
         let mut line = self.new_line();
         (self.place, self.alignment) = ("a table cell", align);
         self.flat(&mut line, &cell.children);
         (self.place, self.alignment) = ("", None);
-        if is_bold {
-            self.around.pop();
-        }
+        self.around.truncate(around);
         (self.written(&finish(line), Role::Cell), align)
     }
 
@@ -675,7 +698,7 @@ impl Writer<'_> {
                     line.exactly(&format!("[!{name}]"));
                     line.text(" ");
                 }
-                self.flat(line, element.parameter("title").map_or(&[], |title| &title.children));
+                self.flat(line, element.title().map_or(&[], |title| &title.children));
             } else {
                 self.macro_inline(line, element, name);
             }
@@ -793,6 +816,12 @@ impl Writer<'_> {
         if let Some(name) = element.macro_name() {
             return self.macro_inline(line, element, name);
         }
+        if is_resource(node) {
+            let (name, target) = self.named(element);
+            self.start_link(line, &target);
+            line.text(&name);
+            return line.end();
+        }
         self.note(element);
         let attribute = |name| element.attribute(name).unwrap_or_default();
         match element.name.as_str() {
@@ -824,7 +853,10 @@ impl Writer<'_> {
                     line.apart();
                 }
             }
-            "ac:emoticon" => line.text(&format!(":{}:", attribute("ac:name"))),
+            "ac:emoticon" => match emoji(attribute("ac:emoji-id")) {
+                Some(emoji) => line.text(&emoji),
+                None => line.text(&format!(":{}:", attribute("ac:name"))),
+            },
             "time" if !attribute("datetime").is_empty() => line.text(attribute("datetime")),
             "ac:placeholder" | "style" | "script" => {}
             _ => self.formatted(line, element),
@@ -850,16 +882,12 @@ impl Writer<'_> {
 
     /// Writes what is in an element with the format that the element gives it.
     fn formatted(&mut self, line: &mut Line, element: &Element) {
-        let (style, in_code) = (style(&element.name), self.in_code);
-        if let Some(style) = style {
-            line.start(style);
-        }
+        let (styles, in_code) = (styles(element), self.in_code);
+        styles.iter().for_each(|style| line.start(*style));
         self.in_code |= has_code(&element.name);
         self.flat(line, &element.children);
         self.in_code = in_code;
-        if style.is_some() {
-            line.end();
-        }
+        styles.iter().for_each(|_| line.end());
     }
 
     /// The text of code that is no macro. Confluence stores elements in it.
@@ -868,9 +896,44 @@ impl Writer<'_> {
             match node {
                 Node::Text(text) => code.push_str(text),
                 Node::Element(element) if element.name == "br" => code.push('\n'),
+                Node::Element(element) if is_drawn(node) => {
+                    let is_text = |child: &&Element| {
+                        matches!(child.name.as_str(), "ac:link-body" | "ac:plain-text-link-body")
+                            && !child.text().is_empty()
+                    };
+                    // `Line` does not keep the white space.
+                    if let Some(text) = element.elements().find(is_text) {
+                        let (_, target) = self.resource(element);
+                        if !target.is_empty() || element.attribute("ac:anchor").is_some() {
+                            self.lost.add("link in code");
+                        }
+                        self.code_text(code, &text.children);
+                        continue;
+                    }
+                    let mut line = Line::default();
+                    self.inline(&mut line, node);
+                    if element.name == "ac:link" && line.has_target() {
+                        self.lost.add("link in code");
+                    }
+                    code.push_str(&line.shown());
+                }
                 Node::Element(element) => {
+                    let is_line = is_block(node) || matches!(element.name.as_str(), "li" | "tr");
+                    let end_line = |code: &mut String| {
+                        if is_line && !code.is_empty() && !code.ends_with('\n') {
+                            code.push('\n');
+                        }
+                    };
+                    end_line(code);
                     self.note(element);
+                    if element.attribute("href").is_some_and(|target| target != element.text()) {
+                        self.lost.add("link in code");
+                    }
+                    if matches!(element.name.as_str(), "img" | "ac:image") {
+                        self.lost.add("image in code");
+                    }
                     self.code_text(code, &element.children);
+                    end_line(code);
                 }
             }
         }
@@ -956,9 +1019,11 @@ impl Writer<'_> {
 
     /// The name and the target of what a link or an image points at. A user has no target.
     fn resource(&mut self, holder: &Element) -> (String, String) {
-        let Some(resource) = holder.elements().find(|child| child.name.starts_with("ri:")) else {
-            return (String::new(), String::new());
-        };
+        let resource = holder.elements().find(|child| child.name.starts_with("ri:"));
+        resource.map(|resource| self.named(resource)).unwrap_or_default()
+    }
+
+    fn named(&mut self, resource: &Element) -> (String, String) {
         let attribute = |name| resource.attribute(name).unwrap_or_default().to_owned();
         let space = resource.attribute("ri:space-key").unwrap_or(self.space);
         let titled = |path: &[&str], title: &str| {
@@ -1025,7 +1090,9 @@ impl Writer<'_> {
                 self.lost.add("code title");
                 parts.push(Part { shape: Shape::Paragraph, text: title });
             }
-            let language = element.parameter("language").map(Element::text).unwrap_or_default();
+            // The server writes `{code:java}` without a name for the language.
+            let unnamed = || element.parameter("").filter(|_| name == "code");
+            let language = element.parameter("language").or_else(unnamed).map(Element::text).unwrap_or_default();
             parts.push(code_block(language.trim(), &code.unwrap_or_default()));
         } else {
             let mut line = self.new_line();
@@ -1039,7 +1106,7 @@ impl Writer<'_> {
     fn title(&mut self, element: &Element, style: Option<Style>) -> Option<String> {
         let mut line = Line::default();
         style.into_iter().for_each(|style| line.start(style));
-        self.flat(&mut line, &element.parameter("title")?.children);
+        self.flat(&mut line, &element.title()?.children);
         let pieces = finish(line);
         let role = if style.is_some() { Role::Paragraph } else { Role::Title };
         (!pieces.is_empty()).then(|| self.written(&pieces, role))
@@ -1050,7 +1117,12 @@ impl Writer<'_> {
             "status" => {
                 self.lost.add("status");
                 line.text("[");
-                self.flat(line, element.parameter("title").map_or(&[], |title| &title.children));
+                // Without a title the server shows the name of the colour. Grey is the one that has no parameter.
+                let title = element.parameter("title").filter(|title| !title.text().trim().is_empty());
+                match title.or(element.parameter("colour")) {
+                    Some(text) => self.flat(line, &text.children),
+                    None => line.text("Grey"),
+                }
                 line.text("]");
             }
             "anchor" => {
@@ -1063,13 +1135,16 @@ impl Writer<'_> {
             _ => {
                 self.lost.add(&format!("macro {name}"));
                 line.text(&format!("[macro {name}"));
-                let parameters = element.elements().filter(|child| child.name == "ac:parameter");
-                for (i, parameter) in parameters.enumerate() {
+                for (i, parameter) in element.parameters().enumerate() {
                     line.text(if i == 0 { ": " } else { ", " });
                     if let Some(key) = parameter.attribute("ac:name").filter(|key| !key.is_empty()) {
                         line.text(&format!("{key}="));
                     }
-                    self.flat(line, &parameter.children);
+                    for (i, node) in parameter.children.iter().enumerate() {
+                        // Nothing is between the resources of a list.
+                        line.text(if i > 0 && is_resource(node) { " " } else { "" });
+                        self.flat(line, std::slice::from_ref(node));
+                    }
                 }
                 line.text("]");
             }
@@ -1090,6 +1165,10 @@ impl Writer<'_> {
         }
         if has("font-size") || element.name == "big" || element.name == "font" && attribute("size") {
             self.lost.add("text size");
+        }
+        if property(element, "display").is_some_and(|value| value.trim_start().to_ascii_lowercase().starts_with("none"))
+        {
+            self.lost.add("hidden text");
         }
         let is_indented =
             property(element, "margin-left").is_some_and(|left| left.contains(|c| matches!(c, '1'..='9')));
@@ -1147,6 +1226,12 @@ fn first_number(list: &Element) -> u64 {
     let after = list.elements().count().saturating_sub(1) as u64;
     let start = list.attribute("start").and_then(|start| start.parse::<u64>().ok());
     start.filter(|start| start.saturating_add(after) < 1_000_000_000).unwrap_or(1)
+}
+
+/// The id has the code points of the emoji, as `1f468-200d-1f4bb`. One that is only of Atlassian has a name for an id.
+fn emoji(id: &str) -> Option<String> {
+    let character = |code| u32::from_str_radix(code, 16).ok().and_then(char::from_u32).filter(|c| !c.is_control());
+    id.split('-').map(character).collect()
 }
 
 fn checkbox(task: &Element) -> &'static str {
@@ -1364,6 +1449,25 @@ mod tests {
         check("", "");
     }
 
+    /// The editor of Confluence stores a line through a text as a style.
+    #[test]
+    fn a_line_through_or_under_a_text_can_be_a_style() {
+        let line = |name: &str, line: &str, text: &str| {
+            format!("<{name} style=\"color: inherit; text-decoration: {line};\">{text}</{name}>")
+        };
+        for (body, expected) in [
+            (line("span", "line-through", "a"), "~~a~~"),
+            (line("span", " underline line-through solid", "a"), "~~<u>a</u>~~"),
+            (line("p", "line-through", "a <del>b</del>"), "~~a b~~"),
+            (line("strong", "line-through", "a"), "**~~a~~**"),
+            (format!("<h2>{}</h2>", line("div", "underline", "a")), "## <u>a</u>"),
+            (line("span", "none", "a"), "a"),
+        ] {
+            let text = convert(&body).expect("Markdown").text;
+            assert_eq!(text, expected, "from {body}");
+        }
+    }
+
     #[test]
     fn lists() {
         check(
@@ -1392,6 +1496,13 @@ mod tests {
         check("<ul><li></li><li>a</li></ul>", "-\n- a");
         check("<ul><li></li><li><p></p></li></ul>", "-\n-");
         check("<ul><li><br/></li><li><p>a</p></li><li><p>b</p></li></ul>", "-\n\n- a\n\n- b");
+    }
+
+    /// Between two `---` the text would be the properties of the file, which a viewer does not show.
+    #[test]
+    fn a_line_at_the_start_begins_no_properties() {
+        check("<hr/><p>a: b</p><hr/><p>c</p>", "***\n\na: b\n\n---\n\nc");
+        check("<p>a</p><hr/>", "a\n\n---");
     }
 
     /// Without a blank line or a marker of another kind, the parser takes them for one block.
@@ -1523,6 +1634,70 @@ mod tests {
         let titled = format!("<ac:parameter ac:name=\"title\">a.sh</ac:parameter>{}", body("<![CDATA[ls]]>"));
         check_lost(&macro_of("code", &titled), "**a.sh**\n\n```\nls\n```", &[("code title", 1)]);
         check("<pre>a  b\n<strong>c</strong><br/>d</pre>", "```\na  b\nc\nd\n```");
+        let same = "<a href=\"https://x.y/\">https://x.y/</a>";
+        let links = format!("<pre>{same} <a href=\"https://x.y/\">a</a><img src=\"https://x.y/a.png\"/></pre>");
+        check_lost(&links, "```\nhttps://x.y/ a\n```", &[("image in code", 1), ("link in code", 1)]);
+        // The server takes it as the language of `code` only.
+        let unnamed = "<ac:parameter ac:name=\"\">java</ac:parameter><ac:plain-text-body>a</ac:plain-text-body>";
+        check(&macro_of("code", unnamed), "```java\na\n```");
+        check(&macro_of("noformat", unnamed), "```\na\n```");
+    }
+
+    /// The style "preformatted" of the editor takes a mention, a link to a page, a date or a status.
+    #[test]
+    fn what_the_server_draws_in_preformatted_text_is_text() {
+        let page = "<ri:page ri:content-title=\"A *b*\"/>";
+        let body = "<ac:plain-text-link-body><![CDATA[c]]></ac:plain-text-link-body>";
+        let status =
+            "<ac:parameter ac:name=\"colour\">Red</ac:parameter><ac:parameter ac:name=\"title\">DONE</ac:parameter>";
+        for (inside, expected, lost) in [
+            (format!("<ac:link>{page}</ac:link>"), "A *b*", "link in code"),
+            (format!("<ac:link>{page}{body}</ac:link>"), "c", "link in code"),
+            ("<ac:link><ri:user ri:username=\"kim\"/></ac:link>".to_owned(), "@kim", "user link"),
+            ("<time datetime=\"2026-12-27\"/>".to_owned(), "2026-12-27", "date"),
+            (macro_of("status", status), "[DONE]", "status"),
+            (
+                macro_of("jira", "<ac:parameter ac:name=\"key\">A-1</ac:parameter>"),
+                "[macro jira: key=A-1]",
+                "macro jira",
+            ),
+            ("<ac:emoticon ac:name=\"tick\"/>".to_owned(), ":tick:", "emoticon"),
+        ] {
+            check_lost(&format!("<pre>a  {inside}\nb</pre>"), &format!("```\na  {expected}\nb\n```"), &[(lost, 1)]);
+        }
+    }
+
+    /// The editor makes a link of what is selected, often with the space behind a word.
+    #[test]
+    fn the_text_of_a_link_in_preformatted_text_keeps_its_white_space() {
+        let page = "<ri:page ri:content-title=\"P\"/>";
+        for (body, expected) in [
+            ("<ac:link-body>b </ac:link-body>", "ab c"),
+            ("<ac:link-body>  b  =  1\n  d<br/></ac:link-body>", "a  b  =  1\n  d\nc"),
+            ("<ac:plain-text-link-body><![CDATA[ b\n\td ]]></ac:plain-text-link-body>", "a b\n\td c"),
+            ("<ac:link-body></ac:link-body>", "aPc"),
+        ] {
+            let page = format!("<pre>a<ac:link>{page}{body}</ac:link>c</pre>");
+            check_lost(&page, &format!("```\n{expected}\n```"), &[("link in code", 1)]);
+        }
+    }
+
+    /// An editor keeps the element that a pasted line of code has.
+    #[test]
+    fn a_block_in_code_is_a_line() {
+        for (body, expected) in [
+            ("<div>a</div><div>b</div>", "a\nb"),
+            ("<div><div><span>a</span> 1</div><br/><div>  b</div></div>", "a 1\n\n  b"),
+            ("<div>a</div><div><br/></div><div></div><div>b</div>c", "a\n\nb\nc"),
+            ("<div>a\n</div>\n<div>b</div>", "a\n\nb"),
+            ("a<p>b</p><p>c</p>", "a\nb\nc"),
+            ("<ol><li><b>a</b></li><li>b</li></ol>", "a\nb"),
+            ("<table><tbody><tr><td>a</td></tr><tr><td>b</td></tr></tbody></table>", "a\nb"),
+        ] {
+            let text = convert(&format!("<pre>{body}</pre>")).expect("Markdown").text;
+            assert_eq!(text, format!("```\n{expected}\n```"), "from {body}");
+        }
+        check("<pre>a<span>b</span>c</pre>", "```\nabc\n```");
     }
 
     #[test]
@@ -1532,10 +1707,23 @@ mod tests {
         let titled = format!("<ac:parameter ac:name=\"title\">More</ac:parameter>{body}");
         check(&macro_of("expand", &titled), "> [!expand] More\n> a\n>\n> - b");
         check(&macro_of("tip", "<ac:parameter ac:name=\"title\">T</ac:parameter>"), "> [!tip] T");
+        // Confluence documents the title of `expand` without a name.
+        let unnamed = macro_of("expand", &format!("<ac:parameter ac:name=\"\">More</ac:parameter>{body}"));
+        check(&unnamed, "> [!expand] More\n> a\n>\n> - b");
+        check_lost(
+            &format!("<table><tbody><tr><td>{unnamed}</td></tr></tbody></table>"),
+            "|  |\n| --- |\n| [!expand] More<br>a<br>- b |",
+            &[("expand in a table cell", 1), ("list in a table cell", 1)],
+        );
         check("<blockquote><p>a</p><p>b</p></blockquote>", "> a\n>\n> b");
         let status =
             "<ac:parameter ac:name=\"colour\">Green</ac:parameter><ac:parameter ac:name=\"title\">DONE</ac:parameter>";
         check_lost(&format!("<p>It is {}.</p>", macro_of("status", status)), "It is [DONE].", &[("status", 1)]);
+        let colour = "<ac:parameter ac:name=\"colour\">Green</ac:parameter>";
+        check_lost(&macro_of("status", colour), "[Green]", &[("status", 1)]);
+        check_lost(&macro_of("status", ""), "[Grey]", &[("status", 1)]);
+        let blank = format!("{colour}<ac:parameter ac:name=\"title\"> </ac:parameter>");
+        check_lost(&macro_of("status", &blank), "[Green]", &[("status", 1)]);
         check_lost(
             "<ac:layout><ac:layout-section ac:type=\"two_equal\"><ac:layout-cell><p>a</p></ac:layout-cell><ac:layout-cell><p>b</p></ac:layout-cell></ac:layout-section></ac:layout>",
             "a\n\nb",
@@ -1567,6 +1755,43 @@ mod tests {
             "[macro html]\n\n```\n<b>x</b>\n```",
             &[("macro html", 1)],
         );
+    }
+
+    #[test]
+    fn a_parameter_shows_the_resources_that_it_has() {
+        let of = |inner: &str| macro_of("m", &format!("<ac:parameter ac:name=\"p\">{inner}</ac:parameter>"));
+        for (inner, expected) in [
+            ("<ri:attachment ri:filename=\"a.pdf\" />", "[a.pdf](attachment:a.pdf)"),
+            (
+                "<ri:attachment ri:filename=\"a.pdf\"><ri:page ri:content-title=\"B\" /></ri:attachment>",
+                "[a.pdf](https://wiki.example.com/c/display/DEV/B#attachment:a.pdf)",
+            ),
+            ("<ri:url ri:value=\"https://x.y/?v=1\" />", "<https://x.y/?v=1>"),
+            (
+                "<ri:space ri:space-key=\"A\" /><ri:space ri:space-key=\"B\" />",
+                "[A](https://wiki.example.com/c/display/A) [B](https://wiki.example.com/c/display/B)",
+            ),
+        ] {
+            check_lost(&of(inner), &format!("[macro m: p={expected}]"), &[("macro m", 1)]);
+        }
+        let users = "<ri:user ri:userkey=\"2c92\" /><ri:user ri:username=\"kim\" />";
+        check_lost(&of(users), "[macro m: p=@2c92 @kim]", &[("macro m", 1), ("user link", 2)]);
+        let unknown = "<ri:shortcut ri:key=\"jira\" ri:parameter=\"A-1\" />";
+        check_lost(&of(unknown), "[macro m: p=ri:shortcut jira A-1]", &[("macro m", 1), ("ri:shortcut", 1)]);
+    }
+
+    /// Pages that were last changed in Confluence 4 or 5 have it.
+    #[test]
+    fn a_parameter_without_a_name_has_two_forms() {
+        for name in ["ac:default-parameter", "ac:parameter"] {
+            let of = |macro_name: &str, inner: &str| {
+                format!("<ac:macro ac:name=\"{macro_name}\"><{name}>{inner}</{name}></ac:macro>")
+            };
+            check(&format!("{}{}", of("anchor", "a"), link_to("a")), "{#a}[x](#a)");
+            let page = "<ac:link><ri:page ri:content-title=\"A\" /></ac:link>";
+            let link = "[macro include: [A](https://wiki.example.com/c/display/DEV/A)]";
+            check_lost(&of("include", page), link, &[("macro include", 1)]);
+        }
     }
 
     #[test]
@@ -1827,6 +2052,23 @@ mod tests {
         );
     }
 
+    /// Confluence shows the image of the id. The name is that of a sign that older versions have, often `blue-star`.
+    #[test]
+    fn an_emoticon_with_an_id_is_the_character() {
+        for (attributes, expected) in [
+            ("ac:name=\"blue-star\" ac:emoji-shortname=\":bulb:\" ac:emoji-id=\"1f4a1\"", "\u{1f4a1}"),
+            ("ac:emoji-id=\"1f468-200d-1f4bb\" ac:name=\"man technologist\"", "\u{1f468}\u{200d}\u{1f4bb}"),
+            ("ac:name=\"tick\" ac:emoji-id=\"atlassian-check_mark\"", ":tick:"),
+            ("ac:name=\"smile\" ac:emoji-id=\"\"", ":smile:"),
+            ("ac:name=\"smile\" ac:emoji-id=\"d800\"", ":smile:"),
+            // No control character comes out of a page, and no line.
+            ("ac:name=\"smile\" ac:emoji-id=\"1b-5b-32-4a\"", ":smile:"),
+            ("ac:name=\"smile\" ac:emoji-id=\"61-a-23-20-62\"", ":smile:"),
+        ] {
+            check_lost(&format!("<ac:emoticon {attributes} />"), expected, &[("emoticon", 1)]);
+        }
+    }
+
     #[test]
     fn tables() {
         check(
@@ -1868,6 +2110,24 @@ mod tests {
         check(
             "<em><table><tbody><tr><th>A</th><td>1</td></tr></tbody></table></em>",
             "|  |  |\n| --- | --- |\n| _**A**_ | *1* |",
+        );
+    }
+
+    /// A cell of Excel has the line through its text as a style of its own.
+    #[test]
+    fn a_line_through_a_cell_is_kept() {
+        let cell =
+            |name: &str, line: &str, text: &str| format!("<{name} style=\"text-decoration: {line};\">{text}</{name}>");
+        let row = [
+            cell("td", "line-through", "<p>a</p><p>b</p>"),
+            cell("td", "underline", "c"),
+            cell("th", "line-through", "d"),
+            cell("td", "line-through", ""),
+            "<td>e</td>".to_owned(),
+        ];
+        check(
+            &format!("<table><tbody><tr>{}</tr></tbody></table>", row.concat()),
+            "|  |  |  |  |  |\n| --- | --- | --- | --- | --- |\n| ~~a<br>b~~ | <u>c</u> | **~~d~~** |  | e |",
         );
     }
 
@@ -1967,6 +2227,12 @@ mod tests {
             &[("<mark>", 1), ("colour", 4), ("text size", 2)],
         );
         check_lost(
+            "<p>a <span style=\"display:none\">b</span></p><div style=\"color: red; Display: NONE !important\">c</div>",
+            "a b\n\nc",
+            &[("colour", 1), ("hidden text", 2)],
+        );
+        check("<p style=\"display: block\">a</p>", "a");
+        check_lost(
             "<p>a<ac:inline-comment-marker ac:ref=\"u\">b</ac:inline-comment-marker></p>",
             "ab",
             &[("inline comment", 1)],
@@ -2021,7 +2287,9 @@ mod tests {
         for storage in ["<p>a", "<p>a</b>", "a &nosuch; b", "<p a=\"&nosuch;\">x</p>", &"<div>".repeat(100_000)] {
             assert!(convert(storage).is_err(), "{}", &storage[..storage.len().min(40)]);
         }
-        let deep = format!("{}x{}", "<div>".repeat(100_000), "</div>".repeat(100_000));
-        assert!(convert(&deep).is_err());
+        for levels in [1_000, 100_000] {
+            let deep = format!("{}x{}", "<div>".repeat(levels), "</div>".repeat(levels));
+            assert!(convert(&deep).is_err(), "{levels}");
+        }
     }
 }
