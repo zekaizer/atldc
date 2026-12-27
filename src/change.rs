@@ -3,7 +3,7 @@
 use std::borrow::Borrow;
 use std::path::Path;
 
-use dc_markup::{Body, Draw, Image, Lost, markdown_to_storage, markdown_to_wiki};
+use dc_markup::{Body, Draw, Image, Lost, Macros, markdown_to_storage, markdown_to_wiki};
 use serde_json::{Value, json};
 use url::Url;
 
@@ -42,7 +42,7 @@ pub fn run(change: &Change, server: &Selected<'_>, client: Option<&Client<'_>>, 
         Change::Page(ChangePage::Create { space, title, parent, body, .. }) => {
             let parent = parent.as_ref().map(|parent| confluence::page(parent, base)).transpose();
             let parent = parent.map_err(Failure::refused)?;
-            let body = read(&body.body_file, markdown_to_storage)?;
+            let body = read(&body.body_file, to_storage)?;
             let parent = parent.map(|parent| confluence::parent_id(client, &parent, space)).transpose()?;
             let post = confluence::create(base, space, title, parent.as_deref(), &body.text);
             let parent = parent.map_or(String::new(), |parent| format!("Parent: {parent}\n"));
@@ -59,7 +59,7 @@ pub fn run(change: &Change, server: &Selected<'_>, client: Option<&Client<'_>>, 
         }
         Change::Page(ChangePage::Comment { page, body, .. }) => {
             let page = confluence::page(page, base).map_err(Failure::refused)?;
-            let body = read(&body.body_file, markdown_to_storage)?;
+            let body = read(&body.body_file, to_storage)?;
             let page = confluence::page_id(client, &page)?;
             let post = confluence::comment(base, &page, &body.text);
             let about = format!("New comment\nPage: {page}\n{}", shown("Body", STORAGE, &body));
@@ -71,6 +71,10 @@ pub fn run(change: &Change, server: &Selected<'_>, client: Option<&Client<'_>>, 
             printer.finish(&post, &body.lost, &body.images, &about, send, made)
         }
     }
+}
+
+fn to_storage(markdown: &str, file: &dyn Fn(&str) -> Option<Vec<u8>>, draw: Draw<'_>) -> Result<Body, String> {
+    markdown_to_storage(markdown, file, draw, &Macros::new())
 }
 
 type Convert = fn(&str, &dyn Fn(&str) -> Option<Vec<u8>>, Draw<'_>) -> Result<Body, String>;

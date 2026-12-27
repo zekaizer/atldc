@@ -7,7 +7,7 @@ mod common;
 use std::collections::HashMap;
 use std::time::Duration;
 
-use dc_markup::{Body, CodeBlock, Image, markdown_to_storage, source, storage_to_markdown};
+use dc_markup::{Body, CodeBlock, Image, Macros, markdown_to_storage, source, storage_to_markdown};
 use quick_xml::Reader;
 use quick_xml::escape::unescape;
 use quick_xml::events::Event;
@@ -35,11 +35,13 @@ fn every_form_has_its_storage_format() {
     let cases: Vec<Case> = serde_json::from_str(include_str!("storage.json")).expect("cases");
     let mut wrong = String::new();
     for case in &cases {
-        let got =
-            markdown_to_storage(&case.markdown, &|path| case.files.get(path).cloned().map(String::into_bytes), &|_| {
-                None
-            })
-            .expect("storage format");
+        let got = markdown_to_storage(
+            &case.markdown,
+            &|path| case.files.get(path).cloned().map(String::into_bytes),
+            &|_| None,
+            &Macros::new(),
+        )
+        .expect("storage format");
         let Case { name, storage, lost, images, .. } = case;
         let got_images: Vec<_> = got
             .images
@@ -74,8 +76,8 @@ fn an_image_of_pixels_is_attached_by_its_content() {
     ] {
         for width in ["", "|30"] {
             let read = |asked: &str| (asked == format!("img/{path}")).then(|| content.to_owned());
-            let got =
-                markdown_to_storage(&format!("![b{width}](img/{path})"), &read, &|_| None).expect("storage format");
+            let got = markdown_to_storage(&format!("![b{width}](img/{path})"), &read, &|_| None, &Macros::new())
+                .expect("storage format");
             let [image] = &got.images[..] else { panic!("{path}: {} images", got.images.len()) };
             assert!(image.name.starts_with("a-") && image.name.ends_with(&format!(".{ending}")), "{}", image.name);
             assert_eq!((image.media_type, &image.content[..]), (media_type, content));
@@ -95,7 +97,8 @@ fn an_image_of_pixels_is_attached_by_its_content() {
 #[test]
 fn a_file_that_is_no_image_is_named_as_lost() {
     for content in [&b""[..], b"\x89PNG", b"root:x:0:0", b"BMW is a car", b"RIFF\x04\0\0\0WAVE", b"II*\0", b"<html/>"] {
-        let got = markdown_to_storage("![a](a.png)", &|_| Some(content.to_owned()), &|_| None).expect("storage format");
+        let got = markdown_to_storage("![a](a.png)", &|_| Some(content.to_owned()), &|_| None, &Macros::new())
+            .expect("storage format");
         let lost = "image a.png not readable as an image";
         assert_eq!((got.images.len(), &*got.text, &*got.lost.to_string()), (0, "<p>a</p>", lost), "{content:?}");
     }
@@ -107,7 +110,10 @@ fn no_other_file_is_asked_for() {
     for path in ["a.tiff", "a.ico", "a.avif", "a.pdf", "a", "png", "/a.png", "C:/a.png", "%2Fa.png", "file:///a.png"] {
         let ask = |asked: &str| panic!("asks for {asked}");
         assert!(
-            markdown_to_storage(&format!("![b]({path})"), &ask, &|_| None).expect("storage format").images.is_empty()
+            markdown_to_storage(&format!("![b]({path})"), &ask, &|_| None, &Macros::new())
+                .expect("storage format")
+                .images
+                .is_empty()
         );
     }
 }
@@ -121,9 +127,26 @@ fn draw(block: &CodeBlock) -> Option<Result<String, String>> {
 }
 
 #[test]
+fn a_code_block_can_be_a_macro() {
+    let macros = Macros::from([("puml".to_owned(), "plant\"uml".to_owned()), ("dot".to_owned(), "graph".to_owned())]);
+    let markdown = "```puml\n가 -> b & <c> ]]>\n\n  d\n```\n\n- a\n\n  ```dot\n  !\n  ```\n\n```java\ne\n```";
+    let got = markdown_to_storage(markdown, &|_| None, &draw, &macros).expect("storage format");
+    let macro_of = |name: &str, body: &str| {
+        let body = format!("<ac:plain-text-body><![CDATA[{body}]]></ac:plain-text-body>");
+        format!("<ac:structured-macro ac:name=\"{name}\">{body}</ac:structured-macro>")
+    };
+    let first = macro_of("plant&quot;uml", "가 -> b & <c> ]]]]><![CDATA[>\n\n  d");
+    let java = "<ac:structured-macro ac:name=\"code\"><ac:parameter ac:name=\"language\">java</ac:parameter>";
+    let expected = format!("{first}<ul><li><p>a</p>{}</li></ul>{java}", macro_of("graph", "!"));
+    assert!(got.text.starts_with(&expected), "{}", got.text);
+    assert_eq!(got.macros, macros.into_values().collect());
+    assert!(got.lost.is_empty() && got.images.is_empty(), "{}", got.lost);
+}
+
+#[test]
 fn a_code_block_can_be_an_image() {
     let markdown = "```dot x=\"1\"\na -> b\n```\n\n- c\n\n  ~~~dot x=\"1\"\n  a -> b\n  ~~~\n- ```dot\n  d\n  ```";
-    let got = markdown_to_storage(markdown, &|_| None, &draw).expect("storage format");
+    let got = markdown_to_storage(markdown, &|_| None, &draw, &Macros::new()).expect("storage format");
     let [first, second] = &got.images[..] else { panic!("{} images", got.images.len()) };
     let blocks = [first, second].map(|image| source(&image.content).expect("source"));
     let block = |info: &str, text: &str| CodeBlock { info: info.to_owned(), text: text.to_owned() };
@@ -150,7 +173,7 @@ fn a_drawn_code_block_stands_alone() {
         ("- [ ]\n  ```dot\n  a\n  ```\n- b", "a\n"),
         ("1. [x]\n\n   ```dot\n   a\n   ```", "a\n"),
     ] {
-        let got = markdown_to_storage(markdown, &|_| None, &draw).expect("storage format");
+        let got = markdown_to_storage(markdown, &|_| None, &draw, &Macros::new()).expect("storage format");
         let [image] = &got.images[..] else { panic!("{} images: {}", got.images.len(), got.text) };
         let block = source(&image.content).expect("source");
         assert_eq!((&*block.info, &*block.text), ("dot", text));
@@ -160,8 +183,10 @@ fn a_drawn_code_block_stands_alone() {
 
 #[test]
 fn a_code_block_that_cannot_be_drawn_stays_one() {
-    let got = markdown_to_storage("```dot\n!\n```\n\n```c\n!\n```", &|_| None, &draw).expect("storage format");
-    let undrawn = markdown_to_storage("```dot\n!\n```\n\n```c\n!\n```", &|_| None, &|_| None).expect("storage format");
+    let got = markdown_to_storage("```dot\n!\n```\n\n```c\n!\n```", &|_| None, &draw, &Macros::new())
+        .expect("storage format");
+    let undrawn = markdown_to_storage("```dot\n!\n```\n\n```c\n!\n```", &|_| None, &|_| None, &Macros::new())
+        .expect("storage format");
     assert_eq!((got.images.len(), got.text), (0, undrawn.text));
     let added = got.lost.to_string().replace(&undrawn.lost.to_string(), "");
     assert!(added.contains("dot block at line 1 not drawn: line 1"), "{}", got.lost);
@@ -169,12 +194,12 @@ fn a_code_block_that_cannot_be_drawn_stays_one() {
     let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\">\n\n<g>\n</g></svg>";
     let markdown = format!("a {svg} b {svg}\n\n> {}\n>\n> - ```dot\n>   !\n", svg.replace('\n', "\n> "));
     for markdown in [markdown.replace('\n', "\r\n"), markdown] {
-        let got = markdown_to_storage(&markdown, &|_| None, &draw).expect("storage format");
+        let got = markdown_to_storage(&markdown, &|_| None, &draw, &Macros::new()).expect("storage format");
         assert_eq!(got.images.len(), 1, "{}", got.text);
         assert!(got.lost.to_string().contains("dot block at line 14 not drawn"), "{}", got.lost);
     }
 
-    let broken = markdown_to_storage("```dot\na\n```", &|_| None, &|_| Some(Ok("<svg>".to_owned())));
+    let broken = markdown_to_storage("```dot\na\n```", &|_| None, &|_| Some(Ok("<svg>".to_owned())), &Macros::new());
     let broken = broken.expect("storage format");
     assert!(
         broken.images.is_empty() && broken.lost.to_string().contains("dot block at line 1 not drawn: broken SVG"),
@@ -187,15 +212,16 @@ fn a_code_block_that_cannot_be_drawn_stays_one() {
 #[test]
 fn the_stylesheet_of_an_svg_is_lost() {
     let file = "<?xml-stylesheet href=\"a.css\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\"/>";
-    let got = markdown_to_storage("![](a.svg)", &|_| Some(file.into()), &|_| None).expect("storage format");
+    let got =
+        markdown_to_storage("![](a.svg)", &|_| Some(file.into()), &|_| None, &Macros::new()).expect("storage format");
     assert_eq!((got.images.len(), got.lost.to_string().as_str()), (1, "SVG external reference"));
 }
 
 /// The Markdown of a body, and the body that this Markdown gives.
 fn again(storage: &str) -> (String, String) {
     let base = Url::parse("https://wiki.example.com").expect("URL");
-    let markdown = storage_to_markdown(storage, &base, "DEV", &|_| None).expect(storage).text;
-    let body = markdown_to_storage(&markdown, &|_| None, &|_| None).expect("storage format").text;
+    let markdown = storage_to_markdown(storage, &base, "DEV", &|_| None, &Macros::new()).expect(storage).text;
+    let body = markdown_to_storage(&markdown, &|_| None, &|_| None, &Macros::new()).expect("storage format").text;
     (markdown, body)
 }
 
@@ -346,9 +372,10 @@ fn a_relative_url_does_not_become_a_file() {
         ("<img src=\"file:///private/plan.svg\" />", "[image file:///private/plan.svg]"),
         ("<img src=\"C:\\private\\plan.svg\" />", "[image C:\\private\\plan.svg]"),
     ] {
-        let read = storage_to_markdown(image, &base, "DEV", &|_| None).expect("Markdown");
+        let read = storage_to_markdown(image, &base, "DEV", &|_| None, &Macros::new()).expect("Markdown");
         assert_eq!(read.text, markdown);
-        let written = markdown_to_storage(&read.text, &|_| Some("<svg/>".into()), &|_| None).expect("storage format");
+        let written = markdown_to_storage(&read.text, &|_| Some("<svg/>".into()), &|_| None, &Macros::new())
+            .expect("storage format");
         assert!(written.images.is_empty(), "{}", written.text);
     }
 }
@@ -1005,11 +1032,13 @@ fn no_page_names_a_local_file() {
         "<img src=\"../a.svg\" /><ac:image><ri:url ri:value=\"../a.svg\" /></ac:image>![y](../a.svg)".to_owned(),
     ];
     for body in bodies {
-        let markdown = storage_to_markdown(&format!("<p>{body}</p>"), &base, "DEV", &|_| None).expect("Markdown");
+        let markdown =
+            storage_to_markdown(&format!("<p>{body}</p>"), &base, "DEV", &|_| None, &Macros::new()).expect("Markdown");
         let got = markdown_to_storage(
             &markdown.text,
             &|path| panic!("{body} gives {:?}, which has {path}", markdown.text),
             &|_| None,
+            &Macros::new(),
         );
         assert!(got.expect("storage format").images.is_empty());
         assert!(!markdown.lost.to_string().contains(char::is_control), "{body} gives {:?}", markdown.lost);
@@ -1019,10 +1048,11 @@ fn no_page_names_a_local_file() {
 /// Whatever the text, the body is well-formed, only what the converter knows becomes an element or a macro, a text that
 /// is not in the body is not lost in silence, and the images are those of the body.
 fn check(markdown: &str) {
-    let got = markdown_to_storage(markdown, &|_| Some("<svg/>".into()), &|_| None).expect("storage format");
-    let Body { text: body, lost, images } = got;
+    let got =
+        markdown_to_storage(markdown, &|_| Some("<svg/>".into()), &|_| None, &Macros::new()).expect("storage format");
+    let Body { text: body, lost, images, .. } = got;
     let base = Url::parse("https://wiki.example.com").expect("URL");
-    assert!(storage_to_markdown(&body, &base, "DEV", &|_| None).is_ok(), "{markdown:?} gives {body}");
+    assert!(storage_to_markdown(&body, &base, "DEV", &|_| None, &Macros::new()).is_ok(), "{markdown:?} gives {body}");
     let images: Vec<_> =
         images.into_iter().map(|image| (image.name, String::from_utf8(image.content).expect("SVG"))).collect();
     let shown = images.iter().map(|(_, svg)| svg.matches("끝").count()).sum::<usize>() + body.matches("끝").count();
@@ -1174,7 +1204,10 @@ fn long_texts_take_no_longer_than_their_length() {
         for (name, text) in &texts {
             scope.spawn(move || {
                 let time = time(|| {
-                    assert!(markdown_to_storage(text, &|_| Some(file.clone().into()), &|_| None).is_ok(), "{name}")
+                    assert!(
+                        markdown_to_storage(text, &|_| Some(file.clone().into()), &|_| None, &Macros::new()).is_ok(),
+                        "{name}"
+                    )
                 });
                 assert!(time < Duration::from_secs(10), "{name} takes {time:?}");
             });
@@ -1259,7 +1292,9 @@ fn a_long_page_is_read_in_no_longer_than_its_length() {
             let base = &base;
             scope.spawn(move || {
                 let storage = format!("<p>{}&gt;)</p>", part.repeat(200_000 / part.len()));
-                let time = time(|| assert!(storage_to_markdown(&storage, base, "DEV", &|_| None).is_ok(), "{part}"));
+                let time = time(|| {
+                    assert!(storage_to_markdown(&storage, base, "DEV", &|_| None, &Macros::new()).is_ok(), "{part}")
+                });
                 assert!(time < Duration::from_secs(5), "{part} takes {time:?}");
             });
         }
@@ -1273,8 +1308,8 @@ fn entities_of_a_file_do_not_add_up() {
     let file =
         format!("<!DOCTYPE svg [<!ENTITY a '{long}'>]><svg a='{0}'><title>{0}</title></svg>", "&a;".repeat(200_000));
     let time = time(|| {
-        let got =
-            markdown_to_storage("![b](a.svg)", &|_| Some(file.clone().into()), &|_| None).expect("storage format");
+        let got = markdown_to_storage("![b](a.svg)", &|_| Some(file.clone().into()), &|_| None, &Macros::new())
+            .expect("storage format");
         assert_eq!(got.images.len(), 1);
     });
     assert!(time < Duration::from_secs(10), "{time:?}");
@@ -1282,7 +1317,9 @@ fn entities_of_a_file_do_not_add_up() {
 
 #[test]
 fn deep_nesting_is_an_error() {
-    let error = |markdown: String| markdown_to_storage(&markdown, &|_| None, &|_| None).err().unwrap_or_default();
+    let error = |markdown: String| {
+        markdown_to_storage(&markdown, &|_| None, &|_| None, &Macros::new()).err().unwrap_or_default()
+    };
     let too_deep = "the Markdown is nested deeper than 200 levels";
     let around = |open: &str, close: &str, count| open.repeat(count) + "a" + &close.repeat(count);
     assert_eq!(error("> ".repeat(150) + "a"), "");

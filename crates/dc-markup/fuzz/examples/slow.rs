@@ -8,7 +8,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use arbitrary::{Arbitrary, Unstructured};
-use dc_markup::{markdown_to_storage, markdown_to_wiki, storage_to_markdown, wiki_to_markdown};
+use dc_markup::{Macros, markdown_to_storage, markdown_to_wiki, storage_to_markdown, wiki_to_markdown};
 use dc_markup_fuzz::markdown::Markdown;
 use dc_markup_fuzz::storage::{Page, Storage};
 use dc_markup_fuzz::wiki::Wiki;
@@ -20,12 +20,13 @@ mod common;
 const LENGTH: usize = 10_000;
 
 fn write(text: &str) {
-    let _ = markdown_to_storage(text, &|_| Some(b"<svg/>".to_vec()), &|_| Some(Ok("<svg/>".to_owned())));
+    let _ =
+        markdown_to_storage(text, &|_| Some(b"<svg/>".to_vec()), &|_| Some(Ok("<svg/>".to_owned())), &Macros::new());
 }
 
 fn read(text: &str) {
     let base = Url::parse("https://wiki.example.com").expect("URL");
-    let _ = storage_to_markdown(text, &base, "DEV", &|_| None);
+    let _ = storage_to_markdown(text, &base, "DEV", &|_| None, &Macros::new());
 }
 
 fn write_wiki(text: &str) {

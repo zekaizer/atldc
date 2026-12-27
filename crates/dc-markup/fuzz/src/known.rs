@@ -2,7 +2,7 @@
 //!
 //! Each is a problem of the converters: whoever solves one takes it out here.
 
-use dc_markup::markdown_to_storage;
+use dc_markup::{Macros, markdown_to_storage};
 use quick_xml::escape::resolve_html5_entity;
 
 use crate::tree::{Element, Node};
@@ -106,7 +106,7 @@ fn has_unknown_entity(text: &str) -> bool {
         !name.is_empty()
             && name.chars().all(|c| c.is_ascii_alphanumeric())
             && resolve_html5_entity(name).is_none()
-            && markdown_to_storage(&format!("&{name};"), &|_| None, &|_| None)
+            && markdown_to_storage(&format!("&{name};"), &|_| None, &|_| None, &Macros::new())
                 .is_ok_and(|body| !body.text.contains('&'))
     })
 }

@@ -33,6 +33,10 @@ pub type Draw<'a> = &'a dyn Fn(&CodeBlock) -> Option<Result<String, String>>;
 /// Gives the file that has an attached image by the name of the attachment, if there is such a file.
 pub type Files<'a> = &'a dyn Fn(&str) -> Option<File<'a>>;
 
+/// The Confluence macros that show code blocks, by the language of the block. No two languages have the same macro, and none
+/// has `code`, which shows the blocks of all other languages.
+pub type Macros = BTreeMap<String, String>;
+
 pub struct File<'a> {
     /// From the folder of the Markdown.
     pub path: String,
@@ -55,6 +59,8 @@ pub struct Body {
     pub lost: Lost,
     /// No two have the same name.
     pub images: Vec<Image>,
+    /// The macros of `Macros` that the text has.
+    pub macros: BTreeSet<String>,
 }
 
 /// An image that the text of a body refers to by its name. The server shows it once a file of this name is attached.

@@ -3,7 +3,7 @@
 //! The server applies one regular expression after another to a line, so what a character means depends on the
 //! line around it. The rules here come from what Jira 9.12.42 shows.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::mem;
 
 use crate::model::{Block, Cell, Inline, Kind, Source, Style, Target, lines, plain};
@@ -30,7 +30,7 @@ fn write(blocks: Vec<Block>, lost: Lost, mut images: Vec<Image>) -> Body {
     writer.end_line();
     // The title of a panel has only the text of an image.
     images.retain(|image| writer.attachments.contains(&image.name));
-    Body { text: writer.text, lost: writer.lost, images }
+    Body { text: writer.text, lost: writer.lost, images, macros: BTreeSet::new() }
 }
 
 /// The colours of the panels that callouts become. `Info` has that of `Note`, which comes back for both, as VS Code and

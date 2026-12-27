@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use dc_markup::{Converted, Files, Image, storage_to_markdown};
+use dc_markup::{Converted, Files, Image, Macros, storage_to_markdown};
 use percent_encoding::percent_decode_str;
 use serde_json::{Value, json};
 use url::Url;
@@ -150,7 +150,7 @@ fn stored(page: &Value) -> &str {
 }
 
 fn markdown(client: &Client<'_>, page: &Value, image: Files<'_>) -> Result<Converted, String> {
-    storage_to_markdown(stored(page), client.base, page["space"]["key"].as_str().unwrap_or(""), image)
+    storage_to_markdown(stored(page), client.base, page["space"]["key"].as_str().unwrap_or(""), image, &Macros::new())
 }
 
 fn head(client: &Client<'_>, page: &Value) -> String {
@@ -296,7 +296,7 @@ mod tests {
     fn a_page_link_of_a_body_can_be_read() {
         let base = Url::parse("https://wiki.example.com/c").expect("URL");
         let link = "<ac:link><ri:page ri:content-title=\"a+b/c? #1%\" /></ac:link>";
-        let text = storage_to_markdown(link, &base, "DEV", &|_| None).expect("Markdown").text;
+        let text = storage_to_markdown(link, &base, "DEV", &|_| None, &Macros::new()).expect("Markdown").text;
         let url = text.split_once("](").and_then(|(_, rest)| rest.strip_suffix(')')).expect("link");
         assert_eq!(page(url, &base), Ok(Page::Titled { space: "DEV".into(), title: "a+b/c? #1%".into() }));
     }

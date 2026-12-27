@@ -4,7 +4,9 @@ mod common;
 
 use std::time::Duration;
 
-use dc_markup::{CodeBlock, Converted, File, markdown_to_wiki, storage_to_markdown, wiki_to_markdown, with_source};
+use dc_markup::{
+    CodeBlock, Converted, File, Macros, markdown_to_wiki, storage_to_markdown, wiki_to_markdown, with_source,
+};
 use serde::Deserialize;
 use url::Url;
 
@@ -71,7 +73,7 @@ fn an_image_that_is_shown_often() {
         let wiki = "!a.svg!\n\n".repeat(1000);
         let storage = "<p><ac:image><ri:attachment ri:filename=\"a.svg\"/></ac:image></p>".repeat(1000);
         let read_wiki = || wiki_to_markdown(&wiki, &["a.svg"], &file);
-        let read_storage = || storage_to_markdown(&storage, &base, "DEV", &file).expect("Markdown");
+        let read_storage = || storage_to_markdown(&storage, &base, "DEV", &file, &Macros::new()).expect("Markdown");
         for read in [&read_wiki as &dyn Fn() -> Converted, &read_storage] {
             let mut got = None;
             let time = time(|| got = Some(read()));
