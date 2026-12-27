@@ -1086,8 +1086,20 @@ impl Parser<'_> {
         }
         let drawing = match &path {
             Some(path) => match (self.files.0)(path) {
-                Some(content) => Drawing::from_file(&content, &stem(path))
-                    .ok_or_else(|| format!("image {path} not readable as an image")),
+                Some(content) => {
+                    let lower = path.to_ascii_lowercase();
+                    let is_drawio = lower.ends_with(".drawio.svg") || lower.ends_with(".drawio.png");
+                    // `stem` takes only the last ending off.
+                    let stem = stem(if is_drawio { &path[..path.len() - ".svg".len()] } else { path });
+                    let mut drawing = Drawing::from_file(&content, &stem);
+                    // draw.io and its extensions know a file with a diagram inside by this end of the name.
+                    if is_drawio
+                        && let Some(Drawing { name, media_type: "image/svg+xml" | "image/png", .. }) = &mut drawing
+                    {
+                        *name = name.replace('.', ".drawio.");
+                    }
+                    drawing.ok_or_else(|| format!("image {path} not readable as an image"))
+                }
                 None => Err(format!("image {path} not found or not readable")),
             },
             None => Drawing::from_data(url)?.ok_or_else(|| "broken SVG".to_owned()),

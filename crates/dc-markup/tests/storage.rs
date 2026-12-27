@@ -94,6 +94,44 @@ fn an_image_of_pixels_is_attached_by_its_content() {
     }
 }
 
+/// draw.io, its extensions and the plugins of Obsidian know a file with a diagram inside by the end of its name.
+#[test]
+fn a_file_of_draw_io_keeps_the_end_of_its_name() {
+    let (svg, png) = (&br#"<svg xmlns="http://www.w3.org/2000/svg"/>"#[..], &b"\x89PNG\r\n\x1a\n\xff"[..]);
+    for (path, content, start, end) in [
+        ("img/net.drawio.svg", svg, "net-", ".drawio.svg"),
+        ("net.drawio.png", png, "net-", ".drawio.png"),
+        ("구조-v1.2.DRAWIO.SVG", svg, "구조-v1-2-", ".drawio.svg"),
+        (".Drawio.Png", png, "image-", ".drawio.png"),
+        // The content still decides the last ending.
+        ("net.drawio.svg", png, "net-", ".drawio.png"),
+        ("net.drawio.png", svg, "net-", ".drawio.svg"),
+        ("net.drawio.svg", b"\xff\xd8\xff\xe0", "net-", ".jpg"),
+        // Written before.
+        ("net-0123456789abcdef.drawio.svg", svg, "net-", ".drawio.svg"),
+        ("net-drawio-0123456789abcdef.svg", svg, "net-drawio-", ".svg"),
+        // Other names.
+        ("net.drawio.jpg", svg, "net-drawio-", ".svg"),
+        ("net.drawio.v2.svg", svg, "net-drawio-v2-", ".svg"),
+        ("drawio.svg", svg, "drawio-", ".svg"),
+        ("net-drawio.svg", svg, "net-drawio-", ".svg"),
+        ("net.drawio.svg/a.svg", svg, "a-", ".svg"),
+    ] {
+        let read = |asked: &str| (asked == path).then(|| content.to_owned());
+        let got =
+            markdown_to_storage(&format!("![]({path})"), &read, &|_| None, &Macros::new()).expect("storage format");
+        let [Image { name, .. }] = &got.images[..] else { panic!("{path}: {} images", got.images.len()) };
+        let hash = name.strip_prefix(start).and_then(|name| name.strip_suffix(end));
+        let is_hash = |hash: &str| hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit());
+        assert!(hash.is_some_and(is_hash), "{path} becomes {name}");
+        assert!(got.text.contains(&format!("<ri:attachment ri:filename=\"{name}\" />")), "{}", got.text);
+        // The file that is saved from the server has the name of the attachment.
+        let again =
+            markdown_to_storage(&format!("![]({name})"), &|_| Some(content.to_owned()), &|_| None, &Macros::new());
+        assert_eq!(&again.expect("storage format").images[0].name, name, "{path}");
+    }
+}
+
 #[test]
 fn a_file_that_is_no_image_is_named_as_lost() {
     for content in [&b""[..], b"\x89PNG", b"root:x:0:0", b"BMW is a car", b"RIFF\x04\0\0\0WAVE", b"II*\0", b"<html/>"] {

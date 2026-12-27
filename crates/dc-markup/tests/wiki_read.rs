@@ -37,6 +37,26 @@ fn images_that_have_a_file() {
 }
 
 #[test]
+fn a_file_of_draw_io_comes_back_with_its_name() {
+    let write = |markdown: &str, width: u32| {
+        let svg = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\"/>");
+        let body = markdown_to_wiki(markdown, &|_| Some(svg.clone().into_bytes()), &|_| None).expect("wiki markup");
+        (body.images[0].name.clone(), body.text)
+    };
+    let (name, wiki) = write("![a](img/net.drawio.svg)", 40);
+    assert!(name.starts_with("net-") && name.ends_with(".drawio.svg"), "{name}");
+    assert_eq!(wiki, format!("!{name}|width=40,alt=a!"));
+
+    let read = wiki_to_markdown(&wiki, &[&name], &|name| Some(File { path: name.to_owned(), content: b"" }));
+    assert_eq!(read.text, format!("![a|40]({name})"));
+    assert_eq!(write(&read.text, 40), (name.clone(), wiki));
+
+    let (changed, _) = write(&read.text, 41);
+    assert!(changed != name && changed.len() == name.len(), "{name} becomes {changed}");
+    assert!(changed.starts_with("net-") && changed.ends_with(".drawio.svg"), "{changed}");
+}
+
+#[test]
 fn an_image_with_a_code_block_is_one() {
     let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\"/>";
     let block = CodeBlock { info: "dot x".to_owned(), text: "a -> b\n".to_owned() };
