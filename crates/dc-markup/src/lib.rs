@@ -6,6 +6,7 @@ mod blocks;
 mod markdown;
 mod model;
 mod parse;
+mod raster;
 mod read;
 mod storage;
 mod svg;
@@ -15,8 +16,10 @@ mod wiki_read;
 use std::collections::BTreeMap;
 use std::fmt;
 
+pub use raster::has_image_ending;
 pub use read::storage_to_markdown;
 pub use storage::markdown_to_storage;
+pub use svg::is_image;
 pub use wiki::markdown_to_wiki;
 pub use wiki_read::wiki_to_markdown;
 
@@ -30,15 +33,17 @@ pub struct Body {
     pub text: String,
     pub lost: Lost,
     /// No two have the same name.
-    pub images: Vec<Svg>,
+    pub images: Vec<Image>,
 }
 
 /// An image that the text of a body refers to by its name. The server shows it once a file of this name is attached.
 ///
 /// What has the same name has the same content, also in another body.
-pub struct Svg {
+pub struct Image {
     pub name: String,
-    pub content: String,
+    /// `image/svg+xml`, for example.
+    pub media_type: &'static str,
+    pub content: Vec<u8>,
 }
 
 /// What the text does not show as the input does, with how often.

@@ -5,7 +5,6 @@ mod common;
 
 use std::fs;
 use std::io::Read;
-use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Arc;
@@ -700,9 +699,9 @@ fn a_rate_limit_is_waited_out_a_few_times() {
 
 #[test]
 fn an_unreachable_server_is_named() {
-    let port = TcpListener::bind("127.0.0.1:0").expect("bind").local_addr().expect("address").port();
-    let config = format!("[servers.lab]\njira = \"http://127.0.0.1:{port}\"\n");
-    failed(&run("down", &config, &["read", "issue", "show", "PROJ-1"]), 1, &["cannot reach server lab", "127.0.0.1"]);
+    // Another test could get a port that was free a moment ago, but not this one.
+    let config = "[servers.lab]\njira = \"http://127.0.0.1:1\"\n";
+    failed(&run("down", config, &["read", "issue", "show", "PROJ-1"]), 1, &["cannot reach server lab", "127.0.0.1"]);
 }
 
 #[test]

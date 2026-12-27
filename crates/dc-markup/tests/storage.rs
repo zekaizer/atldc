@@ -35,9 +35,14 @@ fn every_form_has_its_storage_format() {
     let cases: Vec<Case> = serde_json::from_str(include_str!("storage.json")).expect("cases");
     let mut wrong = String::new();
     for case in &cases {
-        let got = markdown_to_storage(&case.markdown, &|path| case.files.get(path).cloned()).expect("storage format");
+        let got = markdown_to_storage(&case.markdown, &|path| case.files.get(path).cloned().map(String::into_bytes))
+            .expect("storage format");
         let Case { name, storage, lost, images, .. } = case;
-        let got_images: Vec<_> = got.images.into_iter().map(|image| (image.name, image.content)).collect();
+        let got_images: Vec<_> = got
+            .images
+            .into_iter()
+            .map(|image| (image.name, String::from_utf8_lossy(&image.content).into_owned()))
+            .collect();
         if (&got.text, &got.lost.to_string(), &got_images) != (storage, lost, images) {
             wrong += &format!(
                 "\n{name}\n  want {storage}\n       lost: {lost}\n       {images:?}\n  got  {}\n       lost: {}\n       {got_images:?}\n",
@@ -48,11 +53,64 @@ fn every_form_has_its_storage_format() {
     assert!(wrong.is_empty(), "{wrong}");
 }
 
+/// The first bytes of an image decide, and not its name.
+#[test]
+fn an_image_of_pixels_is_attached_by_its_content() {
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg"/>"#;
+    for (path, content, ending, media_type) in [
+        ("a.png", &b"\x89PNG\r\n\x1a\n\xff"[..], "png", "image/png"),
+        ("a.jpg", b"\xff\xd8\xff\xe0", "jpg", "image/jpeg"),
+        ("a.JPEG", b"\xff\xd8\xff\xe1", "jpg", "image/jpeg"),
+        ("a.gif", b"GIF87a", "gif", "image/gif"),
+        ("a.gif", b"GIF89a", "gif", "image/gif"),
+        ("a.webp", b"RIFF\x04\0\0\0WEBP", "webp", "image/webp"),
+        ("a.bmp", b"BM\x36\0\0\0\0\0\0\0", "bmp", "image/bmp"),
+        ("a.png", b"\xff\xd8\xff\xe0", "jpg", "image/jpeg"),
+        ("a.svg", b"GIF89a", "gif", "image/gif"),
+        ("a.png", svg.as_bytes(), "svg", "image/svg+xml"),
+    ] {
+        for width in ["", "|30"] {
+            let read = |asked: &str| (asked == format!("img/{path}")).then(|| content.to_owned());
+            let got = markdown_to_storage(&format!("![b{width}](img/{path})"), &read).expect("storage format");
+            let [image] = &got.images[..] else { panic!("{path}: {} images", got.images.len()) };
+            assert!(image.name.starts_with("a-") && image.name.ends_with(&format!(".{ending}")), "{}", image.name);
+            assert_eq!((image.media_type, &image.content[..]), (media_type, content));
+            // Only an SVG can have no size of its own.
+            let width = match (width, ending) {
+                ("", "svg") => " ac:width=\"300\"",
+                ("", _) => "",
+                _ => " ac:width=\"30\"",
+            };
+            let image = format!("<ri:attachment ri:filename=\"{}\" />", image.name);
+            assert_eq!(got.text, format!("<p><ac:image ac:alt=\"b\"{width}>{image}</ac:image></p>"));
+            assert!(got.lost.is_empty(), "{}", got.lost);
+        }
+    }
+}
+
+#[test]
+fn a_file_that_is_no_image_is_named_as_lost() {
+    for content in [&b""[..], b"\x89PNG", b"root:x:0:0", b"BMW is a car", b"RIFF\x04\0\0\0WAVE", b"II*\0", b"<html/>"] {
+        let got = markdown_to_storage("![a](a.png)", &|_| Some(content.to_owned())).expect("storage format");
+        let lost = "image a.png not readable as an image";
+        assert_eq!((got.images.len(), &*got.text, &*got.lost.to_string()), (0, "<p>a</p>", lost), "{content:?}");
+    }
+}
+
+/// A file is read only if its name is one of an image.
+#[test]
+fn no_other_file_is_asked_for() {
+    for path in ["a.tiff", "a.ico", "a.avif", "a.pdf", "a", "png", "/a.png", "C:/a.png", "%2Fa.png", "file:///a.png"] {
+        let ask = |asked: &str| panic!("asks for {asked}");
+        assert!(markdown_to_storage(&format!("![b]({path})"), &ask).expect("storage format").images.is_empty());
+    }
+}
+
 /// Graphviz writes such an instruction for its attribute `stylesheet`. A page shows the image without the styles.
 #[test]
 fn the_stylesheet_of_an_svg_is_lost() {
     let file = "<?xml-stylesheet href=\"a.css\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\"/>";
-    let got = markdown_to_storage("![](a.svg)", &|_| Some(file.to_owned())).expect("storage format");
+    let got = markdown_to_storage("![](a.svg)", &|_| Some(file.into())).expect("storage format");
     assert_eq!((got.images.len(), got.lost.to_string().as_str()), (1, "SVG external reference"));
 }
 
@@ -213,7 +271,7 @@ fn a_relative_url_does_not_become_a_file() {
     ] {
         let read = storage_to_markdown(image, &base, "DEV", &|_| None).expect("Markdown");
         assert_eq!(read.text, markdown);
-        let written = markdown_to_storage(&read.text, &|_| Some("<svg/>".to_owned())).expect("storage format");
+        let written = markdown_to_storage(&read.text, &|_| Some("<svg/>".into())).expect("storage format");
         assert!(written.images.is_empty(), "{}", written.text);
     }
 }
@@ -881,17 +939,18 @@ fn no_page_names_a_local_file() {
 /// Whatever the text, the body is well-formed, only what the converter knows becomes an element or a macro, a text that
 /// is not in the body is not lost in silence, and the images are those of the body.
 fn check(markdown: &str) {
-    let got = markdown_to_storage(markdown, &|_| Some("<svg/>".to_owned())).expect("storage format");
+    let got = markdown_to_storage(markdown, &|_| Some("<svg/>".into())).expect("storage format");
     let Body { text: body, lost, images } = got;
     let base = Url::parse("https://wiki.example.com").expect("URL");
     assert!(storage_to_markdown(&body, &base, "DEV", &|_| None).is_ok(), "{markdown:?} gives {body}");
-    let shown =
-        images.iter().map(|image| image.content.matches("끝").count()).sum::<usize>() + body.matches("끝").count();
+    let images: Vec<_> =
+        images.into_iter().map(|image| (image.name, String::from_utf8(image.content).expect("SVG"))).collect();
+    let shown = images.iter().map(|(_, svg)| svg.matches("끝").count()).sum::<usize>() + body.matches("끝").count();
     assert!(!lost.is_empty() || shown >= markdown.matches("끝").count(), "{markdown:?} gives {body}");
     assert!(!body.contains("svg:"), "{markdown:?} gives {body}");
-    for image in &images {
-        assert!(body.contains(&format!("ri:filename=\"{}\"", image.name)), "{markdown:?} does not show {}", image.name);
-        assert!(is_well_formed(&image.content), "{markdown:?} gives {}", image.content);
+    for (name, svg) in &images {
+        assert!(body.contains(&format!("ri:filename=\"{name}\"")), "{markdown:?} does not show {name}");
+        assert!(is_well_formed(svg), "{markdown:?} gives {svg}");
     }
     assert_eq!(body.contains(".svg\" />"), !images.is_empty(), "{markdown:?} gives {body}");
     let mut rest = body.as_str();
@@ -1034,7 +1093,8 @@ fn long_texts_take_no_longer_than_their_length() {
     std::thread::scope(|scope| {
         for (name, text) in &texts {
             scope.spawn(move || {
-                let time = time(|| assert!(markdown_to_storage(text, &|_| Some(file.clone())).is_ok(), "{name}"));
+                let time =
+                    time(|| assert!(markdown_to_storage(text, &|_| Some(file.clone().into())).is_ok(), "{name}"));
                 assert!(time < Duration::from_secs(10), "{name} takes {time:?}");
             });
         }
@@ -1132,7 +1192,7 @@ fn entities_of_a_file_do_not_add_up() {
     let file =
         format!("<!DOCTYPE svg [<!ENTITY a '{long}'>]><svg a='{0}'><title>{0}</title></svg>", "&a;".repeat(200_000));
     let time = time(|| {
-        let got = markdown_to_storage("![b](a.svg)", &|_| Some(file.clone())).expect("storage format");
+        let got = markdown_to_storage("![b](a.svg)", &|_| Some(file.clone().into())).expect("storage format");
         assert_eq!(got.images.len(), 1);
     });
     assert!(time < Duration::from_secs(10), "{time:?}");

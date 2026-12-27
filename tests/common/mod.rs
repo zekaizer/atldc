@@ -20,11 +20,11 @@ pub struct Reply {
     /// With 0 the server closes the connection without an answer.
     pub status: u16,
     pub headers: Vec<(&'static str, String)>,
-    pub body: String,
+    pub body: Vec<u8>,
 }
 
 pub fn ok(body: Value) -> Reply {
-    Reply { status: 200, headers: vec![("X-AUSERNAME", "kim".into())], body: body.to_string() }
+    Reply { status: 200, headers: vec![("X-AUSERNAME", "kim".into())], body: body.to_string().into_bytes() }
 }
 
 pub fn status(status: u16, body: Value) -> Reply {
@@ -43,7 +43,7 @@ pub struct Request {
     /// The method and the path with its query.
     pub line: String,
     pub head: String,
-    pub body: String,
+    pub body: Vec<u8>,
 }
 
 pub struct Server {
@@ -98,7 +98,7 @@ fn serve(stream: &mut dyn Stream, answer: &impl Fn(&str, usize) -> Reply, seen: 
     reader.read_exact(&mut body).expect("request body");
     let mut seen = seen.lock().expect("requests");
     let reply = answer(&path, seen.len());
-    seen.push(Request { line, head, body: String::from_utf8(body).expect("utf-8") });
+    seen.push(Request { line, head, body });
     if reply.status == 0 {
         return;
     }
@@ -107,7 +107,7 @@ fn serve(stream: &mut dyn Stream, answer: &impl Fn(&str, usize) -> Reply, seen: 
     for (name, value) in reply.headers {
         out += &format!("{name}: {value}\r\n");
     }
-    let _ = stream.write_all(format!("{out}\r\n{}", reply.body).as_bytes());
+    let _ = stream.write_all(&[format!("{out}\r\n").as_bytes(), &reply.body].concat());
     let _ = stream.flush();
 }
 

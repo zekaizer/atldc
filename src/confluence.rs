@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use dc_markup::{Converted, Svg, storage_to_markdown};
+use dc_markup::{Converted, Image, storage_to_markdown};
 use percent_encoding::percent_decode_str;
 use serde_json::{Value, json};
 use url::Url;
@@ -136,7 +136,10 @@ pub fn save(client: &Client<'_>, page: &Value, file: &Path) -> Result<String, Fa
         if !is_attached(client, &id, name)? {
             return Err(Failure::new(Failure::NOT_FOUND, format!("page {id} has no attachment {name}")));
         }
-        client.download(&client.url(&["download", "attachments", &id, name]))
+        let mut url = client.url(&["download", "attachments", &id, name]);
+        // Confluence 9.2 else compresses a JPEG again, with another result from time to time.
+        url.set_query(Some("download=true"));
+        client.download(&url)
     };
     let saved = save::save("Body", file, download, |image| markdown(client, page, image))?;
     Ok(head(client, page) + &saved)
@@ -254,7 +257,7 @@ pub fn of_draft(mut url: Url) -> Url {
 }
 
 /// The images that the page does not have. What has the same name has the same content.
-pub fn missing<'a>(client: &Client<'_>, page: &str, images: &'a [Svg]) -> Result<Vec<&'a Svg>, Failure> {
+pub fn missing<'a>(client: &Client<'_>, page: &str, images: &'a [Image]) -> Result<Vec<&'a Image>, Failure> {
     let mut missing = Vec::new();
     for image in images {
         if !is_attached(client, page, &image.name)? {

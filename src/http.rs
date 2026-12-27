@@ -1,9 +1,10 @@
 use std::cell::Cell;
+use std::collections::HashSet;
 use std::io::ErrorKind;
 use std::thread::sleep;
 use std::time::Duration;
 
-use dc_markup::Svg;
+use dc_markup::Image;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::Value;
 use ureq::tls::{PemItem, RootCerts, TlsConfig, parse_pem};
@@ -17,6 +18,7 @@ use crate::token::Token;
 const ATTEMPTS: u32 = 3;
 /// Longer than this, the caller is better told than kept waiting.
 const LONGEST_WAIT: u64 = 30;
+const LONGEST_REQUEST: Duration = Duration::from_secs(60);
 const LARGEST_ANSWER: u64 = 64 * 1024 * 1024;
 
 /// A request that did not give the wanted answer, with the exit code that says why.
@@ -95,7 +97,7 @@ impl<'a> Client<'a> {
             .user_agent(concat!("atldc/", env!("CARGO_PKG_VERSION")))
             .tls_config(TlsConfig::builder().root_certs(roots).build())
             .timeout_connect(Some(Duration::from_secs(10)))
-            .timeout_global(Some(Duration::from_secs(60)))
+            .timeout_global(Some(LONGEST_REQUEST))
             .build()
             .new_agent();
         Ok(Self { server: server.name, base: server.base, product, agent, token, known: Cell::new(false) })
@@ -116,9 +118,19 @@ impl<'a> Client<'a> {
         Ok(found)
     }
 
-    /// The content of an attachment. The server must have accepted the token in an answer before.
-    pub fn download(&self, url: &Url) -> Result<Vec<u8>, Failure> {
-        self.content(self.patiently(|| self.send(url))?)
+    /// The content of an attachment, or `None` if it is larger than `LARGEST_ANSWER`. The server must have accepted the
+    /// token in an answer before.
+    pub fn download(&self, url: &Url) -> Result<Option<Vec<u8>>, Failure> {
+        let send =
+            || self.signed(while_it_moves(self.agent.get(url.as_str()))).call().map_err(|e| self.unreachable(&e));
+        let mut response = self.patiently(send)?;
+        if !response.status().is_success() {
+            return self.content(response).map(Some);
+        }
+        match body(&mut response) {
+            Err(ureq::Error::BodyExceedsLimit(_)) => Ok(None),
+            body => body.map(Some).map_err(|e| self.broken_off(&e)),
+        }
     }
 
     fn ask(&self, url: &Url) -> Result<Value, Failure> {
@@ -134,29 +146,29 @@ impl<'a> Client<'a> {
     pub fn post(&self, post: &Post) -> Result<Value, Failure> {
         self.change(
             || self.agent.post(post.url.as_str()).content_type("application/json"),
-            &post.body.to_string(),
+            post.body.to_string().as_bytes(),
             has_id,
         )
     }
 
     pub fn put(&self, url: &Url, body: &Value) -> Result<Value, Failure> {
-        self.change(|| self.agent.put(url.as_str()).content_type("application/json"), &body.to_string(), has_id)
+        self.change(
+            || self.agent.put(url.as_str()).content_type("application/json"),
+            body.to_string().as_bytes(),
+            has_id,
+        )
     }
 
     /// Attaches `image` to what has its attachments at `url`.
-    pub fn attach(&self, url: &Url, image: &Svg) -> Result<Value, Failure> {
-        let Svg { name, content } = image;
-        let mut number = 0;
-        while content.contains(&format!("atldc-{number}")) {
-            number += 1;
-        }
-        let boundary = format!("atldc-{number}");
+    pub fn attach(&self, url: &Url, image: &Image) -> Result<Value, Failure> {
+        let Image { name, media_type, content } = image;
+        let boundary = boundary(content);
         let head = format!("Content-Disposition: form-data; name=\"file\"; filename=\"{name}\"");
-        let body =
-            format!("--{boundary}\r\n{head}\r\nContent-Type: image/svg+xml\r\n\r\n{content}\r\n--{boundary}--\r\n");
+        let start = format!("--{boundary}\r\n{head}\r\nContent-Type: {media_type}\r\n\r\n");
+        let body = [start.as_bytes(), content, format!("\r\n--{boundary}--\r\n").as_bytes()].concat();
         let request = || {
             // Without this header the servers take the request for one that a web page forged.
-            let request = self.agent.post(url.as_str()).header("X-Atlassian-Token", "no-check");
+            let request = while_it_moves(self.agent.post(url.as_str())).header("X-Atlassian-Token", "no-check");
             request.content_type(format!("multipart/form-data; boundary={boundary}"))
         };
         // Jira gives a list, and Confluence one in `results`.
@@ -168,7 +180,7 @@ impl<'a> Client<'a> {
     fn change(
         &self,
         request: impl Fn() -> RequestBuilder<WithBody>,
-        body: &str,
+        body: &[u8],
         names: fn(&Value) -> bool,
     ) -> Result<Value, Failure> {
         if !self.known.get() {
@@ -261,6 +273,10 @@ impl<'a> Client<'a> {
         Failure::new(Failure::OTHER, format!("{problem} server {} at {}: {error}", self.server, self.base))
     }
 
+    fn broken_off(&self, error: &ureq::Error) -> Failure {
+        Failure::new(Failure::OTHER, format!("the answer of server {} broke off: {error}", self.server))
+    }
+
     fn not_accepted(&self) -> Failure {
         let message = format!("server {} does not accept the token {}", self.server, self.token.variable);
         Failure::new(Failure::LOGIN, message)
@@ -282,9 +298,7 @@ impl<'a> Client<'a> {
             let message = format!("server {server} redirects to {target}; check its URL in the config");
             return Err(Failure::new(Failure::OTHER, message));
         }
-        let body = response.body_mut().with_config().limit(LARGEST_ANSWER).read_to_vec();
-        let broken = |e| Failure::new(Failure::OTHER, format!("the answer of server {server} broke off: {e}"));
-        let body = body.map_err(broken)?;
+        let body = body(&mut response).map_err(|e| self.broken_off(&e))?;
         if (200..300).contains(&status) {
             return Ok(body);
         }
@@ -323,6 +337,33 @@ fn unconnected(error: &ureq::Error) -> bool {
         ureq::Error::Io(e) => e.kind() == ErrorKind::ConnectionRefused,
         _ => false,
     }
+}
+
+/// Lets a request take as long as it needs for an attachment, and ends it when nothing moves for a minute.
+fn while_it_moves<B>(request: RequestBuilder<B>) -> RequestBuilder<B> {
+    let longest = Some(LONGEST_REQUEST);
+    request.config().timeout_global(None).timeout_per_read(longest).timeout_per_write(longest).build()
+}
+
+fn body(response: &mut Response<Body>) -> Result<Vec<u8>, ureq::Error> {
+    response.body_mut().with_config().limit(LARGEST_ANSWER).read_to_vec()
+}
+
+/// A boundary for a request with `content`, which must not have it.
+fn boundary(content: &[u8]) -> String {
+    const START: &[u8] = b"atldc-";
+    // `atldc-1` is also in `atldc-12`. More digits are never needed: a content with all numbers of 8 has over 1 GB.
+    let mut taken = HashSet::new();
+    for (place, _) in content.windows(START.len()).enumerate().filter(|(_, part)| *part == START) {
+        let digits = content[place + START.len()..].iter().take(8).take_while(|byte| byte.is_ascii_digit());
+        digits.fold(0, |number, digit| {
+            let number = number * 10 + u32::from(digit - b'0');
+            taken.insert(number);
+            number
+        });
+    }
+    let free = (0..).find(|number| !taken.contains(number)).unwrap_or_default();
+    format!("atldc-{free}")
 }
 
 fn header(response: &Response<Body>, name: &str) -> Option<String> {

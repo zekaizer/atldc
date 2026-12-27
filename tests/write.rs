@@ -10,6 +10,7 @@ use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process::Command;
 use std::thread;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -73,7 +74,7 @@ fn sent(server: &Server) -> Value {
     let head = post.head.to_ascii_lowercase();
     assert!(post.line.starts_with("POST ") && head.contains("\r\ncontent-type: application/json\r\n"), "{}", post.head);
     assert!(post.head.contains(&format!("uthorization: Bearer {TOKEN}\r\n")), "{}", post.head);
-    serde_json::from_str(&post.body).expect("JSON")
+    serde_json::from_slice(&post.body).expect("JSON")
 }
 
 fn json_of(out: &common::Out) -> Value {
@@ -211,8 +212,8 @@ fn json_has_the_request_that_write_sends_and_the_answer() {
         (&ISSUE, &plain, "/rest/api/2/issue", made_issue(), &none),
         (&ISSUE_COMMENT, &plain, "/rest/api/2/issue/PROJ-1/comment", made_issue_comment(), &none),
     ] {
-        let response: Value = serde_json::from_str(&answer.body).expect("JSON");
-        let server = answering(move || status(answer.status, serde_json::from_str(&answer.body).expect("JSON")));
+        let response: Value = serde_json::from_slice(&answer.body).expect("JSON");
+        let server = answering(move || status(answer.status, serde_json::from_slice(&answer.body).expect("JSON")));
         let call = |grade| json_of(&run("same", &lab(&server), &[&[grade], args, &[body, "--json"]].concat()));
 
         let preview = call("preview");
@@ -535,9 +536,9 @@ fn name_in<'a>(stem: &str, text: &'a str) -> &'a str {
     name
 }
 
-/// The name and the content of the file that `request` attaches.
+/// The name, the media type and the content of the file that `request` attaches.
 #[track_caller]
-fn attached(request: &Request) -> (String, String) {
+fn attached(request: &Request) -> (String, String, Vec<u8>) {
     let Request { line, head, body } = request;
     assert!(line.starts_with("POST ") && line.contains("/attachment"), "{line}");
     let value = |name: &str| {
@@ -548,15 +549,15 @@ fn attached(request: &Request) -> (String, String) {
     assert_eq!(value("Authorization"), Some(&*format!("Bearer {TOKEN}")), "{head}");
     let boundary = value("Content-Type").and_then(|kind| kind.strip_prefix("multipart/form-data; boundary="));
     let boundary = boundary.expect("boundary");
-    let part = body.strip_prefix(&format!("--{boundary}\r\n"));
-    let part = part.and_then(|part| part.strip_suffix(&format!("\r\n--{boundary}--\r\n"))).expect("one part");
-    assert!(!part.contains(boundary), "{body}");
-    let (part_head, content) = part.split_once("\r\n\r\n").expect("head of the part");
+    let part = body.strip_prefix(format!("--{boundary}\r\n").as_bytes());
+    let part = part.and_then(|part| part.strip_suffix(format!("\r\n--{boundary}--\r\n").as_bytes())).expect("one part");
+    assert!(!part.windows(boundary.len()).any(|bytes| bytes == boundary.as_bytes()), "{part:?}");
+    let end = part.windows(4).position(|bytes| bytes == b"\r\n\r\n").expect("head of the part");
+    let part_head = str::from_utf8(&part[..end]).expect("text");
     let name = part_head.split('"').nth(3).expect("file name");
-    let expected =
-        format!("Content-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\nContent-Type: image/svg+xml");
-    assert_eq!(part_head, expected);
-    (name.to_owned(), content.to_owned())
+    let (disposition, media_type) = part_head.split_once("\r\nContent-Type: ").expect("media type");
+    assert_eq!(disposition, format!("Content-Disposition: form-data; name=\"file\"; filename=\"{name}\""));
+    (name.to_owned(), media_type.to_owned(), part[end + 4..].to_owned())
 }
 
 /// Takes a page, a comment or an issue with images. `special` can answer in its place: it gets the path with its query.
@@ -584,13 +585,22 @@ fn sent_to(server: &Server, line: &str) -> Value {
     let requests = server.requests.lock().expect("requests");
     let request = requests.iter().find(|request| request.line == line).expect(line);
     assert!(request.head.to_ascii_lowercase().contains("\r\ncontent-type: application/json\r\n"), "{}", request.head);
-    serde_json::from_str(&request.body).expect("JSON")
+    serde_json::from_slice(&request.body).expect("JSON")
 }
 
 /// The files that were attached, in their order.
-fn files(server: &Server) -> Vec<(String, String)> {
+fn all_files(server: &Server) -> Vec<(String, String, Vec<u8>)> {
     let requests = server.requests.lock().expect("requests");
     requests.iter().filter(|request| request.head.contains("multipart")).map(attached).collect()
+}
+
+/// As `all_files`, where all are SVG.
+fn files(server: &Server) -> Vec<(String, String)> {
+    let svg = |(name, media_type, content): (String, String, Vec<u8>)| {
+        assert_eq!(media_type, "image/svg+xml");
+        (name, String::from_utf8(content).expect("SVG"))
+    };
+    all_files(server).into_iter().map(svg).collect()
 }
 
 fn encoded(name: &str) -> String {
@@ -806,7 +816,7 @@ fn an_image_that_cannot_be_read_is_named_as_lost() {
     fs::write(home("unread").join("latin-1.svg"), b"<svg>caf\xe9</svg>").expect("image");
     let out = write_drawn("unread", &server, "![a](gone.svg) ![b](latin-1.svg)");
     done(&out);
-    assert!(out.stdout.ends_with(" (server lab)\nsimplified: image gone.svg not found or not readable, image latin-1.svg not found or not readable\n"), "{}", out.stdout);
+    assert!(out.stdout.ends_with(" (server lab)\nsimplified: image gone.svg not found or not readable, image latin-1.svg not readable as an image\n"), "{}", out.stdout);
     assert_eq!(server.lines(), ["GET /rest/api/user/current", "POST /rest/api/content"]);
 }
 
@@ -829,6 +839,65 @@ fn an_image_can_hold_what_would_end_the_request() {
     let server = attaching(|_| None);
     done(&write_drawn("boundary", &server, "![a](그림2.svg)"));
     assert_eq!(files(&server)[0].1, drawing);
+}
+
+/// The start of a file of each kind, with its ending and media type. The bytes after it are no UTF-8, and the text could
+/// end the request.
+const KINDS: &[(&str, &str, &[u8])] = &[
+    ("png", "image/png", b"\x89PNG\r\n\x1a\n\0\xff--atldc-0--\r\n"),
+    ("jpg", "image/jpeg", b"\xff\xd8\xff\xe0\0\x10JFIF"),
+    ("gif", "image/gif", b"GIF89a\x01\0\xff"),
+    ("webp", "image/webp", b"RIFF\xff\0\0\0WEBPVP8 "),
+    ("bmp", "image/bmp", b"BM\xff\0\0\0\0\0\0\0\x36\0\0\0\x28\0\0\0"),
+];
+
+#[test]
+fn an_image_of_another_kind_is_attached_as_it_is() {
+    drawn("kinds", "");
+    for (ending, media_type, content) in KINDS {
+        fs::write(home("kinds").join(format!("화면.{ending}")), content).expect("image");
+        let server = attaching(|_| None);
+        let out = write_drawn("kinds", &server, &format!("![a](화면.{ending})\n\n![b](그림.svg)\n"));
+        done(&out);
+        let all = all_files(&server);
+        let [(name, got_type, got), (_, second, _)] = &all[..] else { panic!("{ending}: {all:?}") };
+        assert_eq!((&**got_type, &got[..], &**second), (*media_type, *content, "image/svg+xml"));
+        assert!(name.starts_with("화면-") && name.ends_with(&format!(".{ending}")), "{name}");
+        assert!(out.stdout.contains(&format!("attached: {name}, ")), "{}", out.stdout);
+        assert!(!out.stdout.contains("simplified"), "{}", out.stdout);
+    }
+}
+
+#[test]
+fn the_json_of_a_preview_has_the_size_of_an_image_that_is_no_text() {
+    drawn("sizes", "");
+    let (_, _, png) = KINDS[0];
+    fs::write(home("sizes").join("a.png"), png).expect("image");
+    let body = drawn("sizes", "![a](a.png)\n\n![b](그림.svg)\n");
+    let server = attaching(|_| None);
+    let preview =
+        json_of(&run("sizes", &lab(&server), &[&["preview"], &PAGE_COMMENT[..], &[&body], &["--json"]].concat()));
+    let attachments = preview["attachments"].as_array().expect("attachments");
+    assert_eq!(
+        attachments[0]["name"].as_str().map(|name| name.starts_with("a-") && name.ends_with(".png")),
+        Some(true)
+    );
+    assert_eq!((&attachments[0]["bytes"], &attachments[0]["content"]), (&json!(png.len()), &Value::Null));
+    assert_eq!((&attachments[1]["bytes"], &attachments[1]["content"]), (&Value::Null, &json!(svg(120))));
+}
+
+/// What ends the request is found in one look at the image, whatever is in it.
+#[test]
+fn an_image_that_has_many_ends_of_requests_is_sent_at_once() {
+    drawn("ends", "");
+    let ends: String = (0..60_000).map(|number| format!("atldc-{number} ")).collect();
+    let content = [KINDS[0].2, ends.as_bytes(), b"atldc-600009"].concat();
+    fs::write(home("ends").join("a.png"), &content).expect("image");
+    let server = attaching(|_| None);
+    let start = Instant::now();
+    done(&write_drawn("ends", &server, "![a](a.png)"));
+    assert!(start.elapsed() < Duration::from_secs(10), "{:?}", start.elapsed());
+    assert!(all_files(&server)[0].2 == content);
 }
 
 /// The requests that change something, without their method.

@@ -40,14 +40,14 @@ fn every_form_has_its_wiki_markup() {
 fn an_svg_is_an_image_to_attach() {
     let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="120"><title>구조</title></svg>"#;
     let body = markdown_to_wiki(&format!("앞 {svg}\n\n| ![\\|50](①.svg) |\n|---|"), &|path| {
-        (path == "①.svg").then(|| svg.replace("구조", "표"))
+        (path == "①.svg").then(|| svg.replace("구조", "표").into_bytes())
     });
     let body = body.expect("wiki markup");
     let names: Vec<_> = body.images.iter().map(|image| image.name.as_str()).collect();
     let [first, second] = names[..] else { panic!("{names:?}") };
     assert!(first.starts_with("image-") && second.starts_with("--"), "{names:?}");
     assert_eq!(body.text, format!("앞 !{first}|width=120,alt=구조!\n\n|| !{second}|width=50! ||"));
-    assert_eq!(body.images[0].content, svg);
+    assert_eq!(body.images[0].content, svg.as_bytes());
     assert!(body.lost.is_empty(), "{}", body.lost);
 }
 

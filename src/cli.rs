@@ -35,11 +35,12 @@ Options:
                        refuses and lists the servers
   --part <N|all>       Which part of a long issue or page to print, 1 if not given; the output says how many there are
   --save <FILE.md>     With show: write the whole body of the page or description of the issue, in Markdown, to a new
-                       file instead of printing it, with its SVG images beside it. Other images are not saved
+                       file instead of printing it, with its attached SVG, PNG, JPEG, GIF, WebP and BMP images beside it
   --limit <N>          Most results a search returns, 20 if not given
   --json               Print JSON instead of text, always in full
   --body-file <FILE>   Read the body from FILE, or from stdin with -. It is always Markdown: storage format and wiki markup
-                       would show as plain text. SVG images in it are attached, other images are not
+                       would show as plain text. SVG, PNG, JPEG, GIF, WebP and BMP files that it shows by a relative path
+                       are attached
   -h, --help           Print help
   -V, --version        Print version
 
@@ -208,7 +209,7 @@ pub struct Cut {
     /// Which part to print if it is long, 1 if not given; the output says how many there are
     #[arg(long, value_name = "N|all", conflicts_with = "json")]
     pub part: Option<Part>,
-    /// Write the whole body or description, in Markdown, to a new FILE instead of printing it, with its SVG images beside it
+    /// Write the whole body or description, in Markdown, to a new FILE instead of printing it, with its attached images beside it
     #[arg(long, value_name = "FILE.md", conflicts_with_all = ["json", "part"])]
     pub save: Option<PathBuf>,
 }
