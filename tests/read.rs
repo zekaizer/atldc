@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-use common::{Reply, Server, TOKEN, done, failed, lab, ok, run, status};
+use common::{Reply, Server, TOKEN, done, failed, lab, lab_with_macros, ok, run, status};
 
 fn issue() -> Value {
     let kim = json!({"name": "kim", "displayName": "Kim", "active": true});
@@ -397,6 +397,31 @@ fn page_show_says_what_the_markdown_does_not_show() {
     done(&out);
     assert!(out.stdout.contains("\nBody (Confluence storage format; not converted: "), "{}", out.stdout);
     assert!(out.stdout.ends_with("):\n<p>a & b\n"), "{}", out.stdout);
+}
+
+#[test]
+fn a_macro_that_the_config_names_is_shown_as_its_code_block() {
+    let server = Server::start(|_, _| {
+        let mut page = page("123");
+        let option = "<ac:parameter ac:name=\"type\">dot</ac:parameter>";
+        let code = "<ac:plain-text-body><![CDATA[앱 -> 서버]]></ac:plain-text-body>";
+        let body = format!("<ac:structured-macro ac:name=\"plantuml\">{option}{code}</ac:structured-macro>");
+        page["body"]["storage"]["value"] = json!(body);
+        ok(page)
+    });
+    for (config, lost, shown) in [
+        (lab_with_macros(&server), "macro plantuml option type", "```puml\n앱 -> 서버\n```"),
+        (lab(&server), "macro plantuml", "[macro plantuml: type=dot]\n\n```\n앱 -> 서버\n```"),
+    ] {
+        let out = run("macro", &config, &["read", "page", "show", "123"]);
+        done(&out);
+        let note = "--json has the original, but no write takes it";
+        assert!(
+            out.stdout.ends_with(&format!("Body (Markdown; simplified: {lost}; {note}):\n{shown}\n")),
+            "{}",
+            out.stdout
+        );
+    }
 }
 
 /// Three sections of 15,000 characters: one for each part.

@@ -35,6 +35,13 @@ ca_file = "corp-ca.pem"
   `/spaces/` or `/pages/` in that of a page.
 - `read_only = true` refuses every `write` to the server.
 - `ca_file` is for a server whose certificate the system does not trust. The path starts at the config.
+- `confluence_macros` is for a Confluence with an app that draws diagrams from their source, such as PlantUML.
+  The code blocks of the language go to a page as the macro of the app, and come back as code blocks:
+
+  ```toml
+  [servers.corp.confluence_macros]
+  plantuml = "plantuml" # the language and the name of the macro
+  ```
 
 ### 3. Add the tokens
 
@@ -99,6 +106,7 @@ atldc preview page create --space DEV --title "Notes" --body-file notes.md --ser
 ```
 
 A ` ```mermaid ` block becomes an image of the diagram on the server, and `--save` turns that image back into
-the block. The image keeps the source in the form of [docs/svg-source.md](docs/svg-source.md).
+the block. The image keeps the source in the form of [docs/svg-source.md](docs/svg-source.md). If
+`confluence_macros` names a macro for `mermaid`, a page gets that instead.
 
 `preview` shows what `write` would send. `atldc --help` lists every command and option.

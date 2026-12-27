@@ -14,6 +14,7 @@ use std::io::{ErrorKind, Write};
 use std::process::ExitCode;
 
 use clap::Parser;
+use dc_markup::Macros;
 use serde_json::{Value, json};
 
 use cli::{Cli, Grade, Read, ReadIssue, ReadPage};
@@ -42,13 +43,15 @@ fn run(cli: Cli) -> Result<Output, Failure> {
         Client::new(&server, call.product, token)
     };
     match &cli.grade {
-        Grade::Read(command) => read(command, &connect().map_err(Failure::refused)?, call.json),
+        Grade::Read(command) => {
+            read(command, &connect().map_err(Failure::refused)?, server.confluence_macros, call.json)
+        }
         Grade::Preview(command) => change::run(command, &server, None, call.json),
         Grade::Write(command) => change::run(command, &server, Some(&connect().map_err(Failure::refused)?), call.json),
     }
 }
 
-fn read(command: &Read, client: &Client<'_>, json: bool) -> Result<Output, Failure> {
+fn read(command: &Read, client: &Client<'_>, macros: &Macros, json: bool) -> Result<Output, Failure> {
     let whole = |text| Ok(Output { text, note: None });
     let (response, shown) = match command {
         Read::Issue(ReadIssue::Show { issue, cut, .. }) => {
@@ -71,8 +74,8 @@ fn read(command: &Read, client: &Client<'_>, json: bool) -> Result<Output, Failu
             cut.save.as_deref().map_or(Ok(()), save::check)?;
             let found = confluence::show(client, &page)?;
             let shown = match &cut.save {
-                Some(file) => whole(confluence::save(client, &found, file)?),
-                None => parts::choose(&confluence::show_text(client, &found), cut.part.as_ref()),
+                Some(file) => whole(confluence::save(client, &found, file, macros)?),
+                None => parts::choose(&confluence::show_text(client, &found, macros), cut.part.as_ref()),
             };
             (found, shown)
         }

@@ -3,7 +3,7 @@
 use std::borrow::Borrow;
 use std::path::Path;
 
-use dc_markup::{Body, Draw, Image, Lost, Macros, markdown_to_storage, markdown_to_wiki};
+use dc_markup::{Body, Draw, Image, Lost, markdown_to_storage, markdown_to_wiki};
 use serde_json::{Value, json};
 use url::Url;
 
@@ -17,9 +17,11 @@ use crate::{confluence, jira, mermaid};
 pub fn run(change: &Change, server: &Selected<'_>, client: Option<&Client<'_>>, json: bool) -> Result<Output, Failure> {
     let base = server.base;
     let printer = Printer { server, client, json };
+    let to_storage: Convert<'_> =
+        &|markdown, file, draw| markdown_to_storage(markdown, file, draw, server.confluence_macros);
     match change {
         Change::Issue(ChangeIssue::Create { project, kind, title, body_file, .. }) => {
-            let body = body_file.as_ref().map(|file| read(file, markdown_to_wiki)).transpose()?;
+            let body = body_file.as_ref().map(|file| read(file, &markdown_to_wiki)).transpose()?;
             let post = jira::create(base, project, kind, title, body.as_ref().map(|body| body.text.as_str()));
             let description = body.as_ref().map_or(String::new(), |body| shown("Description", WIKI, body));
             let about = format!("New issue\nProject: {project}\nType: {kind}\nTitle: {title}\n{description}");
@@ -29,7 +31,7 @@ pub fn run(change: &Change, server: &Selected<'_>, client: Option<&Client<'_>>, 
         }
         Change::Issue(ChangeIssue::Comment { issue, body, .. }) => {
             let key = jira::key(issue).map_err(Failure::refused)?;
-            let body = read(&body.body_file, markdown_to_wiki)?;
+            let body = read(&body.body_file, &markdown_to_wiki)?;
             let post = jira::comment(base, &key, &body.text);
             let about = format!("New comment\nIssue: {key}\n{}", shown("Body", WIKI, &body));
             let send = |client: &Client<'_>| {
@@ -48,6 +50,7 @@ pub fn run(change: &Change, server: &Selected<'_>, client: Option<&Client<'_>>, 
             let parent = parent.map_or(String::new(), |parent| format!("Parent: {parent}\n"));
             let about = format!("New page\nSpace: {space}\nTitle: {title}\n{parent}{}", shown("Body", STORAGE, &body));
             let send = |client: &Client<'_>| {
+                confluence::refuse_unknown(client, server, &body.macros)?;
                 if body.images.is_empty() {
                     return create(client, &post);
                 }
@@ -64,6 +67,7 @@ pub fn run(change: &Change, server: &Selected<'_>, client: Option<&Client<'_>>, 
             let post = confluence::comment(base, &page, &body.text);
             let about = format!("New comment\nPage: {page}\n{}", shown("Body", STORAGE, &body));
             let send = |client: &Client<'_>| {
+                confluence::refuse_unknown(client, server, &body.macros)?;
                 let missing = confluence::missing(client, &page, &body.images)?;
                 create_comment(client, &post, &confluence::attachments_url(base, &page), &missing)
             };
@@ -73,15 +77,11 @@ pub fn run(change: &Change, server: &Selected<'_>, client: Option<&Client<'_>>, 
     }
 }
 
-fn to_storage(markdown: &str, file: &dyn Fn(&str) -> Option<Vec<u8>>, draw: Draw<'_>) -> Result<Body, String> {
-    markdown_to_storage(markdown, file, draw, &Macros::new())
-}
-
-type Convert = fn(&str, &dyn Fn(&str) -> Option<Vec<u8>>, Draw<'_>) -> Result<Body, String>;
+type Convert<'a> = &'a dyn Fn(&str, &dyn Fn(&str) -> Option<Vec<u8>>, Draw<'_>) -> Result<Body, String>;
 
 /// The body in `file`, or in stdin for `-`, in the format of the server. The images that it shows by a relative path are
 /// beside `file`, or in the working directory.
-fn read(file: &Path, convert: Convert) -> Result<Body, Failure> {
+fn read(file: &Path, convert: Convert<'_>) -> Result<Body, Failure> {
     let (name, markdown) = if file == Path::new("-") {
         ("stdin".to_owned(), std::io::read_to_string(std::io::stdin()))
     } else {

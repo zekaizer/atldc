@@ -11,7 +11,7 @@ use std::thread;
 use dc_markup::{CodeBlock, with_source};
 use serde_json::{Value, json};
 
-use common::{Out, Reply, Server, call, configure, done, failed, home, lab, ok, run, status};
+use common::{Out, Reply, Server, call, configure, done, failed, home, lab, lab_with_macros, ok, run, status};
 
 const SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\"/>";
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\xff\r\n";
@@ -143,6 +143,26 @@ fn a_diagram_is_saved_as_its_code_block() {
         format!("{fence}\n\n{fence}\n\nin ![그림](b.svg)\n\n![그림](c.svg)\n")
     );
     assert_eq!(files(&home), ["b.svg", "c.svg", "notes.md"]);
+}
+
+#[test]
+fn a_macro_that_the_config_names_is_saved_as_its_code_block() {
+    let home = clean("macro");
+    let code = "<ac:plain-text-body><![CDATA[앱 -> 서버 : a <b>\n\n  ]]]]><![CDATA[>]]></ac:plain-text-body>";
+    let body = format!("<ac:structured-macro ac:name=\"plantuml\">{code}</ac:structured-macro>");
+    let server = page(&body);
+    let config = lab_with_macros(&server);
+    let out = run("macro", &config, &["read", "page", "show", "123", "--save", "notes.md"]);
+    done(&out);
+    assert!(out.stdout.ends_with("\nBody (Markdown): saved to notes.md\n"), "{}", out.stdout);
+    let markdown = fs::read_to_string(home.join("notes.md")).expect("Markdown");
+    assert_eq!(markdown, "```puml\n앱 -> 서버 : a <b>\n\n  ]]>\n```\n");
+    assert_eq!(server.lines(), [PAGE]);
+
+    let args = ["preview", "page", "create", "--space", "DEV", "--title", "N", "--body-file", "notes.md"];
+    let sent = run("macro", &config, &args);
+    done(&sent);
+    assert!(sent.stdout.ends_with(&format!("\nBody (Confluence storage format):\n{body}\n")), "{}", sent.stdout);
 }
 
 #[test]

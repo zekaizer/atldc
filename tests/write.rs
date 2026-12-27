@@ -14,7 +14,9 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use common::{Reply, Request, Server, TOKEN, configure, done, failed, home, lab, ok, run, run_with, status};
+use common::{
+    Reply, Request, Server, TOKEN, configure, done, failed, home, lab, lab_with_macros, ok, run, run_with, status,
+};
 
 const UNSURE: &str = "may have been created";
 const PAGE: [&str; 7] = ["page", "create", "--space", "DEV", "--title", "Notes", "--body-file"];
@@ -1093,4 +1095,142 @@ fn nothing_is_attached_without_a_login() {
         failed(&run("login-images", &lab(&server), &[&["write"], args, &[&body]].concat()), 3, &["the token"]);
         assert_eq!(changes(&server), [""; 0]);
     }
+}
+
+const CONVERT: &str = "/rest/api/contentbody/convert/view";
+const MACROS: &str = "```puml\n앱 -> 서버 : a <b>\n```\n\n```java\nlet a = 1;\n```\n\n![a](그림.svg)\n";
+
+/// What a server says of a macro that it has, here one that needs a body.
+fn macro_there() -> Reply {
+    let html = "<div class=\"error\"><span class=\"error\">Error rendering macro 'plantuml'</span> </div>";
+    ok(json!({"value": html, "representation": "view", "_expandable": {"content": ""}}))
+}
+
+fn macro_missing() -> Reply {
+    let source = "/plugins/servlet/confluence/placeholder/unknown-macro?name=plantuml&amp;locale=en_GB&amp;version=2";
+    let html = format!("<img class=\"wysiwyg-unknown-macro\" src=\"{source}\">");
+    ok(json!({"value": html, "representation": "view", "_expandable": {"content": ""}}))
+}
+
+/// As `attaching`, for a server that answers the question for a macro with `reply`.
+fn asked_for_a_macro(reply: impl Fn() -> Reply + Send + 'static) -> Server {
+    attaching(move |path| (path == CONVERT).then(&reply))
+}
+
+#[test]
+fn a_code_block_is_sent_as_the_macro_that_the_config_names() {
+    let body = drawn("macro", MACROS);
+    let code = "<ac:plain-text-body><![CDATA[앱 -> 서버 : a <b>]]></ac:plain-text-body>";
+    let shown = format!("<ac:structured-macro ac:name=\"plantuml\">{code}</ac:structured-macro>");
+    for args in [&PAGE[..], &PAGE_COMMENT] {
+        let server = asked_for_a_macro(macro_there);
+        let call = |grade| run("macro", &lab_with_macros(&server), &[&[grade], args, &[&body, "--json"]].concat());
+        let preview = json_of(&call("preview"));
+        assert_eq!(server.lines(), [""; 0]);
+        let stored = &preview["request"]["body"]["body"];
+        let text = stored["storage"]["value"].as_str().expect("body");
+        assert!(text.starts_with(&shown) && text.contains("ac:name=\"language\">java<"), "{text}");
+
+        json_of(&call("write"));
+        assert_eq!(sent_to(&server, "POST /rest/api/content")["body"], *stored);
+        let question = json!({"value": "<ac:structured-macro ac:name=\"plantuml\" />", "representation": "storage"});
+        assert_eq!(sent_to(&server, &format!("POST {CONVERT}")), question);
+        let changes = changes(&server);
+        assert_eq!(changes.iter().position(|path| path == CONVERT), Some(0), "{changes:?}");
+        assert_eq!(changes.iter().filter(|path| *path == CONVERT).count(), 1, "{changes:?}");
+    }
+}
+
+/// Its page would show no diagram, and the next edit in a browser loses the code.
+#[test]
+fn a_macro_that_the_server_does_not_have_stops_the_write() {
+    let config = home("no-macro").join("atldc/config.toml");
+    let error = format!(
+        "error: server lab has no macro plantuml, which confluence_macros in {} names for puml blocks; nothing was sent\n",
+        config.display()
+    );
+    let body = drawn("no-macro", MACROS);
+    for args in [&PAGE[..], &PAGE_COMMENT] {
+        let server = asked_for_a_macro(macro_missing);
+        let out = run("no-macro", &lab_with_macros(&server), &[&["write"], args, &[&body]].concat());
+        failed(&out, 2, &[]);
+        assert_eq!(out.stderr, error);
+        assert_eq!(changes(&server), [CONVERT]);
+    }
+}
+
+#[test]
+fn a_server_is_asked_only_for_the_macros_of_a_page() {
+    let server = asked_for_a_macro(macro_missing);
+    let body = file("no-block", "`puml`\n\n```java\nlet a = 1;\n```\n");
+    for args in [&PAGE[..], &PAGE_COMMENT] {
+        done(&run("asked", &lab_with_macros(&server), &[&["write"], args, &[&body]].concat()));
+    }
+    let block = file("a-block", "```puml\n앱 -> 서버\n```\n");
+    done(&run("asked", &lab(&server), &[&["write"], &PAGE_COMMENT[..], &[&block]].concat()));
+    done(&run("asked", &lab_with_macros(&server), &[&["write"], &ISSUE_COMMENT[..], &[&block]].concat()));
+    assert_eq!(changes(&server), [DRAFT, DRAFT, DRAFT, NEW_COMMENT]);
+    let wiki = sent_to(&server, &format!("POST {NEW_COMMENT}"));
+    assert!(wiki["body"].as_str().is_some_and(|text| text.starts_with("{code")), "{wiki}");
+
+    let server = asked_for_a_macro(macro_there);
+    let both = file("two-blocks", "```dot\na\n```\n\n```puml\nb\n```\n\n```dot\nc\n```\n");
+    done(&run("asked", &lab_with_macros(&server), &[&["write"], &PAGE[..], &[&both]].concat()));
+    let requests = server.requests.lock().expect("requests");
+    let asked = requests.iter().filter(|request| request.line.ends_with(CONVERT));
+    let asked: Vec<Value> = asked.map(|request| serde_json::from_slice(&request.body).expect("JSON")).collect();
+    let names: Vec<_> = asked.iter().map(|question| &question["value"]).collect();
+    let expected = ["a&amp;&lt;&quot;b", "plantuml"].map(|name| format!("<ac:structured-macro ac:name=\"{name}\" />"));
+    assert_eq!(names, expected.each_ref());
+}
+
+#[test]
+fn a_mermaid_block_is_a_macro_if_the_config_names_one() {
+    let server = asked_for_a_macro(macro_there);
+    let body = file("mermaid-macro", "```mermaid\nflowchart LR\n  a --> b\n```\n");
+    let config = format!("{}[servers.lab.confluence_macros]\nmermaid = \"mermaid\"\n", lab(&server));
+    done(&run("mermaid-macro", &config, &[&["write"], &PAGE_COMMENT[..], &[&body]].concat()));
+    assert_eq!(changes(&server), [CONVERT, DRAFT]);
+    let sent = sent_to(&server, &format!("POST {DRAFT}")).to_string();
+    assert!(sent.contains("ac:name=\\\"mermaid\\\"") && sent.contains("flowchart LR"), "{sent}");
+}
+
+/// The question changes nothing, so its failure leaves nothing to look for.
+#[test]
+fn a_question_for_a_macro_that_fails_stops_the_write() {
+    let html = || Reply { body: "<html>Sign in</html>".into(), ..ok(json!(0)) };
+    let busy = || status(429, json!({"message": "Rate limit exceeded"})).header("Retry-After", "0");
+    let anonymous = |path: &str| match path {
+        CONVERT => Some(macro_missing().header("X-AUSERNAME", "anonymous")),
+        "/rest/api/user/current" => Some(ok(json!({"type": "anonymous"})).header("X-AUSERNAME", "anonymous")),
+        _ => None,
+    };
+    let body = drawn("question", MACROS);
+    for (server, code, reason) in [
+        (asked_for_a_macro(|| status(0, json!(0))), 1, "cannot reach"),
+        (asked_for_a_macro(|| status(500, json!({"message": "Boom"}))), 1, "500: Boom"),
+        (asked_for_a_macro(refusal), 4, "403: No permission"),
+        (asked_for_a_macro(html), 1, "not JSON"),
+        (asked_for_a_macro(|| ok(json!({"message": "Blocked"}))), 1, "has no \"value\""),
+        (asked_for_a_macro(busy), 5, "rate limit"),
+        (asked_for_a_macro(|| status(401, json!({}))), 3, "does not accept the token"),
+        (attaching(anonymous), 3, "does not accept the token"),
+    ] {
+        for args in [&PAGE[..], &PAGE_COMMENT] {
+            let out = run("question", &lab_with_macros(&server), &[&["write"], args, &[&body]].concat());
+            failed(&out, code, &["server lab", reason, "; nothing was sent"]);
+            says(&out.stderr, &[], &["may have", "has no macro"]);
+        }
+        assert!(changes(&server).iter().all(|path| path == CONVERT), "{:?}", changes(&server));
+    }
+}
+
+#[test]
+fn a_read_only_server_is_not_asked_for_a_macro() {
+    let server = asked_for_a_macro(macro_there);
+    let config = lab_with_macros(&server).replace("[servers.lab.", "read_only = true\n[servers.lab.");
+    let body = file("read-only-macro", MACROS);
+    let out = run("read-only-macro", &config, &[&["write"], &PAGE_COMMENT[..], &[&body]].concat());
+    failed(&out, 2, &["server lab is read_only"]);
+    assert_eq!(server.lines(), [""; 0]);
 }

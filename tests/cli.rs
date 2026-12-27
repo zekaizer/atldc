@@ -259,6 +259,29 @@ fn a_bad_config_is_refused_with_its_path() {
     );
 }
 
+/// A read could not tell which language such a macro is.
+#[test]
+fn a_macro_is_for_one_language() {
+    let show = ["read", "issue", "show", "PROJ-1"];
+    let with = |macros: &str| format!("{ONE}[servers.lab.confluence_macros]\n{macros}");
+    reaches(&atldc("macros", Some(&with("puml = \"plantuml\"\ndot = \"graphviz\"\n")), &show), "lab");
+    let out = atldc("macros", Some(&with("puml = \"s3cret\"\ndot = \"a\"\nplantuml = \"s3cret\"\n")), &show);
+    refused(&out, &["macros/atldc/config.toml: server lab: confluence_macros", "plantuml and puml"]);
+    assert!(!out.stderr.contains("s3cret"), "stderr: {}", out.stderr);
+    let out = atldc("macros", Some(&with("sh = \"code\"\n")), &show);
+    refused(&out, &["macros/atldc/config.toml: server lab: confluence_macros", "code for sh"]);
+    for language in ["", "puml, plantuml", "puml dot"] {
+        let out = atldc("macros", Some(&with(&format!("\"{language}\" = \"s3cret\"\n"))), &show);
+        refused(&out, &["macros/atldc/config.toml: server lab: confluence_macros", &format!("{language:?}")]);
+        assert!(!out.stderr.contains("s3cret"), "stderr: {}", out.stderr);
+    }
+    for name in ["", "s3cret\\n", "s3cret\\u0001"] {
+        let out = atldc("macros", Some(&with(&format!("puml = \"{name}\"\n"))), &show);
+        refused(&out, &["macros/atldc/config.toml: server lab: confluence_macros", "for puml"]);
+        assert!(!out.stderr.contains("s3cret"), "stderr: {}", out.stderr);
+    }
+}
+
 #[test]
 fn two_names_for_one_url_need_a_server() {
     let config = "[servers.main]\njira = \"https://j.example.com\"\n[servers.safe]\njira = \"https://j.example.com/\"\nread_only = true\n";
@@ -280,6 +303,9 @@ fn a_config_error_does_not_print_values() {
         ("[servers.lab]\njira = \"s3cret-value\"\n", "relative URL"),
         ("[servers.lab]\nread_only = \"s3cret \\\"value\\\"\"\n", "expected a boolean"),
         ("[servers]\nlab = \"s3cret-value\"\n", "invalid type"),
+        ("[servers.lab]\nconfluence_macros = \"s3cret-value\"\n", "expected a map"),
+        ("[servers.lab.confluence_macros]\npuml = [\"s3cret-value\"]\n", "expected a string"),
+        ("[servers.lab.confluence_macros]\npuml = { name = \"s3cret-value\" }\n", "expected a string"),
     ] {
         let out = atldc("leak", Some(config), &["read", "issue", "show", "PROJ-1"]);
         refused(&out, &["line 2", reason]);
