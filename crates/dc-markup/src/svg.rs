@@ -19,7 +19,8 @@ const SPACE: [char; 4] = [' ', '\t', '\r', '\n'];
 /// An SVG document as a file of its own.
 pub struct Drawing {
     pub name: String,
-    pub content: String,
+    pub media_type: &'static str,
+    pub content: Vec<u8>,
     /// The same for the same content in every version.
     pub hash: u64,
     pub width: u32,
@@ -91,7 +92,8 @@ impl Drawing {
         let lost = [(document.external, "SVG external reference"), (document.html_in_svg, "HTML without xmlns in SVG")];
         Some(Drawing {
             name: format!("{stem}-{hash:016x}.svg"),
-            content,
+            media_type: "image/svg+xml",
+            content: content.into_bytes(),
             hash,
             width: document.width.unwrap_or(300),
             title: document.title.unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" "),

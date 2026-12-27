@@ -14,7 +14,7 @@ use quick_xml::events::attributes::Attributes;
 
 use crate::model::{Align, Block, Cell, Inline, Kind, Source, Style, Target, Task, pixels, plain};
 use crate::svg::{Cut, Drawing, Start, cut, percent_decoded};
-use crate::{Lost, Svg};
+use crate::{Image, Lost};
 
 const LEVELS: usize = 200;
 
@@ -36,10 +36,10 @@ const IN_LINES: &str = "a abbr acronym audio b bdi bdo big blink button canvas c
 /// The elements of HTML that have no end tag.
 const EMPTY: &str = "area base br col embed hr img input link meta source track wbr";
 
-/// An error is a text that is nested too deep. `svg` gives the text of an SVG file by its relative path.
+/// An error is a text that is nested too deep. `file` gives the content of an image file by its relative path.
 ///
 /// The images are those that the blocks have as attachments.
-pub fn parse(markdown: &str, svg: &dyn Fn(&str) -> Option<String>) -> Result<(Vec<Block>, Lost, Vec<Svg>), String> {
+pub fn parse(markdown: &str, file: &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<(Vec<Block>, Lost, Vec<Image>), String> {
     let too_deep = || Err(format!("the Markdown is nested deeper than {LEVELS} levels"));
     let mut source = markdown.replace("\r\n", "\n").replace('\r', "\n");
     let mark = free_mark(&source);
@@ -60,7 +60,7 @@ pub fn parse(markdown: &str, svg: &dyn Fn(&str) -> Option<String>) -> Result<(Ve
         return too_deep();
     }
     let lines = source.split('\n').collect();
-    let mut first = Parser { lines, mark, cuts, files: Files(svg), ..Parser::default() };
+    let mut first = Parser { lines, mark, cuts, files: Files(file), ..Parser::default() };
     for node in root.descendants() {
         if let NodeValue::Link(link) | NodeValue::Image(link) = &node.data().value {
             first.linked.extend(link.url.strip_prefix('#').map(str::to_owned));
@@ -427,7 +427,7 @@ impl Content {
     }
 }
 
-struct Files<'s>(&'s dyn Fn(&str) -> Option<String>);
+struct Files<'s>(&'s dyn Fn(&str) -> Option<Vec<u8>>);
 
 impl Default for Files<'_> {
     fn default() -> Self {
@@ -459,7 +459,7 @@ struct Parser<'s> {
     files: Files<'s>,
     /// The SVG in files and URLs, by path or URL. An error is what is lost instead.
     drawings: HashMap<String, Result<Rc<Drawing>, String>>,
-    images: Vec<Svg>,
+    images: Vec<Image>,
     /// The names of `images` by the hash of the content.
     image_names: HashMap<u64, String>,
     depth: usize,
@@ -1005,7 +1005,7 @@ impl Parser<'_> {
             return Some(drawing.clone());
         }
         let drawing = match &path {
-            Some(path) => match (self.files.0)(path) {
+            Some(path) => match (self.files.0)(path).and_then(|content| String::from_utf8(content).ok()) {
                 Some(text) => Ok(Drawing::new(&text, &stem(path))),
                 None => Err(format!("image {path} not found or not readable")),
             },
@@ -1023,7 +1023,8 @@ impl Parser<'_> {
         }
         let images = &mut self.images;
         let name = self.image_names.entry(drawing.hash).or_insert_with(|| {
-            images.push(Svg { name: drawing.name.clone(), content: drawing.content.clone() });
+            let Drawing { name, media_type, content, .. } = drawing;
+            images.push(Image { name: name.clone(), media_type, content: content.clone() });
             drawing.name.clone()
         });
         name.clone()

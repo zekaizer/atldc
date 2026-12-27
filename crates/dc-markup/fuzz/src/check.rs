@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
-use dc_markup::{Body, markdown_to_storage, storage_to_markdown};
+use dc_markup::{Body, Image, markdown_to_storage, storage_to_markdown};
 use url::Url;
 
 use crate::known;
@@ -14,12 +14,17 @@ use crate::tree::{Element, Node, parse};
 const DEEPEST: usize = 200;
 
 /// The files that a text can have images of. The path says what is in one.
-pub fn file(path: &str) -> Option<String> {
-    match path {
-        _ if path.contains("none") => None,
-        _ if path.contains("broken") => Some("<svg>".to_owned()),
-        _ => Some(format!("<svg><title>{}</title></svg>", quick_xml::escape::escape(path))),
-    }
+pub fn file(path: &str) -> Option<Vec<u8>> {
+    let svg = match path {
+        _ if path.contains("none") => return None,
+        _ if path.contains("broken") => "<svg>".to_owned(),
+        _ => format!("<svg><title>{}</title></svg>", quick_xml::escape::escape(path)),
+    };
+    Some(svg.into_bytes())
+}
+
+pub fn text(image: &Image) -> &str {
+    str::from_utf8(&image.content).expect("SVG")
 }
 
 fn write(markdown: &str) -> Option<Body> {
@@ -31,7 +36,7 @@ fn write_page(markdown: &str) -> Option<Body> {
     write_with(markdown, &|path| panic!("a page asks for the file {path:?}\n{markdown}"))
 }
 
-fn write_with(markdown: &str, file: &dyn Fn(&str) -> Option<String>) -> Option<Body> {
+fn write_with(markdown: &str, file: &dyn Fn(&str) -> Option<Vec<u8>>) -> Option<Body> {
     match markdown_to_storage(markdown, file) {
         Ok(body) => Some(body),
         Err(problem) => {
@@ -123,8 +128,9 @@ pub fn written(markdown: &str) {
         assert!(own.insert(image.name.clone()), "two images {}\n{markdown}", image.name);
         assert!(names.contains(&image.name), "the body does not show {}\n{markdown}\n{body}", image.name);
         let document = roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() };
-        if let Err(e) = roxmltree::Document::parse_with_options(&image.content, document) {
-            panic!("broken image, {e}\n{markdown}\n{}", image.content);
+        let svg = text(image);
+        if let Err(e) = roxmltree::Document::parse_with_options(svg, document) {
+            panic!("broken image, {e}\n{markdown}\n{svg}");
         }
     }
     for name in names.difference(&own) {
@@ -139,7 +145,7 @@ pub fn written(markdown: &str) {
     );
 
     for (place, c) in once(markdown) {
-        let is_shown = body.contains(c) || images.iter().any(|image| image.content.contains(c));
+        let is_shown = body.contains(c) || images.iter().any(|image| text(image).contains(c));
         assert!(is_shown || is_named(markdown, place, &lost), "{c} is gone, lost: {lost}\n{markdown}\n{body}");
     }
 }

@@ -3,7 +3,7 @@
 use std::borrow::Borrow;
 use std::path::Path;
 
-use dc_markup::{Body, Lost, Svg, markdown_to_storage, markdown_to_wiki};
+use dc_markup::{Body, Image, Lost, markdown_to_storage, markdown_to_wiki};
 use serde_json::{Value, json};
 use url::Url;
 
@@ -73,7 +73,7 @@ pub fn run(change: &Change, server: &Selected<'_>, client: Option<&Client<'_>>, 
     }
 }
 
-type Convert = fn(&str, &dyn Fn(&str) -> Option<String>) -> Result<Body, String>;
+type Convert = fn(&str, &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<Body, String>;
 
 /// The body in `file`, or in stdin for `-`, in the format of the server. The images that it shows by a relative path are
 /// beside `file`, or in the working directory.
@@ -85,8 +85,8 @@ fn read(file: &Path, convert: Convert) -> Result<Body, Failure> {
     };
     let markdown = markdown.map_err(|e| Failure::refused(format!("cannot read {name}: {e}")))?;
     let dir = file.parent().unwrap_or(Path::new(""));
-    let svg = |path: &str| std::fs::read_to_string(dir.join(path)).ok();
-    let body = convert(&markdown, &svg).map_err(|e| Failure::refused(format!("cannot convert {name}: {e}")))?;
+    let file = |path: &str| std::fs::read(dir.join(path)).ok();
+    let body = convert(&markdown, &file).map_err(|e| Failure::refused(format!("cannot convert {name}: {e}")))?;
     if body.text.trim().is_empty() {
         return Err(Failure::refused(format!("the body from {name} is empty")));
     }
@@ -99,7 +99,7 @@ fn create(client: &Client<'_>, post: &Post) -> Result<Value, Failure> {
 }
 
 /// Publishes the page once it has its images, so that nobody sees it without them.
-fn create_page(client: &Client<'_>, post: &Post, images: &[Svg]) -> Result<Value, Failure> {
+fn create_page(client: &Client<'_>, post: &Post, images: &[Image]) -> Result<Value, Failure> {
     let note = "a draft of the page may have been created all the same, so look for it before you send it again";
     let draft = client.post(&confluence::draft(post)).map_err(|failure| failure.if_unsure(note))?;
     let id = draft["id"].as_str().unwrap_or("-");
@@ -116,7 +116,7 @@ fn create_page(client: &Client<'_>, post: &Post, images: &[Svg]) -> Result<Value
     })
 }
 
-fn create_issue(client: &Client<'_>, post: &Post, images: &[Svg]) -> Result<Value, Failure> {
+fn create_issue(client: &Client<'_>, post: &Post, images: &[Image]) -> Result<Value, Failure> {
     let made = create(client, post).map_err(|failure| {
         if images.is_empty() { failure } else { failure.if_unsure("its images are not attached") }
     })?;
@@ -128,7 +128,7 @@ fn create_issue(client: &Client<'_>, post: &Post, images: &[Svg]) -> Result<Valu
 }
 
 /// `missing` are the images of the comment that are not at `attachments` yet.
-fn create_comment(client: &Client<'_>, post: &Post, attachments: &Url, missing: &[&Svg]) -> Result<Value, Failure> {
+fn create_comment(client: &Client<'_>, post: &Post, attachments: &Url, missing: &[&Image]) -> Result<Value, Failure> {
     let note = "the comment was not created; to send it again is safe, as images that are attached are skipped";
     attach(client, attachments, missing).map_err(|failure| failure.and(note))?;
     create(client, post).map_err(|failure| match failure.unsure {
@@ -139,7 +139,7 @@ fn create_comment(client: &Client<'_>, post: &Post, attachments: &Url, missing: 
 }
 
 /// Attaches the images one by one. A failure names those that are missing.
-fn attach(client: &Client<'_>, url: &Url, images: &[impl Borrow<Svg>]) -> Result<(), Failure> {
+fn attach(client: &Client<'_>, url: &Url, images: &[impl Borrow<Image>]) -> Result<(), Failure> {
     for (index, image) in images.iter().map(Borrow::borrow).enumerate() {
         client.attach(url, image).map_err(|failure| {
             let missing = &images[index + usize::from(failure.unsure)..];
@@ -150,7 +150,7 @@ fn attach(client: &Client<'_>, url: &Url, images: &[impl Borrow<Svg>]) -> Result
     Ok(())
 }
 
-fn names(images: &[impl Borrow<Svg>]) -> String {
+fn names(images: &[impl Borrow<Image>]) -> String {
     images.iter().map(|image| image.borrow().name.as_str()).collect::<Vec<_>>().join(", ")
 }
 
@@ -176,7 +176,7 @@ impl Printer<'_> {
         &self,
         post: &Post,
         lost: &Lost,
-        images: &[Svg],
+        images: &[Image],
         about: &str,
         send: impl FnOnce(&Client<'_>) -> Result<Value, Failure>,
         made: impl Fn(&Value) -> String,
@@ -187,7 +187,9 @@ impl Printer<'_> {
         let text = match (answer, self.json) {
             (None, true) => {
                 let request = json!({"method": "POST", "url": post.url, "body": post.body});
-                let images = images.iter().map(|image| json!({"name": image.name, "content": image.content}));
+                let images = images
+                    .iter()
+                    .map(|image| json!({"name": image.name, "content": String::from_utf8_lossy(&image.content)}));
                 let attachments: Vec<Value> = images.collect();
                 let preview =
                     json!({"server": name, "request": request, "attachments": attachments, "simplified": simplified});

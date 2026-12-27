@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use dc_markup::{Converted, Svg, storage_to_markdown};
+use dc_markup::{Converted, Image, storage_to_markdown};
 use percent_encoding::percent_decode_str;
 use serde_json::{Value, json};
 use url::Url;
@@ -254,7 +254,7 @@ pub fn of_draft(mut url: Url) -> Url {
 }
 
 /// The images that the page does not have. What has the same name has the same content.
-pub fn missing<'a>(client: &Client<'_>, page: &str, images: &'a [Svg]) -> Result<Vec<&'a Svg>, Failure> {
+pub fn missing<'a>(client: &Client<'_>, page: &str, images: &'a [Image]) -> Result<Vec<&'a Image>, Failure> {
     let mut missing = Vec::new();
     for image in images {
         if !is_attached(client, page, &image.name)? {

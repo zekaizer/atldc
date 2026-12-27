@@ -11,9 +11,9 @@ use crate::{Body, Lost};
 ///
 /// The result is well-formed whatever the text, and no text becomes a macro.
 ///
-/// `svg` gives the text of an SVG file that the Markdown shows by a relative path, if there is such a file.
-pub fn markdown_to_storage(markdown: &str, svg: &dyn Fn(&str) -> Option<String>) -> Result<Body, String> {
-    let (blocks, lost, mut images) = parse(markdown, svg)?;
+/// `file` gives the content of an image file that the Markdown shows by a relative path, if there is such a file.
+pub fn markdown_to_storage(markdown: &str, file: &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<Body, String> {
+    let (blocks, lost, mut images) = parse(markdown, file)?;
     let mut writer =
         Writer { text: String::new(), tasks: 0, attachments: HashSet::new(), unplaced: HashSet::new(), lost };
     writer.blocks(&blocks);

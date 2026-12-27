@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use dc_markup::{Svg, wiki_to_markdown};
+use dc_markup::{Image, wiki_to_markdown};
 use serde_json::{Value, json};
 use url::Url;
 
@@ -225,12 +225,12 @@ pub fn attachments_url(base: &Url, key: &str) -> Url {
 }
 
 /// The images that the issue does not have. What has the same name has the same content.
-pub fn missing<'a>(client: &Client<'_>, key: &str, images: &'a [Svg]) -> Result<Vec<&'a Svg>, Failure> {
+pub fn missing<'a>(client: &Client<'_>, key: &str, images: &'a [Image]) -> Result<Vec<&'a Image>, Failure> {
     if images.is_empty() {
         return Ok(Vec::new());
     }
     let issue = client.get(&["rest", "api", "2", "issue", key], &[("fields", "attachment")], "key")?;
-    let has = |image: &Svg| attachments(&issue).iter().any(|known| known["filename"] == image.name.as_str());
+    let has = |image: &Image| attachments(&issue).iter().any(|known| known["filename"] == image.name.as_str());
     Ok(images.iter().filter(|image| !has(image)).collect())
 }
 

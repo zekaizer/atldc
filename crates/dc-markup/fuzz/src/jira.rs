@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 
 use dc_markup::{Body, markdown_to_storage, markdown_to_wiki, wiki_to_markdown};
 
-use crate::check::{body_has, file, is_named, once, strict};
+use crate::check::{body_has, file, is_named, once, strict, text};
 use crate::known;
 use crate::shown::{Place, letters};
 use crate::tree::Node;
@@ -160,8 +160,7 @@ pub fn is_written(markdown: &str) {
     }
     for (place, c) in once(markdown) {
         let entity = format!("&#{};", u32::from(c));
-        let is_shown =
-            wiki.contains(c) || wiki.contains(&entity) || images.iter().any(|image| image.content.contains(c));
+        let is_shown = wiki.contains(c) || wiki.contains(&entity) || images.iter().any(|image| text(image).contains(c));
         assert!(is_shown || lost.contains(c) || is_named(markdown, place, &lost), "{c} is gone, {}", context());
     }
 

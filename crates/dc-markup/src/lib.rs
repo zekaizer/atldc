@@ -30,15 +30,17 @@ pub struct Body {
     pub text: String,
     pub lost: Lost,
     /// No two have the same name.
-    pub images: Vec<Svg>,
+    pub images: Vec<Image>,
 }
 
 /// An image that the text of a body refers to by its name. The server shows it once a file of this name is attached.
 ///
 /// What has the same name has the same content, also in another body.
-pub struct Svg {
+pub struct Image {
     pub name: String,
-    pub content: String,
+    /// `image/svg+xml`, for example.
+    pub media_type: &'static str,
+    pub content: Vec<u8>,
 }
 
 /// What the text does not show as the input does, with how often.

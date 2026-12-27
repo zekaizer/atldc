@@ -3,7 +3,7 @@ use std::io::ErrorKind;
 use std::thread::sleep;
 use std::time::Duration;
 
-use dc_markup::Svg;
+use dc_markup::Image;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::Value;
 use ureq::tls::{PemItem, RootCerts, TlsConfig, parse_pem};
@@ -134,26 +134,33 @@ impl<'a> Client<'a> {
     pub fn post(&self, post: &Post) -> Result<Value, Failure> {
         self.change(
             || self.agent.post(post.url.as_str()).content_type("application/json"),
-            &post.body.to_string(),
+            post.body.to_string().as_bytes(),
             has_id,
         )
     }
 
     pub fn put(&self, url: &Url, body: &Value) -> Result<Value, Failure> {
-        self.change(|| self.agent.put(url.as_str()).content_type("application/json"), &body.to_string(), has_id)
+        self.change(
+            || self.agent.put(url.as_str()).content_type("application/json"),
+            body.to_string().as_bytes(),
+            has_id,
+        )
     }
 
     /// Attaches `image` to what has its attachments at `url`.
-    pub fn attach(&self, url: &Url, image: &Svg) -> Result<Value, Failure> {
-        let Svg { name, content } = image;
+    pub fn attach(&self, url: &Url, image: &Image) -> Result<Value, Failure> {
+        let Image { name, media_type, content } = image;
         let mut number = 0;
-        while content.contains(&format!("atldc-{number}")) {
+        let boundary = loop {
+            let boundary = format!("atldc-{number}");
+            if !content.windows(boundary.len()).any(|part| part == boundary.as_bytes()) {
+                break boundary;
+            }
             number += 1;
-        }
-        let boundary = format!("atldc-{number}");
+        };
         let head = format!("Content-Disposition: form-data; name=\"file\"; filename=\"{name}\"");
-        let body =
-            format!("--{boundary}\r\n{head}\r\nContent-Type: image/svg+xml\r\n\r\n{content}\r\n--{boundary}--\r\n");
+        let start = format!("--{boundary}\r\n{head}\r\nContent-Type: {media_type}\r\n\r\n");
+        let body = [start.as_bytes(), content, format!("\r\n--{boundary}--\r\n").as_bytes()].concat();
         let request = || {
             // Without this header the servers take the request for one that a web page forged.
             let request = self.agent.post(url.as_str()).header("X-Atlassian-Token", "no-check");
@@ -168,7 +175,7 @@ impl<'a> Client<'a> {
     fn change(
         &self,
         request: impl Fn() -> RequestBuilder<WithBody>,
-        body: &str,
+        body: &[u8],
         names: fn(&Value) -> bool,
     ) -> Result<Value, Failure> {
         if !self.known.get() {
