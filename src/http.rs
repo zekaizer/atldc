@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use std::collections::HashSet;
 use std::io::ErrorKind;
 use std::thread::sleep;
 use std::time::Duration;
@@ -161,14 +162,7 @@ impl<'a> Client<'a> {
     /// Attaches `image` to what has its attachments at `url`.
     pub fn attach(&self, url: &Url, image: &Image) -> Result<Value, Failure> {
         let Image { name, media_type, content } = image;
-        let mut number = 0;
-        let boundary = loop {
-            let boundary = format!("atldc-{number}");
-            if !content.windows(boundary.len()).any(|part| part == boundary.as_bytes()) {
-                break boundary;
-            }
-            number += 1;
-        };
+        let boundary = boundary(content);
         let head = format!("Content-Disposition: form-data; name=\"file\"; filename=\"{name}\"");
         let start = format!("--{boundary}\r\n{head}\r\nContent-Type: {media_type}\r\n\r\n");
         let body = [start.as_bytes(), content, format!("\r\n--{boundary}--\r\n").as_bytes()].concat();
@@ -353,6 +347,23 @@ fn while_it_moves<B>(request: RequestBuilder<B>) -> RequestBuilder<B> {
 
 fn body(response: &mut Response<Body>) -> Result<Vec<u8>, ureq::Error> {
     response.body_mut().with_config().limit(LARGEST_ANSWER).read_to_vec()
+}
+
+/// A boundary for a request with `content`, which must not have it.
+fn boundary(content: &[u8]) -> String {
+    const START: &[u8] = b"atldc-";
+    // `atldc-1` is also in `atldc-12`. More digits are never needed: a content with all numbers of 8 has over 1 GB.
+    let mut taken = HashSet::new();
+    for (place, _) in content.windows(START.len()).enumerate().filter(|(_, part)| *part == START) {
+        let digits = content[place + START.len()..].iter().take(8).take_while(|byte| byte.is_ascii_digit());
+        digits.fold(0, |number, digit| {
+            let number = number * 10 + u32::from(digit - b'0');
+            taken.insert(number);
+            number
+        });
+    }
+    let free = (0..).find(|number| !taken.contains(number)).unwrap_or_default();
+    format!("atldc-{free}")
 }
 
 fn header(response: &Response<Body>, name: &str) -> Option<String> {

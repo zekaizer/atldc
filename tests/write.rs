@@ -10,6 +10,7 @@ use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process::Command;
 use std::thread;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -883,6 +884,20 @@ fn the_json_of_a_preview_has_the_size_of_an_image_that_is_no_text() {
     );
     assert_eq!((&attachments[0]["bytes"], &attachments[0]["content"]), (&json!(png.len()), &Value::Null));
     assert_eq!((&attachments[1]["bytes"], &attachments[1]["content"]), (&Value::Null, &json!(svg(120))));
+}
+
+/// What ends the request is found in one look at the image, whatever is in it.
+#[test]
+fn an_image_that_has_many_ends_of_requests_is_sent_at_once() {
+    drawn("ends", "");
+    let ends: String = (0..60_000).map(|number| format!("atldc-{number} ")).collect();
+    let content = [KINDS[0].2, ends.as_bytes(), b"atldc-600009"].concat();
+    fs::write(home("ends").join("a.png"), &content).expect("image");
+    let server = attaching(|_| None);
+    let start = Instant::now();
+    done(&write_drawn("ends", &server, "![a](a.png)"));
+    assert!(start.elapsed() < Duration::from_secs(10), "{:?}", start.elapsed());
+    assert!(all_files(&server)[0].2 == content);
 }
 
 /// The requests that change something, without their method.
