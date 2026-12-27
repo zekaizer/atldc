@@ -136,7 +136,10 @@ pub fn save(client: &Client<'_>, page: &Value, file: &Path) -> Result<String, Fa
         if !is_attached(client, &id, name)? {
             return Err(Failure::new(Failure::NOT_FOUND, format!("page {id} has no attachment {name}")));
         }
-        client.download(&client.url(&["download", "attachments", &id, name]))
+        let mut url = client.url(&["download", "attachments", &id, name]);
+        // Confluence 9.2 else compresses a JPEG again, with another result from time to time.
+        url.set_query(Some("download=true"));
+        client.download(&url)
     };
     let saved = save::save("Body", file, download, |image| markdown(client, page, image))?;
     Ok(head(client, page) + &saved)

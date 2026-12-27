@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use common::{Out, Reply, Server, call, configure, done, failed, home, lab, ok, run, status};
 
 const SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\"/>";
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\xff\r\n";
 const PAGE: &str = "GET /rest/api/content/123?expand=body.storage%2Cversion%2Cspace%2Cancestors";
 
 fn image(name: &str) -> String {
@@ -20,30 +21,39 @@ fn image(name: &str) -> String {
 }
 
 /// A server with one page, whose attachments all have `SVG`, but for a few names. Confluence answers a request for an
-/// attachment that is not there with its login page.
+/// attachment that is not there with its login page, and compresses a JPEG again without `download=true`.
 fn page(body: &str) -> Server {
+    page_with(body, |_| None)
+}
+
+/// As `page`. `special` can answer in its place: it gets the path with its query.
+fn page_with(body: &str, special: impl Fn(&str) -> Option<Reply> + Send + 'static) -> Server {
     let page = json!({
         "id": "123", "type": "page", "title": "Notes", "space": {"key": "DEV", "name": "Development"},
         "version": {"number": 7, "when": "2026-12-25", "by": {"username": "kim", "displayName": "Kim"}},
         "body": {"storage": {"value": body}}
     });
-    Server::start(move |path, _| match path {
+    let usual = move |path: &str| match path {
         _ if path.starts_with("/rest/api/content/123?") => ok(page.clone()),
         _ if path.starts_with("/rest/api/user/current") => ok(json!({"type": "known", "username": "kim"})),
         "/rest/api/content/123/child/attachment?filename=gone.svg" => ok(json!({"results": []})),
         _ if path.starts_with("/rest/api/content/123/child/attachment?") => ok(json!({"results": [{}]})),
-        "/download/attachments/123/gone.svg" => status(302, Value::Null).header("Location", "/login.action"),
-        "/download/attachments/123/broken.svg" => status(500, Value::Null),
-        "/download/attachments/123/login.svg" => {
+        "/download/attachments/123/gone.svg?download=true" => {
+            status(302, Value::Null).header("Location", "/login.action")
+        }
+        "/download/attachments/123/broken.svg?download=true" => status(500, Value::Null),
+        "/download/attachments/123/a.png?download=true" => Reply { body: PNG.into(), ..ok(Value::Null) },
+        "/download/attachments/123/login.svg?download=true" | "/download/attachments/123/login.png?download=true" => {
             Reply { body: format!("<!DOCTYPE html><html><body>{SVG}Log in</body></html>").into(), ..ok(Value::Null) }
         }
-        "/download/attachments/123/html.svg" => {
+        "/download/attachments/123/html.svg?download=true" => {
             let text = "<foreignObject><html xmlns=\"http://www.w3.org/1999/xhtml\"/></foreignObject>";
             Reply { body: format!("<svg xmlns=\"http://www.w3.org/2000/svg\">{text}</svg>").into(), ..ok(Value::Null) }
         }
         _ if path.starts_with("/download/attachments/123/") => Reply { body: SVG.into(), ..ok(Value::Null) },
         _ => status(404, Value::Null),
-    })
+    };
+    Server::start(move |path, _| special(path).unwrap_or_else(|| usual(path)))
 }
 
 /// The directory that atldc runs in, without the files of an earlier run.
@@ -68,7 +78,7 @@ fn save(name: &str, server: &Server, file: &str) -> Out {
 }
 
 #[test]
-fn a_page_is_saved_with_its_svg_images() {
+fn a_page_is_saved_with_its_images() {
     let home = clean("page");
     let body = [image("구조 도.svg"), image("a.png"), image("구조 도.svg"), "<h1>End</h1><hr />".to_owned()].concat();
     let server = page(&format!("{body}<ac:structured-macro ac:name=\"toc\" />"));
@@ -83,21 +93,24 @@ Space: DEV (Development)
 Version: 7, 2026-12-25, Kim (kim)
 
 Body (Markdown; simplified: macro toc; --json has the original, but no write takes it): saved to docs/new/notes.md
-Images: docs/new/구조 도.svg
-Images not saved, as only attached SVG files can be: a.png
+Images: docs/new/a.png, docs/new/구조 도.svg
 ",
         server.url
     );
     assert_eq!(out.stdout, expected);
-    let markdown = "![그림](<구조 도.svg>)\n\n![그림](attachment:a.png)\n\n![그림](<구조 도.svg>)\n\n# End\n\n---\n\n[macro toc]\n";
+    let markdown =
+        "![그림](<구조 도.svg>)\n\n![그림](a.png)\n\n![그림](<구조 도.svg>)\n\n# End\n\n---\n\n[macro toc]\n";
     assert_eq!(fs::read_to_string(home.join("docs/new/notes.md")).expect("Markdown"), markdown);
     assert_eq!(fs::read_to_string(home.join("docs/new/구조 도.svg")).expect("image"), SVG);
+    assert_eq!(fs::read(home.join("docs/new/a.png")).expect("image"), PNG);
     assert_eq!(
         server.lines(),
         [
             PAGE,
+            "GET /rest/api/content/123/child/attachment?filename=a.png",
+            "GET /download/attachments/123/a.png?download=true",
             "GET /rest/api/content/123/child/attachment?filename=%EA%B5%AC%EC%A1%B0+%EB%8F%84.svg",
-            "GET /download/attachments/123/%EA%B5%AC%EC%A1%B0%20%EB%8F%84.svg"
+            "GET /download/attachments/123/%EA%B5%AC%EC%A1%B0%20%EB%8F%84.svg?download=true"
         ],
         "each image is fetched once"
     );
@@ -203,7 +216,9 @@ fn the_server_does_not_choose_where_an_image_goes() {
     let out = save("names", &server, "docs/notes.md");
     done(&out);
     assert!(
-        out.stdout.contains("\nImages not saved, as only attached SVG files can be: ../up.svg, "),
+        out.stdout.contains(
+            "\nImages not saved, as only attached SVG, PNG, JPEG, GIF, WebP and BMP files up to 64 MB with a valid file name can be: ../up.svg, "
+        ),
         "{}",
         out.stdout
     );
@@ -219,20 +234,30 @@ fn the_name_of_an_image_is_encoded_in_its_url() {
     let home = clean("encoded");
     let server = page(&image("a+b [1];%.svg"));
     done(&save("encoded", &server, "notes.md"));
-    let line = "GET /download/attachments/123/a%2Bb%20%5B1%5D%3B%25.svg";
+    let line = "GET /download/attachments/123/a%2Bb%20%5B1%5D%3B%25.svg?download=true";
     assert!(server.lines().iter().any(|asked| asked == line), "{:?}", server.lines());
     assert_eq!(files(&home), ["a+b [1];%.svg", "notes.md"]);
 }
 
 #[test]
-fn what_the_server_does_not_have_as_svg_stays_an_attachment() {
+fn what_the_server_does_not_have_as_an_image_stays_an_attachment() {
     let home = clean("gone");
-    let server = page(&[image("gone.svg"), image("a.svg"), image("login.svg"), image("html.svg")].concat());
+    let server = page(
+        &[
+            image("gone.svg"),
+            image("a.svg"),
+            image("login.svg"),
+            image("html.svg"),
+            image("login.png"),
+            image("a.tiff"),
+        ]
+        .concat(),
+    );
     let out = save("gone", &server, "notes.md");
     done(&out);
     assert!(
         out.stdout.ends_with(
-            "\nImages: a.svg, html.svg\nImages not saved, as only attached SVG files can be: gone.svg, login.svg\n"
+            "\nImages: a.svg, html.svg\nImages not saved, as only attached SVG, PNG, JPEG, GIF, WebP and BMP files up to 64 MB with a valid file name can be: a.tiff, gone.svg, login.png, login.svg\n"
         ),
         "{}",
         out.stdout
@@ -240,8 +265,42 @@ fn what_the_server_does_not_have_as_svg_stays_an_attachment() {
     let markdown = fs::read_to_string(home.join("notes.md")).expect("Markdown");
     assert_eq!(
         markdown,
-        "![그림](attachment:gone.svg)\n\n![그림](a.svg)\n\n![그림](attachment:login.svg)\n\n![그림](html.svg)\n"
+        "![그림](attachment:gone.svg)\n\n![그림](a.svg)\n\n![그림](attachment:login.svg)\n\n![그림](html.svg)\n\n![그림](attachment:login.png)\n\n![그림](attachment:a.tiff)\n"
     );
+}
+
+/// `--body-file` would refuse these, so they are no images for `--save` either.
+#[test]
+fn what_no_write_takes_is_not_saved() {
+    let contents = [
+        ("login.png", "<!DOCTYPE HTML><HTML><BODY><svg width=\"9\"/>Log in</BODY></HTML>"),
+        ("note.png", "#!/bin/sh\n# <svg\necho a"),
+        ("broken.svg", "<svg><g></svg>"),
+        ("empty.gif", ""),
+    ];
+    let home = clean("refused");
+    let bodies = contents.map(|(name, content)| (format!("/{name}?download=true"), content));
+    let other = page_with(&contents.map(|(name, _)| image(name)).concat(), move |path| {
+        let (_, content) = bodies.iter().find(|(end, _)| path.ends_with(end))?;
+        Some(Reply { body: (*content).into(), ..ok(Value::Null) })
+    });
+    let out = save("refused", &other, "notes.md");
+    done(&out);
+    assert!(out.stdout.ends_with(" can be: broken.svg, empty.gif, login.png, note.png\n"), "{}", out.stdout);
+    assert_eq!(files(&home), ["notes.md"]);
+}
+
+#[test]
+fn an_image_that_is_too_large_does_not_keep_the_text_from_being_saved() {
+    let home = clean("large");
+    let server = page_with(&[image("a.png"), image("large.png")].concat(), |path| {
+        let large = || Reply { body: [PNG, &vec![0; 64 << 20][..]].concat(), ..ok(Value::Null) };
+        path.starts_with("/download/attachments/123/large.png").then(large)
+    });
+    let out = save("large", &server, "notes.md");
+    done(&out);
+    assert!(out.stdout.contains("\nImages: a.png\n") && out.stdout.ends_with(" can be: large.png\n"), "{}", out.stdout);
+    assert_eq!(files(&home), ["a.png", "notes.md"]);
 }
 
 #[test]
@@ -285,6 +344,7 @@ fn the_description_of_an_issue_is_saved() {
     let server = Server::start(move |path, _| match path {
         _ if path.starts_with("/rest/api/2/issue/PROJ-1?") => ok(issue.clone()),
         "/secure/attachment/10/a%2Bb.svg" => Reply { body: SVG.into(), ..ok(Value::Null) },
+        "/secure/attachment/7/b.png" => Reply { body: PNG.into(), ..ok(Value::Null) },
         _ => status(302, Value::Null).header("Location", "/login.jsp"),
     });
     let out = run("issue", &lab(&server), &["read", "issue", "show", "PROJ-1", "--save", "docs/PROJ-1.md"]);
@@ -298,16 +358,18 @@ Environment: not shown with --save
 Comments: 2, not shown with --save
 
 Description (Markdown; simplified: colour; --json has the original, but no write takes it): saved to docs/PROJ-1.md
-Images: docs/a+b.svg
-Images not saved, as only attached SVG files can be: b.png, gone.svg
+Images: docs/a+b.svg, docs/b.png
+Images not saved, as only attached SVG, PNG, JPEG, GIF, WebP and BMP files up to 64 MB with a valid file name can be: gone.svg
 ",
         server.url
     );
     assert_eq!(out.stdout, expected);
-    let markdown = "# Log\n\n![|300](a+b.svg) ![](attachment:b.png) ![](attachment:gone.svg) [b.png](attachment:b.png) [^a-z] **now**\n";
+    let markdown =
+        "# Log\n\n![|300](a+b.svg) ![](b.png) ![](attachment:gone.svg) [b.png](attachment:b.png) [^a-z] **now**\n";
     assert_eq!(fs::read_to_string(home.join("docs/PROJ-1.md")).expect("Markdown"), markdown);
-    assert_eq!(files(&home.join("docs")), ["PROJ-1.md", "a+b.svg"]);
-    assert_eq!(server.lines().len(), 2, "{:?}", server.lines());
+    assert_eq!(files(&home.join("docs")), ["PROJ-1.md", "a+b.svg", "b.png"]);
+    assert_eq!(fs::read(home.join("docs/b.png")).expect("image"), PNG);
+    assert_eq!(server.lines().len(), 3, "{:?}", server.lines());
 
     let args = ["preview", "issue", "create", "--project", "PROJ", "--type", "Task", "--title", "N"];
     let sent = run("issue", &lab(&server), &[&args[..], &["--body-file", "docs/PROJ-1.md"]].concat());

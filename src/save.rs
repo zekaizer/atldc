@@ -1,4 +1,4 @@
-//! A body as a Markdown file, with the SVG images it shows in files beside it. `--body-file` takes such a file.
+//! A body as a Markdown file, with the images it shows in files beside it. `--body-file` takes such a file.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -6,7 +6,7 @@ use std::fs::{self, File};
 use std::io::{ErrorKind, Write};
 use std::path::Path;
 
-use dc_markup::Converted;
+use dc_markup::{Converted, has_image_ending, is_image};
 
 use crate::http::Failure;
 
@@ -23,13 +23,13 @@ pub fn check(file: &Path) -> Result<(), Failure> {
 }
 
 /// Writes the body that `convert` makes to `file`, and says what was written. `what` is the name of the body, `download`
-/// gives an attachment by its name.
+/// gives an attachment by its name, or `None` if it is too large.
 ///
 /// `convert` asks the function that it gets for the file of each image. A failure leaves no file behind.
 pub fn save(
     what: &str,
     file: &Path,
-    download: impl Fn(&str) -> Result<Vec<u8>, Failure>,
+    download: impl Fn(&str) -> Result<Option<Vec<u8>>, Failure>,
     convert: impl Fn(&dyn Fn(&str) -> Option<String>) -> Result<Converted, String>,
 ) -> Result<String, Failure> {
     let convert = |image: &dyn Fn(&str) -> Option<String>| {
@@ -42,7 +42,7 @@ pub fn save(
     })?;
     let (mut images, mut left) = (BTreeMap::new(), Vec::new());
     for name in names.into_inner() {
-        match svg(&name, &download)? {
+        match image(&name, &download)? {
             Some(content) => drop(images.insert(name, content)),
             None => left.push(name.replace(char::is_control, " ")),
         }
@@ -66,7 +66,9 @@ pub fn save(
     }
 
     let mut out = format!("\n{what} ({format}): saved to {}\n", file.display());
-    for (what, names) in [("Images", saved), ("Images not saved, as only attached SVG files can be", left)] {
+    let not_saved = "Images not saved, as only attached SVG, PNG, JPEG, GIF, WebP and BMP files up to 64 MB with a valid \
+                     file name can be";
+    for (what, names) in [("Images", saved), (not_saved, left)] {
         if !names.is_empty() {
             out += &format!("{what}: {}\n", names.join(", "));
         }
@@ -90,18 +92,14 @@ pub fn format(body: &Converted) -> String {
 ///
 /// The name comes from the server: it must not lead to another folder, hide the file, or have a character that a URL or
 /// a file system takes for something else.
-fn svg(name: &str, download: impl Fn(&str) -> Result<Vec<u8>, Failure>) -> Result<Option<Vec<u8>>, Failure> {
+fn image(name: &str, download: impl Fn(&str) -> Result<Option<Vec<u8>>, Failure>) -> Result<Option<Vec<u8>>, Failure> {
     let is_bad = |c: char| c.is_control() || "/\\:*?\"<>|".contains(c);
-    let is_svg = name.to_ascii_lowercase().ends_with(".svg");
-    if !is_svg || name.starts_with('.') || name.contains(is_bad) || name.len() > 255 {
+    if !has_image_ending(name) || name.starts_with('.') || name.contains(is_bad) || name.len() > 255 {
         return Ok(None);
     }
     match download(name) {
-        Ok(content) => {
-            // The login page of a proxy is no image, though it can have a logo in SVG.
-            let is_image = |text: &str| text.split("<html").next().is_some_and(|start| start.contains("<svg"));
-            Ok(str::from_utf8(&content).is_ok_and(is_image).then_some(content))
-        }
+        // The login page of a proxy is no image.
+        Ok(content) => Ok(content.filter(|content| is_image(content))),
         Err(failure) if failure.code == Failure::NOT_FOUND => Ok(None),
         Err(failure) => Err(failure.and(&format!("the image {name} is missing, so nothing was saved"))),
     }
