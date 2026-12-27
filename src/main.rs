@@ -3,6 +3,7 @@ mod cli;
 mod confluence;
 mod http;
 mod jira;
+mod mermaid;
 mod parts;
 mod save;
 mod servers;

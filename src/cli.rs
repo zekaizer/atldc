@@ -35,12 +35,13 @@ Options:
                        refuses and lists the servers
   --part <N|all>       Which part of a long issue or page to print, 1 if not given; the output says how many there are
   --save <FILE.md>     With show: write the whole body of the page or description of the issue, in Markdown, to a new
-                       file instead of printing it, with its attached SVG, PNG, JPEG, GIF, WebP and BMP images beside it
+                       file instead of printing it, with its attached SVG, PNG, JPEG, GIF, WebP and BMP images beside it.
+                       An image that is alone in its paragraph and was drawn from a code block becomes that code block
   --limit <N>          Most results a search returns, 20 if not given
   --json               Print JSON instead of text, always in full
   --body-file <FILE>   Read the body from FILE, or from stdin with -. It is always Markdown: storage format and wiki markup
                        would show as plain text. SVG, PNG, JPEG, GIF, WebP and BMP files that it shows by a relative path
-                       are attached
+                       are attached. A ```mermaid block is attached as an image of the diagram
   -h, --help           Print help
   -V, --version        Print version
 

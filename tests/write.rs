@@ -832,6 +832,57 @@ fn an_image_that_is_shown_twice_is_attached_once() {
 }
 
 #[test]
+fn a_mermaid_block_is_attached_as_an_image() {
+    let block = "sequenceDiagram\n  앱->>서버: 로그인 & <b>\n";
+    let markdown = format!("# 흐름\n\n```mermaid\n{block}```\n\n```java\nlet a = 1;\n```\n");
+    for (args, path) in
+        [(&PAGE_COMMENT[..], "POST /rest/api/content"), (&ISSUE_COMMENT, "POST /rest/api/2/issue/PROJ-1/comment")]
+    {
+        let answer = |path: &str| (path == "/rest/api/content").then(|| ok(made("comment")));
+        let server = attaching(answer);
+        let body = drawn("mermaid", &markdown);
+        let out = run("mermaid", &lab(&server), &[&["write"], args, &[&body]].concat());
+        done(&out);
+        let sent = sent_to(&server, path).to_string();
+        let name = name_in("mermaid", &sent);
+        assert!(!sent.contains("sequenceDiagram") && sent.contains("let a = 1;"), "{sent}");
+        assert!(out.stdout.ends_with(&format!("\nattached: {name}\n")), "{}", out.stdout);
+        let [(attached, content)] = &files(&server)[..] else { panic!("not one file") };
+        assert_eq!(attached, name);
+        assert!(content.contains(">앱<") && content.contains(">서버<") && content.contains("로그인"), "{content}");
+        let source = dc_markup::source(content.as_bytes()).expect("source");
+        assert_eq!((source.info.as_str(), source.text.as_str()), ("mermaid", block));
+    }
+}
+
+#[test]
+fn a_mermaid_block_with_an_error_stays_code() {
+    let server = attaching(|_| None);
+    for (block, problem) in [
+        (
+            "flowchart LR\n  A --> B\n  B[c --> D\n",
+            "line 3 of the block: Diagram parse error (flowchart-v2): Unterminated node label (missing `]`)",
+        ),
+        (
+            "flowchart LR\n  A -->\n\n",
+            "line 2 of the block: Diagram parse error (flowchart-v2): unexpected end of input",
+        ),
+        ("flow\n", "no Mermaid diagram detected"),
+        ("", "no Mermaid diagram detected"),
+    ] {
+        let body = drawn("mermaid-error", &format!("```mermaid\n{block}```\n"));
+        let out = run("mermaid-error", &lab(&server), &[&["preview"], &PAGE[..], &[&body]].concat());
+        done(&out);
+        assert!(out.stdout.contains(&format!("mermaid block at line 1 not drawn: {problem}")), "{}", out.stdout);
+        assert!(
+            !out.stdout.contains("Attachments: ") && out.stdout.contains("<ac:structured-macro ac:name=\"code\">"),
+            "{}",
+            out.stdout
+        );
+    }
+}
+
+#[test]
 fn an_image_can_hold_what_would_end_the_request() {
     let drawing = svg(120).replace("<rect", "<title>--atldc-0-- --atldc-1</title><rect");
     drawn("boundary", "");

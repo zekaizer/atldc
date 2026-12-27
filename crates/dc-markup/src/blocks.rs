@@ -1,16 +1,17 @@
 //! Writes the model as Markdown, which `parse` reads as the same model.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
-use crate::Lost;
+use crate::diagram::Diagrams;
 use crate::markdown::{
     Line, Part, Piece, Role, Shape, document, fence, heading_names, item, join, like_anchors, line, note, other_sign,
     quote, table,
 };
 use crate::model::{Block, Cell, Inline, Kind, Source, Target, Task, lines, plain};
 use crate::read::relative_url;
+use crate::{Converted, Files, Lost};
 
-pub fn write(blocks: &[Block], file: &dyn Fn(&str) -> Option<String>, lost: &mut Lost) -> String {
+pub fn write(blocks: &[Block], file: Files<'_>, lost: Lost) -> Converted {
     let mut all = Vec::new();
     lines(blocks, &mut all);
     let headings = all.iter().filter(|(is_heading, _)| *is_heading).map(|(_, line)| plain(line).trim().to_owned());
@@ -23,15 +24,27 @@ pub fn write(blocks: &[Block], file: &dyn Fn(&str) -> Option<String>, lost: &mut
         *count += 1;
     }
     let has_notes = matches!(blocks.last(), Some(Block::Footnotes(_)));
-    let mut writer = Writer { file, names, has_notes, targets: HashSet::new(), like_anchors: Vec::new() };
+    let mut writer = Writer {
+        file,
+        files: BTreeSet::new(),
+        diagrams: Diagrams::new(file),
+        names,
+        has_notes,
+        targets: HashSet::new(),
+        like_anchors: Vec::new(),
+        lost,
+    };
     let text = document(&writer.blocks(blocks, Role::Paragraph));
-    let anchors = writer.like_anchors.iter().filter(|name| writer.targets.contains(*name));
-    anchors.for_each(|_| lost.add("text like an anchor"));
-    text
+    let Writer { files, diagrams, targets, like_anchors, mut lost, .. } = writer;
+    like_anchors.iter().filter(|name| targets.contains(*name)).for_each(|_| lost.add("text like an anchor"));
+    Converted { text, lost, files, as_code: diagrams.names }
 }
 
 struct Writer<'a> {
-    file: &'a dyn Fn(&str) -> Option<String>,
+    file: Files<'a>,
+    /// The names of the attached images whose files the text shows.
+    files: BTreeSet<String>,
+    diagrams: Diagrams<'a>,
     /// What a link to a heading needs, by what the heading says and how many earlier ones say the same.
     names: HashMap<(String, usize), String>,
     has_notes: bool,
@@ -39,6 +52,7 @@ struct Writer<'a> {
     targets: HashSet<String>,
     /// The names that texts have as anchors have them.
     like_anchors: Vec<String>,
+    lost: Lost,
 }
 
 impl Writer<'_> {
@@ -53,6 +67,7 @@ impl Writer<'_> {
 
     fn block(&mut self, parts: &mut Vec<Part>, block: &Block, role: Role) {
         let (shape, text) = match block {
+            Block::Paragraph(line) | Block::Plain(line) if let Some(text) = self.code_of(line) => (Shape::Code, text),
             Block::Paragraph(line) | Block::Plain(line) => {
                 (Shape::Paragraph, self.line(line, if parts.is_empty() { role } else { Role::Paragraph }))
             }
@@ -61,7 +76,9 @@ impl Writer<'_> {
                 let marks = "#".repeat(usize::from(*level));
                 (Shape::Heading, if line.is_empty() { line } else { format!("{marks} {line}") })
             }
-            Block::Code { language, text } => (Shape::Code, fence(language.as_deref().unwrap_or_default(), text)),
+            Block::Code { language, text } => {
+                (Shape::Code, fence(language.as_deref().unwrap_or_default(), &format!("{text}\n")))
+            }
             Block::Quote(blocks) => (Shape::Quote, quote(&join(&self.blocks(blocks, Role::Quote), false))),
             Block::Callout { kind, title, body } => {
                 let name = match kind {
@@ -103,6 +120,12 @@ impl Writer<'_> {
         if !text.is_empty() {
             parts.push(Part { shape, text });
         }
+    }
+
+    /// The code block for a paragraph that is only an image drawn from one.
+    fn code_of(&mut self, line: &[Inline]) -> Option<String> {
+        let [Inline::Image { from: Source::Attachment(name), alt, title, width }] = line else { return None };
+        self.diagrams.code(name, [alt, title], *width, &mut self.lost)
     }
 
     fn line(&mut self, inlines: &[Inline], role: Role) -> String {
@@ -147,7 +170,10 @@ impl Writer<'_> {
                     target: match from {
                         Source::Url(url) => url.clone(),
                         Source::Attachment(name) => match (self.file)(name) {
-                            Some(path) => relative_url(&path),
+                            Some(file) => {
+                                self.files.insert(name.clone());
+                                relative_url(&file.path)
+                            }
                             None => format!("attachment:{name}"),
                         },
                     },
@@ -183,14 +209,12 @@ fn add_list(parts: &mut Vec<Part>, is_ordered: bool, items: Vec<(String, Vec<Par
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
-
     use super::*;
     use crate::model::{Align, Style};
     use crate::parse::parse;
 
     fn write(blocks: &[Block]) -> String {
-        super::write(blocks, &|_| None, &mut Lost::default())
+        super::write(blocks, &|_| None, Lost::default()).text
     }
 
     /// A fixed sequence, so that each run has the same texts.
@@ -446,7 +470,8 @@ mod tests {
     fn assert_come_back(texts: impl Iterator<Item = Vec<Block>>) {
         let wrong = texts.filter_map(|blocks| {
             let markdown = write(&blocks);
-            let (again, ..) = parse(&markdown, &|_| None).unwrap_or_else(|problem| panic!("{problem}: {markdown}"));
+            let (again, ..) =
+                parse(&markdown, &|_| None, &|_| None).unwrap_or_else(|problem| panic!("{problem}: {markdown}"));
             let (mut want, mut got) = (String::new(), String::new());
             view(&blocks, "", &mut want);
             view(&again, "", &mut got);

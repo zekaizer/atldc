@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::mem::take;
 
 use quick_xml::Reader;
@@ -8,12 +8,13 @@ use quick_xml::events::{BytesStart, Event};
 use url::Url;
 use url::form_urlencoded::byte_serialize;
 
+use crate::diagram::Diagrams;
 use crate::markdown::{
     Line, Part, Piece, Role, Shape, document, fence, heading_names, item, join, like_anchors, line, note, other_sign,
     quote, table,
 };
 use crate::model::{Align, Style, pixels};
-use crate::{Converted, Lost};
+use crate::{Converted, Files, Lost};
 
 /// The Markdown of a Confluence page. An error is a body that is not well-formed, nested too deep or with too large tables.
 ///
@@ -21,18 +22,17 @@ use crate::{Converted, Lost};
 /// be a part of Markdown. What this cannot keep is in `lost`.
 ///
 /// `base` is the URL of the server. `space` is that of the page: a link that names none means this one.
-/// `file` gives the relative path of the file that has an image, by the name of the attachment, if there is such a file.
-pub fn storage_to_markdown(
-    storage: &str,
-    base: &Url,
-    space: &str,
-    file: &dyn Fn(&str) -> Option<String>,
-) -> Result<Converted, String> {
+///
+/// An image that is alone in a paragraph, and whose file has the code block that it is drawn from, is that code block.
+pub fn storage_to_markdown(storage: &str, base: &Url, space: &str, file: Files<'_>) -> Result<Converted, String> {
     let nodes = parse(storage)?;
     let new = || Writer {
         base,
         space,
         file,
+        files: HashMap::new(),
+        shown: BTreeSet::new(),
+        diagrams: Diagrams::new(file),
         names: HashMap::new(),
         headings: Vec::new(),
         anchors: HashMap::new(),
@@ -59,7 +59,7 @@ pub fn storage_to_markdown(
     if writer.has_too_many_cells {
         return Err(format!("the tables have more than {MOST_CELLS} cells"));
     }
-    let Writer { anchors, like_anchors, targets, mut lost, .. } = writer;
+    let Writer { shown, diagrams, anchors, like_anchors, targets, mut lost, .. } = writer;
     let count = |names: &HashMap<String, usize>, name: &String| names.get(name).copied().unwrap_or_default();
     for (name, macros) in &anchors {
         let kept = if targets.contains(name) { count(&like_anchors, name) } else { 0 };
@@ -69,7 +69,7 @@ pub fn storage_to_markdown(
         let new = count(&anchors, name)..count(&like_anchors, name);
         new.for_each(|_| lost.add("text like an anchor"));
     }
-    Ok(Converted { text, lost })
+    Ok(Converted { text, lost, files: shown, as_code: diagrams.names })
 }
 
 fn below(base: &Url, path: &[&str]) -> Url {
@@ -292,10 +292,15 @@ fn property<'e>(element: &'e Element, name: &str) -> Option<&'e str> {
     properties.find(|(known, _)| known.trim().eq_ignore_ascii_case(name)).map(|(_, value)| value)
 }
 
-struct Writer<'a> {
+struct Writer<'a, 'f> {
     base: &'a Url,
     space: &'a str,
-    file: &'a dyn Fn(&str) -> Option<String>,
+    file: Files<'f>,
+    /// The names of the attachments that have a file, by the URL of that.
+    files: HashMap<String, String>,
+    /// Those of `files` that the text shows as images.
+    shown: BTreeSet<String>,
+    diagrams: Diagrams<'f>,
     /// How links in Markdown name the headings, by the anchors that Confluence gives them.
     names: HashMap<String, String>,
     /// What the headings say, with `{#name}` for each anchor.
@@ -326,7 +331,7 @@ struct Writer<'a> {
     lost: Lost,
 }
 
-impl Writer<'_> {
+impl Writer<'_, '_> {
     fn page(&mut self, nodes: &[Node]) -> String {
         let (nodes, notes) = notes(nodes).unwrap_or((nodes, Vec::new()));
         self.notes = notes.len();
@@ -368,7 +373,12 @@ impl Writer<'_> {
 
     fn end_paragraph(&mut self, parts: &mut Vec<Part>, line: Line) {
         let pieces = finish(line);
-        if !pieces.is_empty() {
+        if let [Piece::Image { alt, title, width, target }] = &pieces[..]
+            && let Some(name) = self.files.get(target)
+            && let Some(text) = self.diagrams.code(name, [alt, title], *width, &mut self.lost)
+        {
+            parts.push(Part { shape: Shape::Code, text });
+        } else if !pieces.is_empty() {
             let role = if parts.is_empty() { self.role } else { Role::Paragraph };
             parts.push(Part { shape: Shape::Paragraph, text: self.written(&pieces, role) });
         }
@@ -380,6 +390,9 @@ impl Writer<'_> {
                 for name in like_anchors(text) {
                     *self.like_anchors.entry(name.to_owned()).or_default() += 1;
                 }
+            }
+            if let Piece::Image { target, .. } = piece {
+                self.shown.extend(self.files.get(target).cloned());
             }
         }
         line(pieces, role, self.notes > 0)
@@ -1069,9 +1082,12 @@ impl Writer<'_> {
     }
 
     /// The URL of the file with an image that is attached to this page.
-    fn image_file(&self, element: &Element) -> Option<String> {
+    fn image_file(&mut self, element: &Element) -> Option<String> {
         let attachment = element.child("ri:attachment").filter(|attachment| attachment.elements().next().is_none())?;
-        (self.file)(attachment.attribute("ri:filename")?).map(|path| relative_url(&path))
+        let name = attachment.attribute("ri:filename")?;
+        let path = relative_url(&(self.file)(name)?.path);
+        self.files.insert(path.clone(), name.to_owned());
+        Some(path)
     }
 
     fn macro_block(&mut self, parts: &mut Vec<Part>, element: &Element, name: &str) {
@@ -1240,7 +1256,7 @@ fn checkbox(task: &Element) -> &'static str {
 }
 
 fn code_block(language: &str, code: &str) -> Part {
-    Part { shape: Shape::Code, text: fence(language, &trimmed(code)) }
+    Part { shape: Shape::Code, text: fence(language, &format!("{}\n", trimmed(code))) }
 }
 
 /// Each line of code is code of its own.
@@ -1390,13 +1406,15 @@ fn trimmed(code: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{CodeBlock, File, with_source};
 
     fn convert(storage: &str) -> Result<Converted, String> {
         convert_with(storage, &|_| None)
     }
 
-    fn convert_with(storage: &str, file: &dyn Fn(&str) -> Option<String>) -> Result<Converted, String> {
-        storage_to_markdown(storage, &Url::parse("https://wiki.example.com/c").expect("URL"), "DEV", file)
+    fn convert_with(storage: &str, path: &dyn Fn(&str) -> Option<String>) -> Result<Converted, String> {
+        let file = |name: &str| path(name).map(|path| File { path, content: b"" });
+        storage_to_markdown(storage, &Url::parse("https://wiki.example.com/c").expect("URL"), "DEV", &file)
     }
 
     #[track_caller]
@@ -1940,6 +1958,75 @@ mod tests {
             "![](https://wiki.example.com/c/display/DEV/B#attachment:a.svg)![](https://x.y/a.svg)\
             [a.svg](attachment:a.svg)![](attachment:b.svg)"
         );
+    }
+
+    /// Each file is drawn from the block that is named like it, and has a title.
+    fn drawn(storage: &str) -> (String, String, Vec<String>) {
+        let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\"><title>T</title></svg>";
+        let block = |info: &str| CodeBlock { info: info.to_owned(), text: "a ``` b\n\n  c\n".to_owned() };
+        let a = with_source(svg, &block("a")).expect("SVG");
+        let b = with_source(svg, &block("b\\*&amp;`\nc")).expect("SVG");
+        let files = [("a", a.as_str()), ("b", &b), ("plain", svg), ("changed", &a.replace("T<", "U<"))];
+        let file = |name: &str| {
+            let (_, content) = files.iter().find(|(known, _)| *known == name)?;
+            Some(File { path: format!("{name}.svg"), content: content.as_bytes() })
+        };
+        let base = Url::parse("https://wiki.example.com/c").expect("URL");
+        let got = storage_to_markdown(storage, &base, "DEV", &file).expect("Markdown");
+        (got.text, got.lost.to_string(), got.files.into_iter().collect())
+    }
+
+    #[test]
+    fn an_image_with_a_code_block_is_one() {
+        let image =
+            |name: &str, more: &str| format!("<ac:image{more}><ri:attachment ri:filename=\"{name}\"/></ac:image>");
+        let a = image("a", "");
+        let check = |storage: &str, text: &str, lost: &str, files: &[&str]| {
+            let files = files.iter().map(|name| (*name).to_owned()).collect();
+            assert_eq!(drawn(storage), (text.to_owned(), lost.to_owned(), files), "{storage}");
+        };
+        let block = "````a\na ``` b\n\n  c\n````";
+        for storage in [format!("<p>{a}</p>"), a.clone(), format!("<div><p>{a}<br /></p> </div>")] {
+            check(&storage, block, "", &[]);
+        }
+        check(&format!("<p>x</p><p>{a}</p>{a}"), &format!("x\n\n{block}\n\n{block}"), "", &[]);
+        check(&image("b", ""), "~~~ b\\\\*&amp;amp;`&#10;c\na ``` b\n\n  c\n~~~", "", &[]);
+        let inside = block.replace("\n  c", "\n    c").replace("\na", "\n  a").replace("\n````", "\n  ````");
+        check(
+            &format!("<ul><li>x<p>{a}</p></li><li>{a}</li></ul>"),
+            &format!("- x\n  {inside}\n-\n  {inside}"),
+            "",
+            &[],
+        );
+
+        for (more, lost) in [
+            (" ac:width=\"40\" ac:alt=\"T\"", ""),
+            (" ac:width=\"50\"", "image size"),
+            (" ac:alt=\"U\"", "image text"),
+            (" ac:title=\"T\"", "image text"),
+            (" ac:align=\"center\"", "image layout"),
+        ] {
+            check(&image("a", more), block, lost, &[]);
+        }
+
+        check(&format!("<p>x {a}</p>"), "x ![](a.svg)", "", &["a"]);
+        check(&format!("<p>{a}{a}</p>"), "![](a.svg)![](a.svg)", "", &["a"]);
+        check(
+            &format!("<table><tr><td>{a}</td></tr></table>{a}"),
+            &format!("|  |\n| --- |\n| ![](a.svg) |\n\n{block}"),
+            "",
+            &["a"],
+        );
+        check(&format!("<p><a href=\"https://x.y/\">{a}</a></p>"), "[![](a.svg)](https://x.y/)", "", &["a"]);
+        for name in ["plain", "changed"] {
+            check(&image(name, ""), &format!("![]({name}.svg)"), "", &[name]);
+        }
+        // This page does not have the file, or not as an image.
+        check(&image("other", ""), "![](attachment:other)", "", &[]);
+        check("<ac:link><ri:attachment ri:filename=\"a\"/></ac:link>", "[a](attachment:a)", "", &[]);
+        // Code does not show the image.
+        let link = format!("<ac:link ac:anchor=\"x\"><ac:link-body>{a}</ac:link-body></ac:link>");
+        check(&format!("<pre>a {link} b</pre>"), "```\na  b\n```", "link in code", &[]);
     }
 
     fn anchor(name: &str) -> String {

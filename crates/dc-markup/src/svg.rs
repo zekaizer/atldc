@@ -11,9 +11,13 @@ use quick_xml::{Error, Reader};
 
 use crate::model::pixels;
 use crate::raster::kind;
+use crate::source::{CodeBlock, with_source};
 
 const SVG: &str = "http://www.w3.org/2000/svg";
 const XLINK: &str = "http://www.w3.org/1999/xlink";
+
+/// The ending and the media type.
+const FILE: (&str, &str) = ("svg", "image/svg+xml");
 
 const SPACE: [char; 4] = [' ', '\t', '\r', '\n'];
 
@@ -92,8 +96,15 @@ impl Drawing {
             width: Some(document.width.unwrap_or(300)),
             title: document.title.unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" "),
             lost: lost.iter().filter(|(is_lost, _)| *is_lost).map(|(_, what)| *what).collect(),
-            ..Drawing::file(content.into_bytes(), stem, ("svg", "image/svg+xml"))
+            ..Drawing::file(content.into_bytes(), stem, FILE)
         })
+    }
+
+    /// `svg` is what `block` looks like, and gets it as its source.
+    pub fn of_code(svg: &str, block: &CodeBlock, stem: &str) -> Option<Drawing> {
+        let Drawing { content, width, title, lost, .. } = Drawing::new(svg, stem)?;
+        let content = with_source(str::from_utf8(&content).ok()?, block)?.into_bytes();
+        Some(Drawing { width, title, lost, ..Drawing::file(content, stem, FILE) })
     }
 
     /// The image that a file has, whatever its name. `None` is a file that is none.

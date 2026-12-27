@@ -8,15 +8,19 @@ use std::mem;
 
 use crate::model::{Block, Cell, Inline, Kind, Source, Style, Target, lines, plain};
 use crate::parse::parse;
-use crate::{Body, Image, Lost};
+use crate::{Body, Draw, Image, Lost};
 
 /// A Jira description or comment in wiki markup. An error is Markdown that is nested too deep.
 ///
 /// No text becomes a macro, a link or a format.
 ///
-/// `file` is as for `markdown_to_storage`.
-pub fn markdown_to_wiki(markdown: &str, file: &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<Body, String> {
-    let (blocks, lost, images) = parse(markdown, file)?;
+/// `file` and `draw` are as for `markdown_to_storage`.
+pub fn markdown_to_wiki(
+    markdown: &str,
+    file: &dyn Fn(&str) -> Option<Vec<u8>>,
+    draw: Draw<'_>,
+) -> Result<Body, String> {
+    let (blocks, lost, images) = parse(markdown, file, draw)?;
     Ok(write(blocks, lost, images))
 }
 

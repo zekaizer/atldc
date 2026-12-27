@@ -3,7 +3,7 @@
 use std::borrow::Borrow;
 use std::path::Path;
 
-use dc_markup::{Body, Image, Lost, markdown_to_storage, markdown_to_wiki};
+use dc_markup::{Body, Draw, Image, Lost, markdown_to_storage, markdown_to_wiki};
 use serde_json::{Value, json};
 use url::Url;
 
@@ -11,7 +11,7 @@ use crate::cli::{Change, ChangeIssue, ChangePage};
 use crate::http::{Client, Failure, Post};
 use crate::parts::Output;
 use crate::servers::Selected;
-use crate::{confluence, jira};
+use crate::{confluence, jira, mermaid};
 
 /// Sends the change. Without a client, shows what would be sent.
 pub fn run(change: &Change, server: &Selected<'_>, client: Option<&Client<'_>>, json: bool) -> Result<Output, Failure> {
@@ -73,7 +73,7 @@ pub fn run(change: &Change, server: &Selected<'_>, client: Option<&Client<'_>>, 
     }
 }
 
-type Convert = fn(&str, &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<Body, String>;
+type Convert = fn(&str, &dyn Fn(&str) -> Option<Vec<u8>>, Draw<'_>) -> Result<Body, String>;
 
 /// The body in `file`, or in stdin for `-`, in the format of the server. The images that it shows by a relative path are
 /// beside `file`, or in the working directory.
@@ -86,7 +86,8 @@ fn read(file: &Path, convert: Convert) -> Result<Body, Failure> {
     let markdown = markdown.map_err(|e| Failure::refused(format!("cannot read {name}: {e}")))?;
     let dir = file.parent().unwrap_or(Path::new(""));
     let file = |path: &str| std::fs::read(dir.join(path)).ok();
-    let body = convert(&markdown, &file).map_err(|e| Failure::refused(format!("cannot convert {name}: {e}")))?;
+    let body = convert(&markdown, &file, &mermaid::draw)
+        .map_err(|e| Failure::refused(format!("cannot convert {name}: {e}")))?;
     if body.text.trim().is_empty() {
         return Err(Failure::refused(format!("the body from {name} is empty")));
     }

@@ -106,7 +106,8 @@ fn has_unknown_entity(text: &str) -> bool {
         !name.is_empty()
             && name.chars().all(|c| c.is_ascii_alphanumeric())
             && resolve_html5_entity(name).is_none()
-            && markdown_to_storage(&format!("&{name};"), &|_| None).is_ok_and(|body| !body.text.contains('&'))
+            && markdown_to_storage(&format!("&{name};"), &|_| None, &|_| None)
+                .is_ok_and(|body| !body.text.contains('&'))
     })
 }
 

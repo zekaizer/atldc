@@ -3,29 +3,50 @@
 //! Text in, text out: no network, no files, no clock. The same input gives the same output.
 
 mod blocks;
+mod diagram;
 mod markdown;
 mod model;
 mod parse;
 mod raster;
 mod read;
+mod source;
 mod storage;
 mod svg;
 mod wiki;
 mod wiki_read;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 pub use raster::has_image_ending;
 pub use read::storage_to_markdown;
+pub use source::{CodeBlock, source, with_source};
 pub use storage::markdown_to_storage;
 pub use svg::is_image;
 pub use wiki::markdown_to_wiki;
 pub use wiki_read::wiki_to_markdown;
 
+/// Draws a code block as an SVG file. `None` is one of a language that this does not draw, and an error says why it cannot
+/// draw this one.
+pub type Draw<'a> = &'a dyn Fn(&CodeBlock) -> Option<Result<String, String>>;
+
+/// Gives the file that has an attached image by the name of the attachment, if there is such a file.
+pub type Files<'a> = &'a dyn Fn(&str) -> Option<File<'a>>;
+
+pub struct File<'a> {
+    /// From the folder of the Markdown.
+    pub path: String,
+    pub content: &'a [u8],
+}
+
 pub struct Converted {
     pub text: String,
     pub lost: Lost,
+    /// The names of the attached images whose files the text shows.
+    pub files: BTreeSet<String>,
+    /// The names of the attached images that the text has as the code blocks that they are drawn from. One that the text
+    /// also has as an image is in `files` too.
+    pub as_code: BTreeSet<String>,
 }
 
 /// A body in the format of a server.

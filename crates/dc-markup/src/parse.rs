@@ -15,7 +15,7 @@ use quick_xml::events::attributes::Attributes;
 use crate::model::{Align, Block, Cell, Inline, Kind, Source, Style, Target, Task, pixels, plain};
 use crate::raster::has_image_ending;
 use crate::svg::{Cut, Drawing, Start, cut, percent_decoded};
-use crate::{Image, Lost};
+use crate::{CodeBlock, Draw, Image, Lost};
 
 const LEVELS: usize = 200;
 
@@ -40,7 +40,11 @@ const EMPTY: &str = "area base br col embed hr img input link meta source track 
 /// An error is a text that is nested too deep. `file` gives the content of an image file by its relative path.
 ///
 /// The images are those that the blocks have as attachments.
-pub fn parse(markdown: &str, file: &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<(Vec<Block>, Lost, Vec<Image>), String> {
+pub fn parse(
+    markdown: &str,
+    file: &dyn Fn(&str) -> Option<Vec<u8>>,
+    draw: Draw<'_>,
+) -> Result<(Vec<Block>, Lost, Vec<Image>), String> {
     let too_deep = || Err(format!("the Markdown is nested deeper than {LEVELS} levels"));
     let mut source = markdown.replace("\r\n", "\n").replace('\r', "\n");
     let mark = free_mark(&source);
@@ -60,8 +64,10 @@ pub fn parse(markdown: &str, file: &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<(
     if depth(root) > LEVELS {
         return too_deep();
     }
-    let lines = source.split('\n').collect();
-    let mut first = Parser { lines, mark, cuts, files: Files(file), ..Parser::default() };
+    let lines: Vec<_> = source.split('\n').collect();
+    let line_numbers = line_numbers(&lines, &mark, &cuts);
+    let mut first =
+        Parser { lines, line_numbers, mark, cuts, files: Files(file), draw: Drawer(draw), ..Parser::default() };
     for node in root.descendants() {
         if let NodeValue::Link(link) | NodeValue::Image(link) = &node.data().value {
             first.linked.extend(link.url.strip_prefix('#').map(str::to_owned));
@@ -72,9 +78,22 @@ pub fn parse(markdown: &str, file: &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<(
     if first.too_deep {
         return too_deep();
     }
-    let Parser { lines, linked, found: targets, mark, cuts, files, drawings, .. } = first;
+    let Parser { lines, line_numbers, linked, found: targets, mark, cuts, files, drawings, draw, drawn, .. } = first;
     let references = references(root);
-    let mut parser = Parser { lines, references, linked, targets, mark, cuts, files, drawings, ..Parser::default() };
+    let mut parser = Parser {
+        lines,
+        line_numbers,
+        references,
+        linked,
+        targets,
+        mark,
+        cuts,
+        files,
+        drawings,
+        draw,
+        drawn,
+        ..Parser::default()
+    };
     let blocks = parser.document(root);
     Ok((blocks, parser.lost, parser.images))
 }
@@ -428,6 +447,20 @@ impl Content {
     }
 }
 
+/// Where each line starts in the text that `cuts` were taken out of, from 1.
+fn line_numbers(lines: &[&str], mark: &str, cuts: &[Cut]) -> Vec<usize> {
+    let breaks = |part: &str| {
+        let number = part.split(':').next().and_then(|number| number.parse::<usize>().ok());
+        number.and_then(|number| cuts.get(number)).map_or(0, |cut| cut.source.matches('\n').count())
+    };
+    let next = |number: &mut usize, line: &&str| {
+        let start = *number;
+        *number += 1 + line.split(mark).skip(1).map(breaks).sum::<usize>();
+        Some(start)
+    };
+    lines.iter().scan(1, next).collect()
+}
+
 struct Files<'s>(&'s dyn Fn(&str) -> Option<Vec<u8>>);
 
 impl Default for Files<'_> {
@@ -436,9 +469,19 @@ impl Default for Files<'_> {
     }
 }
 
+struct Drawer<'s>(Draw<'s>);
+
+impl Default for Drawer<'_> {
+    fn default() -> Self {
+        Drawer(&|_| None)
+    }
+}
+
 #[derive(Default)]
 struct Parser<'s> {
     lines: Vec<&'s str>,
+    /// Where each of `lines` starts in the text before `cut`, from 1.
+    line_numbers: Vec<usize>,
     /// The labels of links whose definition was not read yet.
     references: HashSet<String>,
     /// What the links into the text name.
@@ -460,6 +503,11 @@ struct Parser<'s> {
     files: Files<'s>,
     /// The images in files and URLs, by path or URL. An error is what is lost instead.
     drawings: HashMap<String, Result<Rc<Drawing>, String>>,
+    draw: Drawer<'s>,
+    /// What `draw` made of each code block.
+    drawn: HashMap<CodeBlock, Option<Result<Rc<Drawing>, String>>>,
+    /// The names of the images of code blocks.
+    diagrams: HashSet<String>,
     images: Vec<Image>,
     /// The names of `images` by the hash of the content.
     image_names: HashMap<u64, String>,
@@ -682,7 +730,14 @@ impl Parser<'_> {
                 self.heading(plain(&line).trim());
                 Block::Heading(heading.level, line)
             }
-            NodeValue::CodeBlock(code) => self.code(code),
+            NodeValue::CodeBlock(code) => match self.code(code, node.data().sourcepos.start.line) {
+                Ok(drawing) => {
+                    self.cut_out(&drawing, content);
+                    self.diagrams.extend(self.image_names.get(&drawing.hash).cloned());
+                    return content.end_line(Place::Loose);
+                }
+                Err(block) => block,
+            },
             NodeValue::BlockQuote => Block::Quote(self.blocks(node, Place::Loose)),
             NodeValue::Callout(callout) => self.callout(node, callout),
             NodeValue::List(list) => self.list(node, list),
@@ -713,14 +768,35 @@ impl Parser<'_> {
         *earlier += 1;
     }
 
-    fn code(&mut self, code: &NodeCodeBlock) -> Block {
-        let info = code.info.trim();
-        let (language, rest) = info.split_once(|c: char| c == ',' || c.is_whitespace()).unwrap_or((info, ""));
-        if !rest.is_empty() {
+    /// Whether a paragraph is the image of a code block, which is no line of text.
+    fn is_diagram(&self, line: &[Inline]) -> bool {
+        matches!(line, [Inline::Image { from: Source::Attachment(name), .. }] if self.diagrams.contains(name))
+    }
+
+    /// The image of a code block that starts at `line`, or else the block.
+    fn code(&mut self, code: &NodeCodeBlock, line: usize) -> Result<Rc<Drawing>, Block> {
+        let block = CodeBlock { info: self.clean(&code.info).trim().to_owned(), text: self.clean(&code.literal) };
+        let language = block.language().to_owned();
+        if language.len() < block.info.len() {
             self.lost.add("code block option");
         }
-        let text = code.literal.strip_suffix('\n').unwrap_or(&code.literal);
-        Block::Code { language: (!language.is_empty()).then(|| self.clean(language)), text: self.clean(text) }
+        let drawn = self.drawn.get(&block).cloned().unwrap_or_else(|| {
+            let drawing = |svg: String| Drawing::of_code(&svg, &block, &stem(&language)).map(Rc::new);
+            let drawn = (self.draw.0)(&block);
+            let drawn = drawn.map(|svg| drawing(svg?).ok_or_else(|| "broken SVG".to_owned()));
+            self.drawn.insert(block.clone(), drawn.clone());
+            drawn
+        });
+        match drawn {
+            Some(Ok(drawing)) => return Ok(drawing),
+            Some(Err(problem)) => {
+                let line = self.line_numbers.get(line - 1).copied().unwrap_or_default();
+                self.lost.add(&format!("{language} block at line {line} not drawn: {problem}"));
+            }
+            None => {}
+        }
+        let text = block.text.strip_suffix('\n').unwrap_or(&block.text).to_owned();
+        Err(Block::Code { language: (!language.is_empty()).then_some(language), text })
     }
 
     fn callout(&mut self, node: Node<'_>, callout: &NodeCallout) -> Block {
@@ -735,7 +811,9 @@ impl Parser<'_> {
         let mut title = Vec::new();
         if let Some(node) = node.first_child().filter(is_title) {
             body = self.blocks(node, Place::Loose);
-            if let [Block::Paragraph(line)] = &mut body[..] {
+            if let [Block::Paragraph(line)] = &mut body[..]
+                && !self.is_diagram(line)
+            {
                 title = take(line);
                 body.clear();
             }
@@ -763,6 +841,7 @@ impl Parser<'_> {
             if let Some(Block::Paragraph(first)) = inside.first_mut()
                 && body.is_empty()
                 && below == Some(start.line + 1)
+                && !self.is_diagram(first)
             {
                 line.push(Inline::Break);
                 line.append(first);
@@ -806,7 +885,7 @@ impl Parser<'_> {
                 self.lost.add("checkbox");
                 let sign = Inline::Text(if done { "☑ " } else { "☐ " }.to_owned());
                 match body.first_mut() {
-                    Some(Block::Paragraph(line) | Block::Plain(line)) => line.insert(0, sign),
+                    Some(Block::Paragraph(line) | Block::Plain(line)) if !self.is_diagram(line) => line.insert(0, sign),
                     _ => body.insert(0, Block::Plain(vec![sign])),
                 }
             }

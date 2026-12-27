@@ -12,17 +12,17 @@ use crate::model::{Block, Cell, Inline, Kind, Source, Style, Target, Task, pixel
 use crate::parse::decode;
 use crate::svg::percent_decoded;
 use crate::wiki::{COLOURS, IMAGES};
-use crate::{Converted, Lost};
+use crate::{Converted, Files, Lost};
 
 /// The Markdown of a Jira description or comment.
 ///
-/// `attachments` are the names of those that the issue has: `[^a-z]` is a link only if one is called `a-z`. `file` gives
-/// the relative path of the file that has an attached image, by its name. The others stay attachments.
+/// `attachments` are the names of those that the issue has: `[^a-z]` is a link only if one is called `a-z`. `file` is as
+/// for `storage_to_markdown`.
 ///
 /// No text becomes a format or a link. A tag that the server does not know, such as `{status}`, is text, as the server
 /// shows it, but a macro of another server if it has a line of its own or a parameter. An icon becomes a character, and
 /// the one in `f(x)` stays text, although the server shows it.
-pub fn wiki_to_markdown(wiki: &str, attachments: &[&str], file: &dyn Fn(&str) -> Option<String>) -> Converted {
+pub fn wiki_to_markdown(wiki: &str, attachments: &[&str], file: Files<'_>) -> Converted {
     let mut lost = Lost::default();
     let is_bad = |c: char| (c.is_control() && !matches!(c, '\t' | '\n')) || matches!(c, '\u{fffe}' | '\u{ffff}');
     let wiki = wiki.replace("\r\n", "\n").replace('\r', "\n");
@@ -33,8 +33,7 @@ pub fn wiki_to_markdown(wiki: &str, attachments: &[&str], file: &dyn Fn(&str) ->
     let mut blocks = reader.body(0, text.len());
     footnotes(&mut blocks);
     targets(&mut blocks, &mut reader.lost);
-    let text = blocks::write(&blocks, file, &mut reader.lost);
-    Converted { text, lost: reader.lost }
+    blocks::write(&blocks, file, reader.lost)
 }
 
 /// How deep the macros and, in each of them, the lists can be in each other. `parse` accepts what comes out.

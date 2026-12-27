@@ -5,15 +5,20 @@ use std::mem::take;
 
 use crate::model::{Align, Block, Cell, Inline, Kind, Source, Style, Target, plain};
 use crate::parse::parse;
-use crate::{Body, Lost};
+use crate::{Body, Draw, Lost};
 
 /// The body of a Confluence page or comment in storage format. An error is Markdown that is nested too deep.
 ///
 /// The result is well-formed whatever the text, and no text becomes a macro.
 ///
 /// `file` gives the content of an image file that the Markdown shows by a relative path, if there is such a file.
-pub fn markdown_to_storage(markdown: &str, file: &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<Body, String> {
-    let (blocks, lost, mut images) = parse(markdown, file)?;
+/// A code block that `draw` draws is an image that has the code block in it, as `docs/svg-source.md` says.
+pub fn markdown_to_storage(
+    markdown: &str,
+    file: &dyn Fn(&str) -> Option<Vec<u8>>,
+    draw: Draw<'_>,
+) -> Result<Body, String> {
+    let (blocks, lost, mut images) = parse(markdown, file, draw)?;
     let mut writer =
         Writer { text: String::new(), tasks: 0, attachments: HashSet::new(), unplaced: HashSet::new(), lost };
     writer.blocks(&blocks);

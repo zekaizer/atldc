@@ -4,8 +4,9 @@ mod common;
 
 use std::time::Duration;
 
-use dc_markup::{Converted, markdown_to_wiki, wiki_to_markdown};
+use dc_markup::{CodeBlock, Converted, File, markdown_to_wiki, storage_to_markdown, wiki_to_markdown, with_source};
 use serde::Deserialize;
+use url::Url;
 
 use common::time;
 
@@ -24,17 +25,69 @@ fn convert(wiki: &str) -> Converted {
 #[test]
 fn images_that_have_a_file() {
     let wiki = "!구조 도 (1).svg|width=300,alt=a! !b.svg! [^구조 도 (1).svg] !https://x.y/구조 도 (1).svg!";
-    let markdown =
-        wiki_to_markdown(wiki, &["구조 도 (1).svg"], &|name| name.starts_with('구').then(|| format!("img/{name}")))
-            .text;
+    let markdown = wiki_to_markdown(wiki, &["구조 도 (1).svg"], &|name| {
+        name.starts_with('구').then(|| File { path: format!("img/{name}"), content: b"" })
+    })
+    .text;
     let expected =
         "![a|300](<img/구조 도 (1).svg>) ![](attachment:b.svg) [구조 도 (1).svg](<attachment:구조 도 (1).svg>)";
     assert!(markdown.starts_with(expected), "{markdown}");
 }
 
+#[test]
+fn an_image_with_a_code_block_is_one() {
+    let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\"/>";
+    let block = CodeBlock { info: "dot x".to_owned(), text: "a -> b\n".to_owned() };
+    let svg = with_source(svg, &block).expect("SVG");
+    let file = |name: &str| (name == "a.svg").then(|| File { path: name.to_owned(), content: svg.as_bytes() });
+    let block = "```dot x\na -> b\n```";
+    for (wiki, markdown, lost, is_file) in [
+        ("!a.svg!", block, "", false),
+        ("x\n\n !a.svg|width=40! \n\ny", &format!("x\n\n{block}\n\ny"), "", false),
+        ("!a.svg|width=30,alt=z!", block, "image size, image text", false),
+        ("* !a.svg!", "-\n  ```dot x\n  a -> b\n  ```", "", false),
+        ("{quote}\n!a.svg!\n{quote}", "> ```dot x\n> a -> b\n> ```", "", false),
+        ("x !a.svg!", "x ![](a.svg)", "", true),
+        ("|!a.svg!|", "|  |\n| --- |\n| ![](a.svg) |", "", true),
+        ("!b.svg!", "![](attachment:b.svg)", "", false),
+    ] {
+        let got = wiki_to_markdown(wiki, &["a.svg", "b.svg"], &file);
+        let files: Vec<_> = got.files.iter().map(String::as_str).collect();
+        let expected: &[&str] = if is_file { &["a.svg"] } else { &[] };
+        assert_eq!((&*got.text, &*got.lost.to_string(), &files[..]), (markdown, lost, expected), "{wiki}");
+    }
+}
+
+/// A server can send a short text that shows a large image many times.
+#[test]
+fn an_image_that_is_shown_often() {
+    let base = Url::parse("https://wiki.example.com").expect("URL");
+    let block = CodeBlock { info: "dot".to_owned(), text: "a -> b\n".repeat(20_000) };
+    let small = "<svg xmlns=\"http://www.w3.org/2000/svg\"/>";
+    let large = small.replace("/>", &format!(">{}</svg>", "<path d=\"M10 20h100\"/>".repeat(50_000)));
+    let with_source = with_source(small, &block).expect("SVG");
+    for (svg, is_code) in [(&with_source, true), (&large, false)] {
+        let file = |name: &str| Some(File { path: name.to_owned(), content: svg.as_bytes() });
+        let wiki = "!a.svg!\n\n".repeat(1000);
+        let storage = "<p><ac:image><ri:attachment ri:filename=\"a.svg\"/></ac:image></p>".repeat(1000);
+        let read_wiki = || wiki_to_markdown(&wiki, &["a.svg"], &file);
+        let read_storage = || storage_to_markdown(&storage, &base, "DEV", &file).expect("Markdown");
+        for read in [&read_wiki as &dyn Fn() -> Converted, &read_storage] {
+            let mut got = None;
+            let time = time(|| got = Some(read()));
+            assert!(time < Duration::from_secs(5), "takes {time:?}");
+            let Some(Converted { text, files, as_code, .. }) = got else { panic!("no text") };
+            assert!(text.len() < 1_100_000, "{} bytes", text.len());
+            assert_eq!(text.matches("```dot").count(), if is_code { 7 } else { 0 });
+            assert_eq!(text.matches("![](a.svg)").count(), if is_code { 993 } else { 1000 });
+            assert_eq!((files.len(), as_code.len()), (1, usize::from(is_code)));
+        }
+    }
+}
+
 /// Also shows that no text of a server names a file of the computer.
 fn to_wiki(markdown: &str) -> String {
-    markdown_to_wiki(markdown, &|path| panic!("attaches {path}: {markdown}"))
+    markdown_to_wiki(markdown, &|path| panic!("attaches {path}: {markdown}"), &|_| None)
         .unwrap_or_else(|problem| panic!("{problem}: {markdown}"))
         .text
 }

@@ -98,4 +98,7 @@ atldc read page show https://wiki.example.com/display/DEV/Notes --save notes.md
 atldc preview page create --space DEV --title "Notes" --body-file notes.md --server corp
 ```
 
+A ` ```mermaid ` block becomes an image of the diagram on the server, and `--save` turns that image back into
+the block. The image keeps the source in the form of [docs/svg-source.md](docs/svg-source.md).
+
 `preview` shows what `write` would send. `atldc --help` lists every command and option.
