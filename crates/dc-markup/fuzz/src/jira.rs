@@ -24,7 +24,7 @@ fn read(wiki: &str, attachments: &[&str]) -> (String, String) {
 /// The markup that the Markdown of an issue gives. No issue may name a file of the one who reads it, and nothing that the
 /// reader makes is nested too deep.
 fn write(markdown: &str) -> Body {
-    markdown_to_wiki(markdown, &|path| panic!("an issue asks for the file {path:?}\n{markdown}"))
+    markdown_to_wiki(markdown, &|path| panic!("an issue asks for the file {path:?}\n{markdown}"), &|_| None)
         .unwrap_or_else(|problem| panic!("{problem}\n{markdown}"))
 }
 
@@ -40,7 +40,7 @@ pub fn is_read(wiki: &str) {
 
     let ask = |path: &str| panic!("an issue asks for the file {path:?}\n{}", context());
     let Body { text: body, lost: more, .. } =
-        markdown_to_storage(&markdown, &ask).unwrap_or_else(|problem| panic!("{problem}\n{}", context()));
+        markdown_to_storage(&markdown, &ask, &|_| None).unwrap_or_else(|problem| panic!("{problem}\n{}", context()));
     let more = more.to_string();
     // The writer of pages names what is no address and no attachment, and an image that is not of the web.
     let is_local = |lost: &str| ["relative link", "image ", "data image"].iter().any(|name| lost.starts_with(name));
@@ -133,7 +133,7 @@ pub fn files_stay(wiki: &str) {
         asked.borrow_mut().insert(path.to_owned());
         file(path)
     };
-    let body = markdown_to_wiki(&markdown, &ask).unwrap_or_else(|e| panic!("{e}\n{wiki}\n---\n{markdown}"));
+    let body = markdown_to_wiki(&markdown, &ask, &|_| None).unwrap_or_else(|e| panic!("{e}\n{wiki}\n---\n{markdown}"));
     let (given, asked) = (given.into_inner(), asked.into_inner());
     // The parser drops a note that only the note itself refers to, with the images in it.
     let is_right = given == asked || asked.is_subset(&given) && body.lost.to_string().contains("unused footnote");
@@ -142,7 +142,7 @@ pub fn files_stay(wiki: &str) {
 
 /// Markdown to wiki markup.
 pub fn is_written(markdown: &str) {
-    let Body { text: wiki, lost, images } = match markdown_to_wiki(markdown, &file) {
+    let Body { text: wiki, lost, images } = match markdown_to_wiki(markdown, &file, &|_| None) {
         Ok(body) => body,
         Err(problem) => {
             assert!(problem.contains("nested deeper"), "{problem}\n{markdown}");
@@ -193,7 +193,7 @@ pub fn is_written(markdown: &str) {
 
 /// What the Markdown is as the body of a page.
 fn body_of(markdown: &str) -> Vec<Node> {
-    let body = markdown_to_storage(markdown, &file).unwrap_or_else(|e| panic!("{e}\n{markdown}")).text;
+    let body = markdown_to_storage(markdown, &file, &|_| None).unwrap_or_else(|e| panic!("{e}\n{markdown}")).text;
     strict(&body).unwrap_or_else(|e| panic!("not well-formed, {e}\n{markdown}\n{body}"))
 }
 

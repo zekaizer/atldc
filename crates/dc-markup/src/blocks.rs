@@ -446,7 +446,8 @@ mod tests {
     fn assert_come_back(texts: impl Iterator<Item = Vec<Block>>) {
         let wrong = texts.filter_map(|blocks| {
             let markdown = write(&blocks);
-            let (again, ..) = parse(&markdown, &|_| None).unwrap_or_else(|problem| panic!("{problem}: {markdown}"));
+            let (again, ..) =
+                parse(&markdown, &|_| None, &|_| None).unwrap_or_else(|problem| panic!("{problem}: {markdown}"));
             let (mut want, mut got) = (String::new(), String::new());
             view(&blocks, "", &mut want);
             view(&again, "", &mut got);

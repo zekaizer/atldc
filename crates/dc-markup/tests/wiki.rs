@@ -24,7 +24,7 @@ fn every_form_has_its_wiki_markup() {
     let cases: Vec<Case> = serde_json::from_str(include_str!("wiki.json")).expect("cases");
     let mut wrong = String::new();
     for case in &cases {
-        let got = markdown_to_wiki(&case.markdown, &|_| None).expect("wiki markup");
+        let got = markdown_to_wiki(&case.markdown, &|_| None, &|_| None).expect("wiki markup");
         if (&got.text, got.lost.to_string()) != (&case.wiki, case.lost.clone()) {
             let Case { name, wiki, lost, .. } = case;
             wrong += &format!(
@@ -39,9 +39,11 @@ fn every_form_has_its_wiki_markup() {
 #[test]
 fn an_svg_is_an_image_to_attach() {
     let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="120"><title>구조</title></svg>"#;
-    let body = markdown_to_wiki(&format!("앞 {svg}\n\n| ![\\|50](①.svg) |\n|---|"), &|path| {
-        (path == "①.svg").then(|| svg.replace("구조", "표").into_bytes())
-    });
+    let body = markdown_to_wiki(
+        &format!("앞 {svg}\n\n| ![\\|50](①.svg) |\n|---|"),
+        &|path| (path == "①.svg").then(|| svg.replace("구조", "표").into_bytes()),
+        &|_| None,
+    );
     let body = body.expect("wiki markup");
     let names: Vec<_> = body.images.iter().map(|image| image.name.as_str()).collect();
     let [first, second] = names[..] else { panic!("{names:?}") };
@@ -54,7 +56,7 @@ fn an_svg_is_an_image_to_attach() {
 #[test]
 fn an_svg_that_the_text_does_not_show_is_not_attached() {
     let markdown = "> [!info] a <svg xmlns=\"http://www.w3.org/2000/svg\"><title>b</title></svg>\n> c";
-    let body = markdown_to_wiki(markdown, &|_| None).expect("wiki markup");
+    let body = markdown_to_wiki(markdown, &|_| None, &|_| None).expect("wiki markup");
     assert_eq!((body.images.len(), body.lost.to_string().as_str()), (0, "title format"), "{}", body.text);
 }
 
@@ -144,8 +146,8 @@ fn awkward_pieces_make_no_macro() {
             for length in 0..8 {
                 let mut markdown = format!("{first}{second}");
                 (0..length).for_each(|_| markdown += next());
-                let wiki = markdown_to_wiki(&markdown, &|_| None).expect("wiki markup").text;
-                assert_eq!(wiki, markdown_to_wiki(&markdown, &|_| None).expect("wiki markup").text);
+                let wiki = markdown_to_wiki(&markdown, &|_| None, &|_| None).expect("wiki markup").text;
+                assert_eq!(wiki, markdown_to_wiki(&markdown, &|_| None, &|_| None).expect("wiki markup").text);
                 no_macro(&wiki);
             }
         }
@@ -154,7 +156,7 @@ fn awkward_pieces_make_no_macro() {
 
 #[test]
 fn a_long_line_takes_no_longer_than_its_length() {
-    let time = |markdown: &str| time(|| drop(markdown_to_wiki(markdown, &|_| None).expect("wiki markup")));
+    let time = |markdown: &str| time(|| drop(markdown_to_wiki(markdown, &|_| None, &|_| None).expect("wiki markup")));
     for piece in [
         "a",
         "*",

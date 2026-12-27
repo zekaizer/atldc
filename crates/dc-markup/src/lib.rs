@@ -25,6 +25,10 @@ pub use svg::is_image;
 pub use wiki::markdown_to_wiki;
 pub use wiki_read::wiki_to_markdown;
 
+/// Draws a code block as an SVG file. `None` is one of a language that this does not draw, and an error says why it cannot
+/// draw this one.
+pub type Draw<'a> = &'a dyn Fn(&CodeBlock) -> Option<Result<String, String>>;
+
 pub struct Converted {
     pub text: String,
     pub lost: Lost,

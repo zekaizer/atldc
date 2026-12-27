@@ -34,7 +34,7 @@ fn images_that_have_a_file() {
 
 /// Also shows that no text of a server names a file of the computer.
 fn to_wiki(markdown: &str) -> String {
-    markdown_to_wiki(markdown, &|path| panic!("attaches {path}: {markdown}"))
+    markdown_to_wiki(markdown, &|path| panic!("attaches {path}: {markdown}"), &|_| None)
         .unwrap_or_else(|problem| panic!("{problem}: {markdown}"))
         .text
 }

@@ -20,7 +20,7 @@ mod common;
 const LENGTH: usize = 10_000;
 
 fn write(text: &str) {
-    let _ = markdown_to_storage(text, &|_| Some("<svg/>".to_owned()));
+    let _ = markdown_to_storage(text, &|_| Some(b"<svg/>".to_vec()), &|_| Some(Ok("<svg/>".to_owned())));
 }
 
 fn read(text: &str) {
@@ -29,7 +29,7 @@ fn read(text: &str) {
 }
 
 fn write_wiki(text: &str) {
-    let _ = markdown_to_wiki(text, &|_| Some("<svg/>".to_owned()));
+    let _ = markdown_to_wiki(text, &|_| Some(b"<svg/>".to_vec()), &|_| Some(Ok("<svg/>".to_owned())));
 }
 
 fn read_wiki(text: &str) {

@@ -40,7 +40,7 @@ fn write_page(markdown: &str) -> Option<Body> {
 }
 
 fn write_with(markdown: &str, file: &dyn Fn(&str) -> Option<Vec<u8>>) -> Option<Body> {
-    match markdown_to_storage(markdown, file) {
+    match markdown_to_storage(markdown, file, &|_| None) {
         Ok(body) => Some(body),
         Err(problem) => {
             assert!(problem.contains("nested deeper"), "{problem}\n{markdown}");
@@ -406,7 +406,7 @@ pub fn files_stay(storage: &str) {
         asked.borrow_mut().insert(path.to_owned());
         file(path)
     };
-    if markdown_to_storage(&got.text, &ask).is_err() {
+    if markdown_to_storage(&got.text, &ask, &|_| None).is_err() {
         return;
     }
     let (given, asked) = (given.into_inner(), asked.into_inner());
