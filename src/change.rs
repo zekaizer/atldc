@@ -187,9 +187,10 @@ impl Printer<'_> {
         let text = match (answer, self.json) {
             (None, true) => {
                 let request = json!({"method": "POST", "url": post.url, "body": post.body});
-                let images = images
-                    .iter()
-                    .map(|image| json!({"name": image.name, "content": String::from_utf8_lossy(&image.content)}));
+                let images = images.iter().map(|image| match image.media_type {
+                    "image/svg+xml" => json!({"name": image.name, "content": String::from_utf8_lossy(&image.content)}),
+                    _ => json!({"name": image.name, "bytes": image.content.len()}),
+                });
                 let attachments: Vec<Value> = images.collect();
                 let preview =
                     json!({"server": name, "request": request, "attachments": attachments, "simplified": simplified});

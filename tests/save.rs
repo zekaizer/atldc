@@ -35,13 +35,13 @@ fn page(body: &str) -> Server {
         "/download/attachments/123/gone.svg" => status(302, Value::Null).header("Location", "/login.action"),
         "/download/attachments/123/broken.svg" => status(500, Value::Null),
         "/download/attachments/123/login.svg" => {
-            Reply { body: format!("<!DOCTYPE html><html><body>{SVG}Log in</body></html>"), ..ok(Value::Null) }
+            Reply { body: format!("<!DOCTYPE html><html><body>{SVG}Log in</body></html>").into(), ..ok(Value::Null) }
         }
         "/download/attachments/123/html.svg" => {
             let text = "<foreignObject><html xmlns=\"http://www.w3.org/1999/xhtml\"/></foreignObject>";
-            Reply { body: format!("<svg xmlns=\"http://www.w3.org/2000/svg\">{text}</svg>"), ..ok(Value::Null) }
+            Reply { body: format!("<svg xmlns=\"http://www.w3.org/2000/svg\">{text}</svg>").into(), ..ok(Value::Null) }
         }
-        _ if path.starts_with("/download/attachments/123/") => Reply { body: SVG.to_owned(), ..ok(Value::Null) },
+        _ if path.starts_with("/download/attachments/123/") => Reply { body: SVG.into(), ..ok(Value::Null) },
         _ => status(404, Value::Null),
     })
 }
@@ -284,7 +284,7 @@ fn the_description_of_an_issue_is_saved() {
     });
     let server = Server::start(move |path, _| match path {
         _ if path.starts_with("/rest/api/2/issue/PROJ-1?") => ok(issue.clone()),
-        "/secure/attachment/10/a%2Bb.svg" => Reply { body: SVG.to_owned(), ..ok(Value::Null) },
+        "/secure/attachment/10/a%2Bb.svg" => Reply { body: SVG.into(), ..ok(Value::Null) },
         _ => status(302, Value::Null).header("Location", "/login.jsp"),
     });
     let out = run("issue", &lab(&server), &["read", "issue", "show", "PROJ-1", "--save", "docs/PROJ-1.md"]);

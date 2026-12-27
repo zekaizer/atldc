@@ -39,7 +39,8 @@ Options:
   --limit <N>          Most results a search returns, 20 if not given
   --json               Print JSON instead of text, always in full
   --body-file <FILE>   Read the body from FILE, or from stdin with -. It is always Markdown: storage format and wiki markup
-                       would show as plain text. SVG images in it are attached, other images are not
+                       would show as plain text. SVG, PNG, JPEG, GIF, WebP and BMP files that it shows by a relative path
+                       are attached
   -h, --help           Print help
   -V, --version        Print version
 

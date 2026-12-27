@@ -13,6 +13,7 @@ use quick_xml::escape::{resolve_html5_entity, unescape_with};
 use quick_xml::events::attributes::Attributes;
 
 use crate::model::{Align, Block, Cell, Inline, Kind, Source, Style, Target, Task, pixels, plain};
+use crate::raster::has_image_ending;
 use crate::svg::{Cut, Drawing, Start, cut, percent_decoded};
 use crate::{Image, Lost};
 
@@ -457,7 +458,7 @@ struct Parser<'s> {
     /// The cuts whose source is back in the text.
     restored: HashSet<usize>,
     files: Files<'s>,
-    /// The SVG in files and URLs, by path or URL. An error is what is lost instead.
+    /// The images in files and URLs, by path or URL. An error is what is lost instead.
     drawings: HashMap<String, Result<Rc<Drawing>, String>>,
     images: Vec<Image>,
     /// The names of `images` by the hash of the content.
@@ -976,7 +977,7 @@ impl Parser<'_> {
     fn picture(&mut self, url: &str, alt: String, title: String, mut width: Option<u32>, content: &mut Content) {
         let from = match (self.drawing(url), self.attachment(url), scheme(url).as_deref()) {
             (Some(Ok(drawing)), ..) => {
-                width = width.or(Some(drawing.width));
+                width = width.or(drawing.width);
                 Source::Attachment(self.attach(&drawing))
             }
             (_, Some(name), _) => Source::Attachment(name),
@@ -997,21 +998,22 @@ impl Parser<'_> {
         content.push(Inline::Image { from, alt, title, width });
     }
 
-    /// The SVG that `url` has or names. `None` is a URL of another kind.
+    /// The image that `url` has or names. `None` is a URL of another kind.
     fn drawing(&mut self, url: &str) -> Option<Result<Rc<Drawing>, String>> {
-        let path = svg_path(url);
+        let path = image_path(url);
         let key = path.as_deref().unwrap_or(url);
         if let Some(drawing) = self.drawings.get(key) {
             return Some(drawing.clone());
         }
         let drawing = match &path {
-            Some(path) => match (self.files.0)(path).and_then(|content| String::from_utf8(content).ok()) {
-                Some(text) => Ok(Drawing::new(&text, &stem(path))),
+            Some(path) => match (self.files.0)(path) {
+                Some(content) => Drawing::from_file(&content, &stem(path))
+                    .ok_or_else(|| format!("image {path} not readable as an image")),
                 None => Err(format!("image {path} not found or not readable")),
             },
-            None => Ok(Drawing::from_data(url)?),
+            None => Drawing::from_data(url)?.ok_or_else(|| "broken SVG".to_owned()),
         };
-        let drawing = drawing.and_then(|drawing| drawing.map(Rc::new).ok_or_else(|| "broken SVG".to_owned()));
+        let drawing = drawing.map(Rc::new);
         self.drawings.insert(key.to_owned(), drawing.clone());
         Some(drawing)
     }
@@ -1037,7 +1039,7 @@ impl Parser<'_> {
     }
 
     fn cut_out(&mut self, drawing: &Drawing, content: &mut Content) {
-        let (alt, width) = (self.clean(&drawing.title), Some(drawing.width));
+        let (alt, width) = (self.clean(&drawing.title), drawing.width);
         let from = Source::Attachment(self.attach(drawing));
         content.push(Inline::Image { from, alt, title: String::new(), width });
     }
@@ -1155,22 +1157,22 @@ pub fn size(alt: &str) -> (&str, Option<u32>) {
     }
 }
 
-/// The path in the URL of an SVG file, if it is relative. After the decoding, as `%2F` is a `/` for the file system.
-fn svg_path(url: &str) -> Option<String> {
+/// The path in the URL of an image file, if it is relative. After the decoding, as `%2F` is a `/` for the file system.
+fn image_path(url: &str) -> Option<String> {
     let path = String::from_utf8(percent_decoded(url.split(['#', '?']).next()?)).ok()?;
     let is_drive = |name: &str| name.len() == 1 && name.starts_with(|c: char| c.is_ascii_alphabetic());
     let is_absolute = path.starts_with(['/', '\\'])
         || path.split_once(':').is_some_and(|(start, _)| is_drive(start) || is_scheme(start));
-    (path.to_ascii_lowercase().ends_with(".svg") && !is_absolute).then_some(path)
+    (has_image_ending(&path) && !is_absolute).then_some(path)
 }
 
-/// The name of an SVG file without its extension, with only such characters as no server and no URL changes. Jira takes
+/// The name of an image file without its extension, with only such characters as no server and no URL changes. Jira takes
 /// no others in the name of an image than digits of ASCII and letters that Java has in one `char`.
 ///
-/// Without the hash that `Drawing::new` puts at the end, so that a name does not grow each time a text is written.
+/// Without the hash that `Drawing` has at the end of its name, so that a name does not grow each time a text is written.
 fn stem(path: &str) -> String {
     let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
-    let stem = &name[..name.len() - ".svg".len()];
+    let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
     let is_hash = |end: &str| end.len() == 16 && end.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
     let stem = stem.rsplit_once('-').filter(|(_, end)| is_hash(end)).map_or(stem, |(start, _)| start).chars();
     let is_letter = |c: char| c.is_alphabetic() && !c.is_numeric() && c <= '\u{ffff}';

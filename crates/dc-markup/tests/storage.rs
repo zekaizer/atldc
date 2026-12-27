@@ -38,8 +38,11 @@ fn every_form_has_its_storage_format() {
         let got = markdown_to_storage(&case.markdown, &|path| case.files.get(path).cloned().map(String::into_bytes))
             .expect("storage format");
         let Case { name, storage, lost, images, .. } = case;
-        let got_images: Vec<_> =
-            got.images.into_iter().map(|image| (image.name, String::from_utf8(image.content).expect("SVG"))).collect();
+        let got_images: Vec<_> = got
+            .images
+            .into_iter()
+            .map(|image| (image.name, String::from_utf8_lossy(&image.content).into_owned()))
+            .collect();
         if (&got.text, &got.lost.to_string(), &got_images) != (storage, lost, images) {
             wrong += &format!(
                 "\n{name}\n  want {storage}\n       lost: {lost}\n       {images:?}\n  got  {}\n       lost: {}\n       {got_images:?}\n",
@@ -48,6 +51,59 @@ fn every_form_has_its_storage_format() {
         }
     }
     assert!(wrong.is_empty(), "{wrong}");
+}
+
+/// The first bytes of an image decide, and not its name.
+#[test]
+fn an_image_of_pixels_is_attached_by_its_content() {
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg"/>"#;
+    for (path, content, ending, media_type) in [
+        ("a.png", &b"\x89PNG\r\n\x1a\n\xff"[..], "png", "image/png"),
+        ("a.jpg", b"\xff\xd8\xff\xe0", "jpg", "image/jpeg"),
+        ("a.JPEG", b"\xff\xd8\xff\xe1", "jpg", "image/jpeg"),
+        ("a.gif", b"GIF87a", "gif", "image/gif"),
+        ("a.gif", b"GIF89a", "gif", "image/gif"),
+        ("a.webp", b"RIFF\x04\0\0\0WEBP", "webp", "image/webp"),
+        ("a.bmp", b"BM\x36\0\0\0\0\0\0\0", "bmp", "image/bmp"),
+        ("a.png", b"\xff\xd8\xff\xe0", "jpg", "image/jpeg"),
+        ("a.svg", b"GIF89a", "gif", "image/gif"),
+        ("a.png", svg.as_bytes(), "svg", "image/svg+xml"),
+    ] {
+        for width in ["", "|30"] {
+            let read = |asked: &str| (asked == format!("img/{path}")).then(|| content.to_owned());
+            let got = markdown_to_storage(&format!("![b{width}](img/{path})"), &read).expect("storage format");
+            let [image] = &got.images[..] else { panic!("{path}: {} images", got.images.len()) };
+            assert!(image.name.starts_with("a-") && image.name.ends_with(&format!(".{ending}")), "{}", image.name);
+            assert_eq!((image.media_type, &image.content[..]), (media_type, content));
+            // Only an SVG can have no size of its own.
+            let width = match (width, ending) {
+                ("", "svg") => " ac:width=\"300\"",
+                ("", _) => "",
+                _ => " ac:width=\"30\"",
+            };
+            let image = format!("<ri:attachment ri:filename=\"{}\" />", image.name);
+            assert_eq!(got.text, format!("<p><ac:image ac:alt=\"b\"{width}>{image}</ac:image></p>"));
+            assert!(got.lost.is_empty(), "{}", got.lost);
+        }
+    }
+}
+
+#[test]
+fn a_file_that_is_no_image_is_named_as_lost() {
+    for content in [&b""[..], b"\x89PNG", b"root:x:0:0", b"BMW is a car", b"RIFF\x04\0\0\0WAVE", b"II*\0", b"<html/>"] {
+        let got = markdown_to_storage("![a](a.png)", &|_| Some(content.to_owned())).expect("storage format");
+        let lost = "image a.png not readable as an image";
+        assert_eq!((got.images.len(), &*got.text, &*got.lost.to_string()), (0, "<p>a</p>", lost), "{content:?}");
+    }
+}
+
+/// A file is read only if its name is one of an image.
+#[test]
+fn no_other_file_is_asked_for() {
+    for path in ["a.tiff", "a.ico", "a.avif", "a.pdf", "a", "png", "/a.png", "C:/a.png", "%2Fa.png", "file:///a.png"] {
+        let ask = |asked: &str| panic!("asks for {asked}");
+        assert!(markdown_to_storage(&format!("![b]({path})"), &ask).expect("storage format").images.is_empty());
+    }
 }
 
 /// Graphviz writes such an instruction for its attribute `stylesheet`. A page shows the image without the styles.

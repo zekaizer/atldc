@@ -6,6 +6,7 @@ mod blocks;
 mod markdown;
 mod model;
 mod parse;
+mod raster;
 mod read;
 mod storage;
 mod svg;
@@ -15,8 +16,10 @@ mod wiki_read;
 use std::collections::BTreeMap;
 use std::fmt;
 
+pub use raster::has_image_ending;
 pub use read::storage_to_markdown;
 pub use storage::markdown_to_storage;
+pub use svg::is_image;
 pub use wiki::markdown_to_wiki;
 pub use wiki_read::wiki_to_markdown;
 

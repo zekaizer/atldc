@@ -10,20 +10,22 @@ use quick_xml::events::Event;
 use quick_xml::{Error, Reader};
 
 use crate::model::pixels;
+use crate::raster::kind;
 
 const SVG: &str = "http://www.w3.org/2000/svg";
 const XLINK: &str = "http://www.w3.org/1999/xlink";
 
 const SPACE: [char; 4] = [' ', '\t', '\r', '\n'];
 
-/// An SVG document as a file of its own.
+/// An image as a file of its own.
 pub struct Drawing {
     pub name: String,
     pub media_type: &'static str,
     pub content: Vec<u8>,
     /// The same for the same content in every version.
     pub hash: u64,
-    pub width: u32,
+    /// Without it a server shows an SVG in the size of its own choice.
+    pub width: Option<u32>,
     pub title: String,
     /// What the image does not show.
     pub lost: Vec<&'static str>,
@@ -85,37 +87,58 @@ impl Drawing {
         let namespaces = [(document.no_namespace, "xmlns", SVG), (document.no_xlink, "xmlns:xlink", XLINK)];
         let missing = namespaces.iter().filter(|(is_missing, ..)| *is_missing);
         content.insert_str(root?, &missing.map(|(_, name, url)| format!(" {name}=\"{url}\"")).collect::<String>());
-        // FNV-1a
-        let hash = content
-            .bytes()
-            .fold(0xcbf2_9ce4_8422_2325, |hash: u64, byte| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3));
         let lost = [(document.external, "SVG external reference"), (document.html_in_svg, "HTML without xmlns in SVG")];
         Some(Drawing {
-            name: format!("{stem}-{hash:016x}.svg"),
-            media_type: "image/svg+xml",
-            content: content.into_bytes(),
-            hash,
-            width: document.width.unwrap_or(300),
+            width: Some(document.width.unwrap_or(300)),
             title: document.title.unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" "),
             lost: lost.iter().filter(|(is_lost, _)| *is_lost).map(|(_, what)| *what).collect(),
+            ..Drawing::file(content.into_bytes(), stem, ("svg", "image/svg+xml"))
         })
     }
 
-    /// The SVG in a `data:` URL, if the URL has that type. An inner `None` is what `new` has no drawing for.
+    /// The image that a file has, whatever its name. `None` is a file that is none.
+    pub fn from_file(content: &[u8], stem: &str) -> Option<Drawing> {
+        let text = || Drawing::new(str::from_utf8(content).ok()?, stem);
+        Drawing::raster(content, stem).or_else(text)
+    }
+
+    /// `None` is what `kind` does not know.
+    fn raster(content: &[u8], stem: &str) -> Option<Drawing> {
+        Some(Drawing::file(content.to_owned(), stem, kind(content)?))
+    }
+
+    fn file(content: Vec<u8>, stem: &str, (ending, media_type): (&str, &'static str)) -> Drawing {
+        // FNV-1a
+        let hash = content
+            .iter()
+            .fold(0xcbf2_9ce4_8422_2325, |hash: u64, byte| (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3));
+        let name = format!("{stem}-{hash:016x}.{ending}");
+        Drawing { name, media_type, content, hash, width: None, title: String::new(), lost: Vec::new() }
+    }
+
+    /// The image in a `data:` URL, if it has one. An inner `None` is an SVG that `new` has no drawing for.
     pub fn from_data(url: &str) -> Option<Option<Drawing>> {
         let (scheme, rest) = url.split_once(':')?;
         let (head, data) = rest.split_once(',').unwrap_or((rest, ""));
         let mut parts = head.split(';').map(str::trim);
         let is_svg = parts.next().is_some_and(|kind| kind.eq_ignore_ascii_case("image/svg+xml"));
-        if !scheme.eq_ignore_ascii_case("data") || !is_svg {
+        if !scheme.eq_ignore_ascii_case("data") {
             return None;
         }
         let bytes = percent_decoded(data);
         let bytes =
             if parts.any(|part| part.eq_ignore_ascii_case("base64")) { from_base64(&bytes) } else { Some(bytes) };
+        if !is_svg {
+            return Drawing::raster(&bytes?, "image").map(Some);
+        }
         let text = bytes.and_then(|bytes| String::from_utf8(bytes).ok());
         Some(text.and_then(|text| Drawing::new(&text, "image")))
     }
+}
+
+/// Whether a file with this content is attached when the Markdown shows it.
+pub fn is_image(content: &[u8]) -> bool {
+    Drawing::from_file(content, "").is_some()
 }
 
 /// What the tags of a document say so far.

@@ -5,7 +5,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
-use dc_markup::{Body, markdown_to_storage, markdown_to_wiki, wiki_to_markdown};
+use dc_markup::{Body, has_image_ending, markdown_to_storage, markdown_to_wiki, wiki_to_markdown};
 
 use crate::check::{body_has, file, is_named, once, strict, text};
 use crate::known;
@@ -124,7 +124,7 @@ pub fn settles(wiki: &str) {
 pub fn files_stay(wiki: &str) {
     let (given, asked) = (RefCell::new(HashSet::new()), RefCell::new(HashSet::new()));
     let path_of = |name: &str| {
-        let path = name.ends_with(".svg").then(|| format!("img/{name}"))?;
+        let path = has_image_ending(name).then(|| format!("img/{name}"))?;
         given.borrow_mut().insert(path.clone());
         Some(path)
     };

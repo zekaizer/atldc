@@ -843,7 +843,7 @@
     "name": "img-relative",
     "markdown": "![그림](images/a.png)",
     "wiki": "그림",
-    "lost": "image images/a.png left out"
+    "lost": "image images/a.png not found or not readable"
   },
   {
     "name": "note-footnote",

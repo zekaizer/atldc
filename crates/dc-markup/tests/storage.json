@@ -447,13 +447,19 @@
     "name": "image-relative",
     "markdown": "앞 ![구조도](img/a.png) 뒤",
     "storage": "<p>앞 구조도 뒤</p>",
-    "lost": "image img/a.png left out"
+    "lost": "image img/a.png not found or not readable"
   },
   {
     "name": "image-data",
     "markdown": "![점](data:image/png;base64,iVBORw0KGgo=)",
-    "storage": "<p>점</p>",
-    "lost": "data image"
+    "storage": "<p><ac:image ac:alt=\"점\"><ri:attachment ri:filename=\"image-5a727b3689d1f7ac.png\" /></ac:image></p>",
+    "lost": "",
+    "images": [
+      [
+        "image-5a727b3689d1f7ac.png",
+        "�PNG\r\n\u001a\n"
+      ]
+    ]
   },
   {
     "name": "footnotes",
@@ -693,7 +699,7 @@
     "name": "image-alt-markup",
     "markdown": "![10~20 30~40 **b** `c` <i> [d](https://x.y/)[^1]](a.png)\n\n[^1]: e",
     "storage": "<p>10~20 30~40 b c &lt;i&gt; d[^1]</p>",
-    "lost": "image a.png left out, unused footnote"
+    "lost": "image a.png not found or not readable, unused footnote"
   },
   {
     "name": "attachment-link-without-text",
@@ -873,7 +879,7 @@
     "name": "html-structure",
     "markdown": "<h2>a</h2>\n<p align=\"center\">\n  <a href=\"https://x.y/\">b</a>\n  <img src=\"c.png\" alt=\"d\">\n</p>\n<hr>\n<p>e",
     "storage": "<p>a<br />b<br />d<br />&lt;p&gt;e</p>",
-    "lost": "<a>, <h2>, <hr>, <p>, image c.png left out"
+    "lost": "<a>, <h2>, <hr>, <p>, image c.png not found or not readable"
   },
   {
     "name": "html-blocks",
@@ -987,7 +993,7 @@
     "name": "image-width-in-other-places",
     "markdown": "| a |\n|---|\n| ![b\\|300](https://example.invalid/a.png) |\n\n![c|300](d.png) ![300](d.png) ![e|300](attachment:f.png)",
     "storage": "<table><thead><tr><th>a</th></tr></thead><tbody><tr><td><ac:image ac:alt=\"b\" ac:width=\"300\"><ri:url ri:value=\"https://example.invalid/a.png\" /></ac:image></td></tr></tbody></table><p>c  <ac:image ac:alt=\"e\" ac:width=\"300\"><ri:attachment ri:filename=\"f.png\" /></ac:image></p>",
-    "lost": "attachment f.png, image d.png left out (2)"
+    "lost": "attachment f.png, image d.png not found or not readable (2)"
   },
   {
     "name": "html-image",
@@ -1004,8 +1010,14 @@
   {
     "name": "html-image-other-sources",
     "markdown": "<img src=\"a.png\" alt=\"가\"> <img src=\"data:image/png;base64,iVBORw0KGgo=\" alt=\"나\"> <img src=\"file:///x.png\" alt=\"다\"> <img src=\"attachment:a b.png\" alt=\"라\" width=\"30\">",
-    "storage": "<p>가 나 다 <ac:image ac:alt=\"라\" ac:width=\"30\"><ri:attachment ri:filename=\"a b.png\" /></ac:image></p>",
-    "lost": "attachment a b.png, data image, image a.png left out, image file:"
+    "storage": "<p>가 <ac:image ac:alt=\"나\"><ri:attachment ri:filename=\"image-5a727b3689d1f7ac.png\" /></ac:image> 다 <ac:image ac:alt=\"라\" ac:width=\"30\"><ri:attachment ri:filename=\"a b.png\" /></ac:image></p>",
+    "lost": "attachment a b.png, image a.png not found or not readable, image file:",
+    "images": [
+      [
+        "image-5a727b3689d1f7ac.png",
+        "�PNG\r\n\u001a\n"
+      ]
+    ]
   },
   {
     "name": "html-image-sizes",
@@ -1432,9 +1444,9 @@
   },
   {
     "name": "svg-files-that-are-none",
-    "markdown": "![a](a.svg) ![b](/b.svg) ![c](https://example.invalid/c.svg) ![d](file:///d.svg) ![e](C:/e.svg) ![f](%2Ff.svg) ![g](c%3Ag.svg) ![h](h.svgz) ![i](i%FF.svg) ![j](//x.y/j.svg) ![k](<\\\\k.svg>) ![l](l.png?m.svg)",
+    "markdown": "![a](a.svg) ![b](/b.svg) ![c](https://example.invalid/c.svg) ![d](file:///d.svg) ![e](C:/e.svg) ![f](%2Ff.svg) ![g](c%3Ag.svg) ![h](h.svgz) ![i](i%FF.svg) ![j](//x.y/j.svg) ![k](<\\\\k.svg>) ![l](l.txt?m.svg)",
     "storage": "<p>a b <ac:image ac:alt=\"c\"><ri:url ri:value=\"https://example.invalid/c.svg\" /></ac:image> d e f g h i j k l</p>",
-    "lost": "image %2Ff.svg left out, image //x.y/j.svg left out, image /b.svg left out, image C:/e.svg left out, image \\k.svg left out, image a.svg not found or not readable, image c%3Ag.svg left out, image file:, image h.svgz left out, image i%FF.svg left out, image l.png?m.svg left out",
+    "lost": "image %2Ff.svg left out, image //x.y/j.svg left out, image /b.svg left out, image C:/e.svg left out, image \\k.svg left out, image a.svg not found or not readable, image c%3Ag.svg left out, image file:, image h.svgz left out, image i%FF.svg left out, image l.txt?m.svg left out",
     "files": {
       "/b.svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>",
       "C:/e.svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>",
@@ -1476,7 +1488,7 @@
     "name": "svg-files-that-are-broken",
     "markdown": "![a](a.svg) ![b](b.svg) ![c](c.svg) ![d](d.svg) ![e](e.svg) ![f](f.svg) ![g](g.svg) ![h](h.svg) ![i](i.svg) ![j](j.svg) ![k](k.svg) ![l](l.svg) ![m](m.svg) ![n](n.svg) ![o](o.svg) ![p](p.svg) ![q](q.svg) ![r](r.svg) ![s](s.svg) ![t](t.svg)",
     "storage": "<p>a b c d e f g h i j k l m n o p q r s t</p>",
-    "lost": "broken SVG (20)",
+    "lost": "image a.svg not readable as an image, image b.svg not readable as an image, image c.svg not readable as an image, image d.svg not readable as an image, image e.svg not readable as an image, image f.svg not readable as an image, image g.svg not readable as an image, image h.svg not readable as an image, image i.svg not readable as an image, image j.svg not readable as an image, image k.svg not readable as an image, image l.svg not readable as an image, image m.svg not readable as an image, image n.svg not readable as an image, image o.svg not readable as an image, image p.svg not readable as an image, image q.svg not readable as an image, image r.svg not readable as an image, image s.svg not readable as an image, image t.svg not readable as an image",
     "files": {
       "a.svg": "",
       "b.svg": "가",
@@ -1504,7 +1516,7 @@
     "name": "svg-in-image-tags",
     "markdown": "<img src=\"a%20b.svg\" width=\"50\" alt=\"가\"> <img src=\"./a b.svg\"> <img src=\"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI0MCIgaGVpZ2h0PSIyMCI+PHJlY3Qgd2lkdGg9IjQwIiBoZWlnaHQ9IjIwIi8+PC9zdmc+\" title=\"b\">\n\n<p align=\"center\"><img src=\"c.svg\" alt=\"나\"></p>\n\n<img src=\"d.svg\" alt=\"다\">",
     "storage": "<p><ac:image ac:alt=\"가\" ac:width=\"50\"><ri:attachment ri:filename=\"a-b-a972ba7e8af82a61.svg\" /></ac:image> <ac:image ac:width=\"40\"><ri:attachment ri:filename=\"a-b-a972ba7e8af82a61.svg\" /></ac:image> <ac:image ac:title=\"b\" ac:width=\"40\"><ri:attachment ri:filename=\"a-b-a972ba7e8af82a61.svg\" /></ac:image></p><p>나</p><p>다</p>",
-    "lost": "<p>, broken SVG, image d.svg not found or not readable",
+    "lost": "<p>, image c.svg not readable as an image, image d.svg not found or not readable",
     "files": {
       "a b.svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>",
       "./a b.svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>",

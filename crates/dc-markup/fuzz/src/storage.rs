@@ -188,7 +188,7 @@ const URLS: &[&str] = &[
     "https://x.y/[`](b.svg)",
     "https://x.y/&quot;a'",
     "https://x.y/*_~*",
-    "https://x.y/![](x.svg)",
+    "https://x.y/![](x.png)",
     "https://x.y/&lt;img/src='x.svg'&gt;",
     "HTTPS://X.Y/",
 ];
@@ -198,7 +198,7 @@ const ODD_URLS: &[&str] = &[
     "#a",
     "#",
     "a",
-    "../a.svg",
+    "../a.png",
     "//x.y",
     "/a b",
     "javascript:a",
@@ -217,7 +217,7 @@ const ODD_URLS: &[&str] = &[
 
 const NAMES: &[&str] = &[
     "a.png",
-    "a b.svg",
+    "a b.png",
     "a.svg",
     "가 (1).svg",
     "100%25.svg",
