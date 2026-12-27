@@ -1,34 +1,47 @@
 //! Writes the storage format of Confluence.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::mem::take;
 
 use crate::model::{Align, Block, Cell, Inline, Kind, Source, Style, Target, plain};
 use crate::parse::parse;
-use crate::{Body, Draw, Lost};
+use crate::{Body, CodeBlock, Draw, Lost, Macros};
 
 /// The body of a Confluence page or comment in storage format. An error is Markdown that is nested too deep.
 ///
 /// The result is well-formed whatever the text, and no text becomes a macro.
 ///
 /// `file` gives the content of an image file that the Markdown shows by a relative path, if there is such a file.
-/// A code block that `draw` draws is an image that has the code block in it, as `docs/svg-source.md` says.
+/// A code block that `draw` draws is an image that has the code block in it, as `docs/svg-source.md` says. One of a
+/// language in `macros` is that macro, and not drawn.
 pub fn markdown_to_storage(
     markdown: &str,
     file: &dyn Fn(&str) -> Option<Vec<u8>>,
     draw: Draw<'_>,
+    macros: &Macros,
 ) -> Result<Body, String> {
-    let (blocks, lost, mut images) = parse(markdown, file, draw)?;
-    let mut writer =
-        Writer { text: String::new(), tasks: 0, attachments: HashSet::new(), unplaced: HashSet::new(), lost };
+    let draw = |block: &CodeBlock| if macros.contains_key(block.language()) { None } else { draw(block) };
+    let (blocks, lost, mut images) = parse(markdown, file, &draw)?;
+    let mut writer = Writer {
+        text: String::new(),
+        macros,
+        shown: BTreeSet::new(),
+        tasks: 0,
+        attachments: HashSet::new(),
+        unplaced: HashSet::new(),
+        lost,
+    };
     writer.blocks(&blocks);
     // The title of `expand` has only the text of an image.
     images.retain(|image| writer.attachments.contains(&image.name));
-    Ok(Body { text: writer.text, lost: writer.lost, images })
+    Ok(Body { text: writer.text, lost: writer.lost, images, macros: writer.shown })
 }
 
-struct Writer {
+struct Writer<'a> {
     text: String,
+    macros: &'a Macros,
+    /// The names of those of `macros` that `text` has.
+    shown: BTreeSet<String>,
     /// The number of the last task: a page cannot have two tasks of one number.
     tasks: usize,
     /// The names that `text` has.
@@ -38,7 +51,7 @@ struct Writer {
     lost: Lost,
 }
 
-impl Writer {
+impl Writer<'_> {
     fn blocks(&mut self, blocks: &[Block]) {
         for block in blocks {
             self.block(block);
@@ -50,13 +63,21 @@ impl Writer {
             Block::Paragraph(line) => self.element("p", |w| w.line(line)),
             Block::Plain(line) => self.line(line),
             Block::Heading(level, line) => self.element(&format!("h{level}"), |w| w.line(line)),
-            Block::Code { language, text } => self.element("ac:structured-macro ac:name=\"code\"", |w| {
-                // Without a language the server colours the text as Java.
-                w.element("ac:parameter ac:name=\"language\"", |w| w.escaped(language.as_deref().unwrap_or("text")));
-                w.element("ac:plain-text-body", |w| {
-                    w.text += &format!("<![CDATA[{}]]>", text.replace("]]>", "]]]]><![CDATA[>"));
-                });
-            }),
+            Block::Code { language, text } => {
+                let name = language.as_ref().and_then(|language| self.macros.get(language));
+                self.shown.extend(name.cloned());
+                let tag = format!("ac:structured-macro ac:name=\"{}\"", escape(name.map_or("code", String::as_str)));
+                self.element(&tag, |w| {
+                    if name.is_none() {
+                        // Without a language the server colours the text as Java.
+                        let language = language.as_deref().unwrap_or("text");
+                        w.element("ac:parameter ac:name=\"language\"", |w| w.escaped(language));
+                    }
+                    w.element("ac:plain-text-body", |w| {
+                        w.text += &format!("<![CDATA[{}]]>", text.replace("]]>", "]]]]><![CDATA[>"));
+                    });
+                })
+            }
             Block::Quote(blocks) => self.element("blockquote", |w| w.blocks(blocks)),
             Block::List { ordered, items } => self.element(if *ordered { "ol" } else { "ul" }, |w| {
                 for item in items {

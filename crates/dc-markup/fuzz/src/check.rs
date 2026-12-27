@@ -2,10 +2,10 @@
 
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use dc_markup::{
-    Body, CodeBlock, Draw, File, Files, Image, has_image_ending, is_image, markdown_to_storage, source,
+    Body, CodeBlock, Draw, File, Files, Image, Macros, has_image_ending, is_image, markdown_to_storage, source,
     storage_to_markdown, with_source,
 };
 use url::Url;
@@ -43,7 +43,7 @@ fn write_page(markdown: &str) -> Option<Body> {
 }
 
 fn write_with(markdown: &str, file: &dyn Fn(&str) -> Option<Vec<u8>>) -> Option<Body> {
-    match markdown_to_storage(markdown, file, &|_| None) {
+    match markdown_to_storage(markdown, file, &|_| None, &Macros::new()) {
         Ok(body) => Some(body),
         Err(problem) => {
             assert!(problem.contains("nested deeper"), "{problem}\n{markdown}");
@@ -55,7 +55,7 @@ fn write_with(markdown: &str, file: &dyn Fn(&str) -> Option<Vec<u8>>) -> Option<
 /// The Markdown of a body, and what is lost.
 fn read(storage: &str) -> Result<(String, String), String> {
     let base = Url::parse("https://wiki.example.com").expect("URL");
-    storage_to_markdown(storage, &base, "DEV", &|_| None).map(|got| (got.text, got.lost.to_string()))
+    storage_to_markdown(storage, &base, "DEV", &|_| None, &Macros::new()).map(|got| (got.text, got.lost.to_string()))
 }
 
 /// As `read`, for a body that is well-formed and not nested too deep. `None` is one with too large tables.
@@ -117,7 +117,7 @@ const SCHEMES: &[&str] = &["http", "https", "ftp", "mailto", "file"];
 
 /// Markdown to storage format.
 pub fn written(markdown: &str) {
-    let Some(Body { text: body, lost, images }) = write(markdown) else { return };
+    let Some(Body { text: body, lost, images, .. }) = write(markdown) else { return };
     let lost = lost.to_string();
     let nodes = strict(&body).unwrap_or_else(|e| panic!("not well-formed, {e}\n{markdown}\n{body}"));
     let names = body_has(&nodes, markdown, &body);
@@ -434,8 +434,56 @@ pub fn diagrams_stay(
 /// `diagrams_stay` for a page.
 pub fn diagrams_of_a_page_stay(markdown: &str) {
     let base = Url::parse("https://wiki.example.com").expect("URL");
-    let read = |body: &Body, files: Files<'_>| Some(storage_to_markdown(&body.text, &base, "DEV", files).ok()?.text);
-    diagrams_stay(markdown, &|markdown, draw| markdown_to_storage(markdown, &file, draw).ok(), &read);
+    let read = |body: &Body, files: Files<'_>| {
+        Some(storage_to_markdown(&body.text, &base, "DEV", files, &Macros::new()).ok()?.text)
+    };
+    diagrams_stay(markdown, &|markdown, draw| markdown_to_storage(markdown, &file, draw, &Macros::new()).ok(), &read);
+}
+
+/// Some of the languages and macros that the generators make. A page has `text` for a block without a language, so that is
+/// none of them.
+fn macros() -> Macros {
+    let macros = [("c", "html"), ("a\\b", "noformat"), ("a`b", "a]b"), ("&", "info")];
+    macros.into_iter().map(|(language, name)| (language.to_owned(), name.to_owned())).collect()
+}
+
+/// A code block that became a macro comes back as it was, and nobody is asked to draw it.
+pub fn macros_stay(markdown: &str) {
+    let macros = macros();
+    let write = |markdown: &str| {
+        let draw: Draw<'_> = &|block| {
+            assert!(!macros.contains_key(block.language()), "asks to draw {block:?}\n{markdown}");
+            None
+        };
+        let body = markdown_to_storage(markdown, &file, draw, &macros).ok()?;
+        let nodes = strict(&body.text).unwrap_or_else(|e| panic!("not well-formed, {e}\n{markdown}\n{}", body.text));
+        let mut blocks = Vec::new();
+        nodes.iter().for_each(|node| add_code(node, &mut blocks));
+        blocks.retain(|(name, _)| macros.values().any(|known| known == name));
+        let names: BTreeSet<_> = blocks.iter().map(|(name, _)| name.clone()).collect();
+        assert!(names == body.macros, "names {:?}\n{markdown}\n{}", body.macros, body.text);
+        Some((body.text, blocks))
+    };
+    let Some((body, before)) = write(markdown) else { return };
+    let base = Url::parse("https://wiki.example.com").expect("URL");
+    let Ok(again) = storage_to_markdown(&body, &base, "DEV", &|_| None, &macros) else { return };
+    let Some((_, after)) = write(&again.text) else { return };
+    assert!(before == after, "{before:?} are now {after:?}\n{markdown}\n---\n{body}\n---\n{}", again.text);
+}
+
+/// Adds the name of each macro with code, and the code without the empty lines around it, which the reader leaves out.
+fn add_code(node: &Node, blocks: &mut Vec<(String, String)>) {
+    let Node::Element(element) = node else { return };
+    let code = element.elements().find(|child| child.name == "ac:plain-text-body").map(Element::text);
+    blocks.extend(code.map(|code| (element.attribute("ac:name").to_owned(), code.trim_matches('\n').to_owned())));
+    element.children.iter().for_each(|node| add_code(node, blocks));
+}
+
+/// A page can be read with macros if it can be read without them.
+pub fn is_read_with_macros(storage: &str) {
+    let base = Url::parse("https://wiki.example.com").expect("URL");
+    let got = storage_to_markdown(storage, &base, "DEV", &|_| None, &macros());
+    assert!(got.is_ok() == read(storage).is_ok(), "{:?}\n{storage}", got.err());
 }
 
 /// The path of each file in the Markdown is among those that the reader names, and there is no other, also not in what is
@@ -445,13 +493,15 @@ pub fn files_stay(storage: &str) {
     let asked = RefCell::new(HashSet::new());
     let base = Url::parse("https://wiki.example.com").expect("URL");
     let drawn = with_source(DRAWING, &CodeBlock { info: "a".to_owned(), text: "b\n".to_owned() }).expect("SVG");
-    let Ok(got) = storage_to_markdown(storage, &base, "DEV", &|name| saved(name, &drawn)) else { return };
+    let Ok(got) = storage_to_markdown(storage, &base, "DEV", &|name| saved(name, &drawn), &Macros::new()) else {
+        return;
+    };
     let given: HashSet<_> = got.files.iter().map(|name| format!("img/{name}")).collect();
     let ask = |path: &str| {
         asked.borrow_mut().insert(path.to_owned());
         file(path)
     };
-    if markdown_to_storage(&got.text, &ask, &|_| None).is_err() {
+    if markdown_to_storage(&got.text, &ask, &|_| None, &Macros::new()).is_err() {
         return;
     }
     let asked = asked.into_inner();

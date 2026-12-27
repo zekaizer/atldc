@@ -1,6 +1,7 @@
+use std::collections::BTreeSet;
 use std::path::Path;
 
-use dc_markup::{Converted, Files, Image, storage_to_markdown};
+use dc_markup::{Converted, Files, Image, Macros, storage_to_markdown};
 use percent_encoding::percent_decode_str;
 use serde_json::{Value, json};
 use url::Url;
@@ -9,6 +10,7 @@ use crate::http::{Client, Failure, Post, below};
 use crate::jira::one_line;
 use crate::parts::Long;
 use crate::save;
+use crate::servers::Selected;
 
 #[derive(Debug, PartialEq)]
 pub enum Page {
@@ -119,8 +121,8 @@ fn find(client: &Client<'_>, page: &Page, expand: &str) -> Result<Value, Failure
     }
 }
 
-pub fn show_text(client: &Client<'_>, page: &Value) -> Long {
-    let (format, body, markdown) = match markdown(client, page, &|_| None) {
+pub fn show_text(client: &Client<'_>, page: &Value, macros: &Macros) -> Long {
+    let (format, body, markdown) = match markdown(client, page, &|_| None, macros) {
         Ok(markdown) => (save::format(&markdown), markdown.text, true),
         Err(e) => (format!("Confluence storage format; not converted: {e}"), stored(page).to_owned(), false),
     };
@@ -129,7 +131,7 @@ pub fn show_text(client: &Client<'_>, page: &Value) -> Long {
 }
 
 /// Writes the body to `file` and says what `show_text` says of the rest.
-pub fn save(client: &Client<'_>, page: &Value, file: &Path) -> Result<String, Failure> {
+pub fn save(client: &Client<'_>, page: &Value, file: &Path, macros: &Macros) -> Result<String, Failure> {
     let id = text(&page["id"]);
     let download = |name: &str| {
         // The server answers a request for an attachment that is not there as if the token were wrong.
@@ -141,7 +143,7 @@ pub fn save(client: &Client<'_>, page: &Value, file: &Path) -> Result<String, Fa
         url.set_query(Some("download=true"));
         client.download(&url)
     };
-    let saved = save::save("Body", file, download, |image| markdown(client, page, image))?;
+    let saved = save::save("Body", file, download, |image| markdown(client, page, image, macros))?;
     Ok(head(client, page) + &saved)
 }
 
@@ -149,8 +151,8 @@ fn stored(page: &Value) -> &str {
     page["body"]["storage"]["value"].as_str().unwrap_or("")
 }
 
-fn markdown(client: &Client<'_>, page: &Value, image: Files<'_>) -> Result<Converted, String> {
-    storage_to_markdown(stored(page), client.base, page["space"]["key"].as_str().unwrap_or(""), image)
+fn markdown(client: &Client<'_>, page: &Value, image: Files<'_>, macros: &Macros) -> Result<Converted, String> {
+    storage_to_markdown(stored(page), client.base, page["space"]["key"].as_str().unwrap_or(""), image, macros)
 }
 
 fn head(client: &Client<'_>, page: &Value) -> String {
@@ -211,6 +213,28 @@ pub fn create(base: &Url, space: &str, title: &str, parent: Option<&str>, body: 
 pub fn comment(base: &Url, page: &str, body: &str) -> Post {
     let comment = json!({"type": "comment", "container": {"id": page, "type": "page"}, "body": storage(body)});
     Post { url: below(base, &["rest", "api", "content"]), body: comment }
+}
+
+/// Refuses if the server lacks one of the macros in `used`. It would take a body with it all the same and show a
+/// placeholder, and the next edit of the page in a browser loses the code.
+pub fn refuse_unknown(client: &Client<'_>, server: &Selected<'_>, used: &BTreeSet<String>) -> Result<(), Failure> {
+    for (language, name) in server.confluence_macros.iter().filter(|(_, name)| used.contains(*name)) {
+        let escaped = name.replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;");
+        let empty = format!("<ac:structured-macro ac:name=\"{escaped}\" />");
+        let question = json!({"value": empty, "representation": "storage"});
+        let path = ["rest", "api", "contentbody", "convert", "view"];
+        let shown = client.question(&path, &question, "value").map_err(|failure| failure.and("nothing was sent"))?;
+        // Any other answer comes from the macro, also an error, such as that it needs a body.
+        if shown["value"].as_str().is_some_and(|html| html.contains("wysiwyg-unknown-macro")) {
+            let config = server.config.display();
+            return Err(Failure::refused(format!(
+                "server {} has no macro {name}, which confluence_macros in {config} names for {language} blocks; \
+                 nothing was sent",
+                server.name
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Refuses a title that the space has already: only publishing would fail, and leave the draft behind.
@@ -296,7 +320,7 @@ mod tests {
     fn a_page_link_of_a_body_can_be_read() {
         let base = Url::parse("https://wiki.example.com/c").expect("URL");
         let link = "<ac:link><ri:page ri:content-title=\"a+b/c? #1%\" /></ac:link>";
-        let text = storage_to_markdown(link, &base, "DEV", &|_| None).expect("Markdown").text;
+        let text = storage_to_markdown(link, &base, "DEV", &|_| None, &Macros::new()).expect("Markdown").text;
         let url = text.split_once("](").and_then(|(_, rest)| rest.strip_suffix(')')).expect("link");
         assert_eq!(page(url, &base), Ok(Page::Titled { space: "DEV".into(), title: "a+b/c? #1%".into() }));
     }

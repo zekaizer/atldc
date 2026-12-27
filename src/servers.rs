@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use dc_markup::{CodeBlock, Macros};
 use serde::Deserialize;
 use url::Url;
 
@@ -35,6 +36,9 @@ pub struct Selected<'a> {
     pub base: &'a Url,
     /// The only CA to trust for this server, instead of those of the system.
     pub ca_file: Option<PathBuf>,
+    pub confluence_macros: &'a Macros,
+    /// The file that says all this.
+    pub config: &'a Path,
 }
 
 pub struct Config {
@@ -57,6 +61,8 @@ struct Server {
     #[serde(default)]
     read_only: bool,
     ca_file: Option<PathBuf>,
+    #[serde(default)]
+    confluence_macros: Macros,
 }
 
 impl Server {
@@ -87,6 +93,22 @@ impl Config {
                     return Err(format!("{}: server {name}: {base} is not an http or https URL", path.display()));
                 }
             }
+            let mut languages = BTreeMap::new();
+            for (language, code) in &server.confluence_macros {
+                let block = CodeBlock { info: language.clone(), text: String::new() };
+                let problem = if language.is_empty() || block.language() != language {
+                    format!("{language:?} is not a language; use one word, as after the ``` of a code block")
+                } else if code.is_empty() || code.contains(char::is_control) {
+                    format!("the macro for {language} is empty or has a control character")
+                } else if code == "code" {
+                    format!("the macro is code for {language}, but that one shows the blocks of every language")
+                } else if let Some(other) = languages.insert(code, language) {
+                    format!("the macro is the same for {other} and {language}; it needs one for each")
+                } else {
+                    continue;
+                };
+                return Err(format!("{}: server {name}: confluence_macros: {problem}", path.display()));
+            }
         }
         Ok(Self { path, servers: file.servers })
     }
@@ -100,7 +122,13 @@ impl Config {
             .servers
             .iter()
             .filter_map(|(name, s)| {
-                Some(Selected { name, base: s.base(product)?, ca_file: s.ca_file.as_ref().map(|file| dir.join(file)) })
+                Some(Selected {
+                    name,
+                    base: s.base(product)?,
+                    ca_file: s.ca_file.as_ref().map(|file| dir.join(file)),
+                    confluence_macros: &s.confluence_macros,
+                    config: &self.path,
+                })
             })
             .collect();
         if all.is_empty() {

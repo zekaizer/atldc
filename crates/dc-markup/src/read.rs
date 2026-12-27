@@ -14,7 +14,7 @@ use crate::markdown::{
     quote, table,
 };
 use crate::model::{Align, Style, pixels};
-use crate::{Converted, Files, Lost};
+use crate::{Converted, Files, Lost, Macros};
 
 /// The Markdown of a Confluence page. An error is a body that is not well-formed, nested too deep or with too large tables.
 ///
@@ -23,8 +23,15 @@ use crate::{Converted, Files, Lost};
 ///
 /// `base` is the URL of the server. `space` is that of the page: a link that names none means this one.
 ///
-/// An image that is alone in a paragraph, and whose file has the code block that it is drawn from, is that code block.
-pub fn storage_to_markdown(storage: &str, base: &Url, space: &str, file: Files<'_>) -> Result<Converted, String> {
+/// An image that is alone in a paragraph, and whose file has the code block that it is drawn from, is that code block. So
+/// is a macro in `macros` where Markdown can have a block.
+pub fn storage_to_markdown(
+    storage: &str,
+    base: &Url,
+    space: &str,
+    file: Files<'_>,
+    macros: &Macros,
+) -> Result<Converted, String> {
     let nodes = parse(storage)?;
     let new = || Writer {
         base,
@@ -33,6 +40,7 @@ pub fn storage_to_markdown(storage: &str, base: &Url, space: &str, file: Files<'
         files: HashMap::new(),
         shown: BTreeSet::new(),
         diagrams: Diagrams::new(file),
+        macros,
         names: HashMap::new(),
         headings: Vec::new(),
         anchors: HashMap::new(),
@@ -301,6 +309,7 @@ struct Writer<'a, 'f> {
     /// Those of `files` that the text shows as images.
     shown: BTreeSet<String>,
     diagrams: Diagrams<'f>,
+    macros: &'a Macros,
     /// How links in Markdown name the headings, by the anchors that Confluence gives them.
     names: HashMap<String, String>,
     /// What the headings say, with `{#name}` for each anchor.
@@ -1093,6 +1102,19 @@ impl Writer<'_, '_> {
     fn macro_block(&mut self, parts: &mut Vec<Part>, element: &Element, name: &str) {
         let code = element.child("ac:plain-text-body").map(Element::text);
         let body = element.child("ac:rich-text-body").map_or(&[][..], |body| &body.children);
+        if let Some(code) = &code
+            && let Some((language, _)) = self.macros.iter().find(|(_, known)| *known == name)
+        {
+            for parameter in element.parameters() {
+                let option = parameter.attribute("ac:name").unwrap_or_default();
+                // Confluence adds this one by itself when somebody edits the page.
+                if option != "atlassian-macro-output-type" {
+                    self.lost.add(format!("macro {name} option {option}").trim_end());
+                }
+            }
+            parts.push(code_block(language, code));
+            return self.add(parts, body);
+        }
         if is_box(name) {
             self.note(element);
             let title = self.title(element, None).map_or(String::new(), |title| format!(" {title}"));
@@ -1109,7 +1131,12 @@ impl Writer<'_, '_> {
             // The server writes `{code:java}` without a name for the language.
             let unnamed = || element.parameter("").filter(|_| name == "code");
             let language = element.parameter("language").or_else(unnamed).map(Element::text).unwrap_or_default();
-            parts.push(code_block(language.trim(), &code.unwrap_or_default()));
+            let language = language.trim();
+            // Written again the block is the macro of its language.
+            if self.macros.contains_key(language) {
+                self.lost.add(&format!("macro {name} language {language}"));
+            }
+            parts.push(code_block(language, &code.unwrap_or_default()));
         } else {
             let mut line = self.new_line();
             self.macro_inline(&mut line, element, name);
@@ -1406,7 +1433,7 @@ fn trimmed(code: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{CodeBlock, File, with_source};
+    use crate::{CodeBlock, File, markdown_to_storage, with_source};
 
     fn convert(storage: &str) -> Result<Converted, String> {
         convert_with(storage, &|_| None)
@@ -1414,7 +1441,66 @@ mod tests {
 
     fn convert_with(storage: &str, path: &dyn Fn(&str) -> Option<String>) -> Result<Converted, String> {
         let file = |name: &str| path(name).map(|path| File { path, content: b"" });
-        storage_to_markdown(storage, &Url::parse("https://wiki.example.com/c").expect("URL"), "DEV", &file)
+        storage_to_markdown(
+            storage,
+            &Url::parse("https://wiki.example.com/c").expect("URL"),
+            "DEV",
+            &file,
+            &Macros::new(),
+        )
+    }
+
+    #[test]
+    fn a_macro_can_be_the_code_block_that_it_shows() {
+        let macros = Macros::from([("puml".to_owned(), "plantuml".to_owned())]);
+        let convert = |storage: &str| {
+            let base = Url::parse("https://wiki.example.com/c").expect("URL");
+            let got = storage_to_markdown(storage, &base, "DEV", &|_| None, &macros).expect("Markdown");
+            (got.text, got.lost.to_string())
+        };
+        let body = "<ac:plain-text-body><![CDATA[a -> b\n\n  c]]></ac:plain-text-body>";
+        let block = "```puml\na -> b\n\n  c\n```";
+        assert_eq!(convert(&macro_of("plantuml", body)), (block.to_owned(), String::new()));
+        let options =
+            "<ac:parameter ac:name=\"type\">dot</ac:parameter><ac:parameter ac:name=\"width\">9</ac:parameter>";
+        let lost = "macro plantuml option type, macro plantuml option width".to_owned();
+        assert_eq!(convert(&macro_of("plantuml", &format!("{options}{body}"))), (block.to_owned(), lost));
+        for unnamed in
+            ["<ac:default-parameter>dot</ac:default-parameter>", "<ac:parameter ac:name=\"\">dot</ac:parameter>"]
+        {
+            let lost = "macro plantuml option".to_owned();
+            assert_eq!(convert(&macro_of("plantuml", &format!("{unnamed}{body}"))), (block.to_owned(), lost));
+        }
+        let added = "<ac:parameter ac:name=\"atlassian-macro-output-type\">INLINE</ac:parameter>";
+        assert_eq!(convert(&macro_of("plantuml", &format!("{added}{body}"))), (block.to_owned(), String::new()));
+        let rich = macro_of("plantuml", "<ac:rich-text-body><p>a</p></ac:rich-text-body>");
+        assert_eq!(convert(&rich), ("[macro plantuml]\n\na".to_owned(), "macro plantuml".to_owned()));
+        let both = macro_of("plantuml", &format!("{body}<ac:rich-text-body><p>a</p></ac:rich-text-body>"));
+        assert_eq!(convert(&both), (format!("{block}\n\na"), String::new()));
+    }
+
+    /// Written again it is the macro of the language, which shows something else.
+    #[test]
+    fn code_in_a_language_that_has_a_macro_is_named() {
+        let macros = Macros::from([("puml".to_owned(), "plantuml".to_owned())]);
+        let base = Url::parse("https://wiki.example.com/c").expect("URL");
+        for (language, lost) in [("puml", "macro code language puml"), ("java", "")] {
+            let parameter = format!("<ac:parameter ac:name=\"language\">{language}</ac:parameter>");
+            let body = "<ac:plain-text-body><![CDATA[a]]></ac:plain-text-body>";
+            let storage = macro_of("code", &format!("{parameter}{body}"));
+            let got = storage_to_markdown(&storage, &base, "DEV", &|_| None, &macros).expect("Markdown");
+            assert_eq!((got.text, got.lost.to_string()), (format!("```{language}\na\n```"), lost.to_owned()));
+        }
+    }
+
+    #[test]
+    fn a_macro_that_the_reader_knows_can_be_the_one_of_a_language() {
+        let macros = Macros::from([("log".to_owned(), "noformat".to_owned()), ("box".to_owned(), "info".to_owned())]);
+        let base = Url::parse("https://wiki.example.com/c").expect("URL");
+        let markdown = "```log\na\n```\n\n```box\nb\n```\n\n> [!info]\n> c";
+        let body = markdown_to_storage(markdown, &|_| None, &|_| None, &macros).expect("storage format");
+        let got = storage_to_markdown(&body.text, &base, "DEV", &|_| None, &macros).expect("Markdown");
+        assert_eq!((got.text.as_str(), got.lost.to_string()), (markdown, String::new()), "{}", body.text);
     }
 
     #[track_caller]
@@ -1972,7 +2058,7 @@ mod tests {
             Some(File { path: format!("{name}.svg"), content: content.as_bytes() })
         };
         let base = Url::parse("https://wiki.example.com/c").expect("URL");
-        let got = storage_to_markdown(storage, &base, "DEV", &file).expect("Markdown");
+        let got = storage_to_markdown(storage, &base, "DEV", &file, &Macros::new()).expect("Markdown");
         (got.text, got.lost.to_string(), got.files.into_iter().collect())
     }
 

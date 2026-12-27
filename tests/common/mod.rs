@@ -174,6 +174,11 @@ pub fn lab(server: &Server) -> String {
     format!("[servers.lab]\njira = \"{0}\"\nconfluence = \"{0}\"\n", server.url)
 }
 
+/// As `lab`, with a macro for the code blocks in the languages `puml` and `dot`.
+pub fn lab_with_macros(server: &Server) -> String {
+    format!("{}[servers.lab.confluence_macros]\npuml = \"plantuml\"\ndot = \"a&<\\\"b\"\n", lab(server))
+}
+
 #[track_caller]
 pub fn done(out: &Out) {
     assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""), "stdout: {}", out.stdout);

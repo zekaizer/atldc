@@ -107,7 +107,20 @@ impl<'a> Client<'a> {
     pub fn get(&self, path: &[&str], query: &[(&str, &str)], name: &str) -> Result<Value, Failure> {
         let mut url = self.url(path);
         url.query_pairs_mut().extend_pairs(query);
-        let found = self.ask(&url)?;
+        self.named(self.ask(|| self.send(&url))?, name)
+    }
+
+    /// As `get`, for a question that is a POST with `body`. It must be one that changes nothing on the server.
+    pub fn question(&self, path: &[&str], body: &Value, name: &str) -> Result<Value, Failure> {
+        let (url, body) = (self.url(path), body.to_string());
+        let send = || {
+            let request = self.signed(self.agent.post(url.as_str()).content_type("application/json"));
+            request.send(body.as_bytes()).map_err(|e| self.unreachable(&e))
+        };
+        self.named(self.ask(send)?, name)
+    }
+
+    fn named(&self, found: Value, name: &str) -> Result<Value, Failure> {
         if found[name].is_null() {
             let Self { server, base, product, .. } = self;
             let message = format!(
@@ -133,8 +146,8 @@ impl<'a> Client<'a> {
         }
     }
 
-    fn ask(&self, url: &Url) -> Result<Value, Failure> {
-        let response = self.patiently(|| self.send(url))?;
+    fn ask(&self, send: impl Fn() -> Result<Response<Body>, Failure>) -> Result<Value, Failure> {
+        let response = self.patiently(send)?;
         let status = response.status().as_u16();
         if matches!(status, 200..300 | 400..500) && status != 401 && !self.logged_in(&response)? {
             return Err(self.not_accepted());
@@ -184,7 +197,7 @@ impl<'a> Client<'a> {
         names: fn(&Value) -> bool,
     ) -> Result<Value, Failure> {
         if !self.known.get() {
-            self.ask(&self.me())?;
+            self.ask(|| self.send(&self.me()))?;
             self.known.set(true);
         }
         let response = self.patiently(|| {

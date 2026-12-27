@@ -31,7 +31,9 @@ The servers pass a TIFF on as it is, and of the common browsers only Safari draw
    `.jpeg`, `.gif`, `.webp` or `.bmp`, and a `data:` address.
 2. **The first bytes of a file say what it is, not its name.** The upload gets the media type and the
    ending that belong to the content. A file of no such kind is not sent, and is named in the
-   `simplified` list.
+   `simplified` list. An SVG or a PNG from a file that ends in `.drawio.svg` or `.drawio.png` keeps
+   the `.drawio` before its ending, as draw.io and its extensions know a file with a diagram inside
+   by it. Files with the same content are one attachment, with the name of the first in the body.
 3. **`--save` writes the attached images of these kinds beside the text**, so `read` makes files with
    these endings and `.md`, and no other. The content must be an image that a write takes, as a
    proxy can answer with its login page. An image of more than 64 MB is left out and named.

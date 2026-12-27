@@ -5,7 +5,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
-use dc_markup::{Body, CodeBlock, Files, markdown_to_storage, markdown_to_wiki, wiki_to_markdown, with_source};
+use dc_markup::{Body, CodeBlock, Files, Macros, markdown_to_storage, markdown_to_wiki, wiki_to_markdown, with_source};
 
 use crate::check::{DRAWING, body_has, diagrams_stay, file, is_named, once, saved, strict, text};
 use crate::known;
@@ -39,8 +39,8 @@ pub fn is_read(wiki: &str) {
     assert!(!has_control, "a control character, {markdown:?}\n{}", context());
 
     let ask = |path: &str| panic!("an issue asks for the file {path:?}\n{}", context());
-    let Body { text: body, lost: more, .. } =
-        markdown_to_storage(&markdown, &ask, &|_| None).unwrap_or_else(|problem| panic!("{problem}\n{}", context()));
+    let Body { text: body, lost: more, .. } = markdown_to_storage(&markdown, &ask, &|_| None, &Macros::new())
+        .unwrap_or_else(|problem| panic!("{problem}\n{}", context()));
     let more = more.to_string();
     // The writer of pages names what is no address and no attachment, and an image that is not of the web.
     let is_local = |lost: &str| ["relative link", "image ", "data image"].iter().any(|name| lost.starts_with(name));
@@ -149,7 +149,7 @@ pub fn files_stay(wiki: &str) {
 
 /// Markdown to wiki markup.
 pub fn is_written(markdown: &str) {
-    let Body { text: wiki, lost, images } = match markdown_to_wiki(markdown, &file, &|_| None) {
+    let Body { text: wiki, lost, images, .. } = match markdown_to_wiki(markdown, &file, &|_| None) {
         Ok(body) => body,
         Err(problem) => {
             assert!(problem.contains("nested deeper"), "{problem}\n{markdown}");
@@ -200,7 +200,9 @@ pub fn is_written(markdown: &str) {
 
 /// What the Markdown is as the body of a page.
 fn body_of(markdown: &str) -> Vec<Node> {
-    let body = markdown_to_storage(markdown, &file, &|_| None).unwrap_or_else(|e| panic!("{e}\n{markdown}")).text;
+    let body = markdown_to_storage(markdown, &file, &|_| None, &Macros::new())
+        .unwrap_or_else(|e| panic!("{e}\n{markdown}"))
+        .text;
     strict(&body).unwrap_or_else(|e| panic!("not well-formed, {e}\n{markdown}\n{body}"))
 }
 

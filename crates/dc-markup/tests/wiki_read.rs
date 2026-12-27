@@ -4,7 +4,9 @@ mod common;
 
 use std::time::Duration;
 
-use dc_markup::{CodeBlock, Converted, File, markdown_to_wiki, storage_to_markdown, wiki_to_markdown, with_source};
+use dc_markup::{
+    CodeBlock, Converted, File, Macros, markdown_to_wiki, storage_to_markdown, wiki_to_markdown, with_source,
+};
 use serde::Deserialize;
 use url::Url;
 
@@ -32,6 +34,26 @@ fn images_that_have_a_file() {
     let expected =
         "![a|300](<img/구조 도 (1).svg>) ![](attachment:b.svg) [구조 도 (1).svg](<attachment:구조 도 (1).svg>)";
     assert!(markdown.starts_with(expected), "{markdown}");
+}
+
+#[test]
+fn a_file_of_draw_io_comes_back_with_its_name() {
+    let write = |markdown: &str, width: u32| {
+        let svg = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\"/>");
+        let body = markdown_to_wiki(markdown, &|_| Some(svg.clone().into_bytes()), &|_| None).expect("wiki markup");
+        (body.images[0].name.clone(), body.text)
+    };
+    let (name, wiki) = write("![a](img/net.drawio.svg)", 40);
+    assert!(name.starts_with("net-") && name.ends_with(".drawio.svg"), "{name}");
+    assert_eq!(wiki, format!("!{name}|width=40,alt=a!"));
+
+    let read = wiki_to_markdown(&wiki, &[&name], &|name| Some(File { path: name.to_owned(), content: b"" }));
+    assert_eq!(read.text, format!("![a|40]({name})"));
+    assert_eq!(write(&read.text, 40), (name.clone(), wiki));
+
+    let (changed, _) = write(&read.text, 41);
+    assert!(changed != name && changed.len() == name.len(), "{name} becomes {changed}");
+    assert!(changed.starts_with("net-") && changed.ends_with(".drawio.svg"), "{changed}");
 }
 
 #[test]
@@ -71,7 +93,7 @@ fn an_image_that_is_shown_often() {
         let wiki = "!a.svg!\n\n".repeat(1000);
         let storage = "<p><ac:image><ri:attachment ri:filename=\"a.svg\"/></ac:image></p>".repeat(1000);
         let read_wiki = || wiki_to_markdown(&wiki, &["a.svg"], &file);
-        let read_storage = || storage_to_markdown(&storage, &base, "DEV", &file).expect("Markdown");
+        let read_storage = || storage_to_markdown(&storage, &base, "DEV", &file, &Macros::new()).expect("Markdown");
         for read in [&read_wiki as &dyn Fn() -> Converted, &read_storage] {
             let mut got = None;
             let time = time(|| got = Some(read()));
