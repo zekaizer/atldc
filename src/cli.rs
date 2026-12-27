@@ -40,7 +40,7 @@ Options:
   --json               Print JSON instead of text, always in full
   --body-file <FILE>   Read the body from FILE, or from stdin with -. It is always Markdown: storage format and wiki markup
                        would show as plain text. SVG, PNG, JPEG, GIF, WebP and BMP files that it shows by a relative path
-                       are attached
+                       are attached. A ```mermaid block is attached as an image of the diagram
   -h, --help           Print help
   -V, --version        Print version
 
