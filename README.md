@@ -158,7 +158,8 @@ atldc read issue fields --project PROJ --type Bug
 ```
 
 A ` ```mermaid ` block becomes an image of the diagram on the server, and `--save` turns that image back into
-the block. The image keeps the source in the form of [docs/svg-source.md](docs/svg-source.md). If
-`confluence_macros` names a macro for `mermaid`, a page gets that instead.
+the block. The image keeps the source in the form of [docs/svg-source.md](docs/svg-source.md). It has the look
+of atldc, unless the block names a theme of Mermaid or colors of its own. If `confluence_macros` names a macro
+for `mermaid`, a page gets that instead.
 
 `preview` shows what `write` would send. `atldc --help` lists every command and option.

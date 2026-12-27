@@ -937,6 +937,30 @@ fn a_mermaid_block_is_attached_as_an_image() {
     }
 }
 
+/// `#94A3B8` is the border of a box in the look of atldc, `#CDE498` the inside of one in Mermaid's theme `forest`.
+#[test]
+fn a_mermaid_block_has_the_look_of_atldc_or_the_theme_that_it_names() {
+    let chart = "flowchart LR\n  A --> B\n";
+    for (block, colors, absent) in [
+        (chart.to_owned(), &["#94A3B8", "#FFFFFF"][..], "#ECECFF"),
+        (format!("{chart}  style B fill:#FFE4E6\n"), &["#94A3B8", "#FFE4E6"], "#ECECFF"),
+        (format!("---\nconfig:\n  theme: forest\n---\n{chart}"), &["#CDE498"], "#94A3B8"),
+        (format!("%%{{init: {{\"theme\": \"forest\"}}}}%%\n{chart}"), &["#CDE498"], "#94A3B8"),
+        (format!("---\nconfig:\n  theme: default\n---\n{chart}"), &["#ECECFF"], "#94A3B8"),
+        (
+            format!("---\nconfig:\n  theme: base\n  themeVariables:\n    primaryColor: \"#ABCDEF\"\n---\n{chart}"),
+            &["#ABCDEF"],
+            "#94A3B8",
+        ),
+    ] {
+        let server = attaching(|_| None);
+        done(&write_drawn("look", &server, &format!("```mermaid\n{block}```\n")));
+        let [(_, content)] = &files(&server)[..] else { panic!("not one file for {block}") };
+        let content = content.split("</metadata>").last().expect("drawing").to_uppercase();
+        assert!(colors.iter().all(|color| content.contains(color)) && !content.contains(absent), "{block}{content}");
+    }
+}
+
 #[test]
 fn a_mermaid_block_with_an_error_stays_code() {
     let server = attaching(|_| None);
