@@ -1,0 +1,101 @@
+# atldc
+
+Reads and writes Jira and Confluence **Data Center** from the command line, for coding agents and for
+people. Text comes out as Markdown and goes in as Markdown.
+
+Tested on Linux with Jira 9.12 and Confluence 7.19 and 9.2. It does not work with Atlassian Cloud.
+
+## Set up
+
+### 1. Install
+
+This needs a current stable Rust and a C compiler.
+
+```bash
+cargo install --locked --git https://github.com/zekaizer/atldc atldc
+```
+
+### 2. Name the servers
+
+Create `~/.config/atldc/config.toml`:
+
+```toml
+[servers.corp]
+jira = "https://jira.example.com"
+confluence = "https://wiki.example.com"
+
+[servers.legacy]
+confluence = "https://old.example.com/confluence"
+read_only = true
+ca_file = "corp-ca.pem"
+```
+
+- A name has lower-case letters, digits and `-`. It can stand for a Jira, a Confluence or both.
+- The URL is what stands before `/browse/` in the address of an issue, and before `/display/`,
+  `/spaces/` or `/pages/` in that of a page.
+- `read_only = true` refuses every `write` to the server.
+- `ca_file` is for a server whose certificate the system does not trust. The path starts at the config.
+
+### 3. Add the tokens
+
+Jira and Confluence each have their own personal access token, with all the rights of its user:
+
+- **Jira:** your avatar → **Profile** → **Personal access tokens** → **Create token**
+- **Confluence:** your avatar → **Settings** → **Personal access tokens** → **Create token**
+
+Make a file that only you can read. atldc refuses any other.
+
+```bash
+touch ~/.config/atldc/.env && chmod 600 ~/.config/atldc/.env
+```
+
+Put one line in it for each token. The name has the server in capitals, with `_` for `-`:
+
+```
+ATLDC_CORP_JIRA_TOKEN=...
+ATLDC_CORP_CONFLUENCE_TOKEN=...
+ATLDC_LEGACY_CONFLUENCE_TOKEN=...
+```
+
+### 4. Check
+
+```bash
+atldc read issue search 'assignee = currentUser()' --server corp
+```
+
+```bash
+atldc read page search 'creator = currentUser()' --server corp
+```
+
+The exit code 3 means that the server does not accept the token.
+
+### 5. Set the permissions of an agent
+
+The first word of a command says what it may do: `read` and `preview` never change a server, `write` does.
+For Claude Code, in `~/.claude/settings.json`:
+
+```json
+{
+  "permissions": {
+    "allow": ["Bash(atldc read *)", "Bash(atldc preview *)"],
+    "ask": ["Bash(atldc write *)"],
+    "deny": ["Read(~/.config/atldc/.env)"]
+  }
+}
+```
+
+## Use
+
+```bash
+atldc read issue show PROJ-1
+```
+
+```bash
+atldc read page show https://wiki.example.com/display/DEV/Notes --save notes.md
+```
+
+```bash
+atldc preview page create --space DEV --title "Notes" --body-file notes.md --server corp
+```
+
+`preview` shows what `write` would send. `atldc --help` lists every command and option.
