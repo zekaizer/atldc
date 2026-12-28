@@ -222,7 +222,7 @@ pub fn show_comment(client: &Client<'_>, page: &Page, id: &str) -> Result<Value,
 /// The users that bodies mention by their key. The server is asked for each of them once, and no more after a failure: that
 /// must not hide the body, and the next answer would be the same.
 pub struct Names<'a> {
-    client: Option<&'a Client<'a>>,
+    client: &'a Client<'a>,
     /// As the server gives them, by key. Null is one that it does not have.
     users: RefCell<BTreeMap<String, Value>>,
     pub failure: RefCell<Option<Failure>>,
@@ -230,8 +230,8 @@ pub struct Names<'a> {
 }
 
 impl<'a> Names<'a> {
-    /// `contents` are pages and comments, which name some users themselves. Without a client the others stay unknown.
-    pub fn new(client: Option<&'a Client<'a>>, contents: &[Value]) -> Self {
+    /// `contents` are pages and comments, which name some users themselves.
+    pub fn new(client: &'a Client<'a>, contents: &[Value]) -> Self {
         let users = contents.iter().flat_map(|content| [&content["version"]["by"], &content["history"]["createdBy"]]);
         let users = users.filter_map(|user| Some((user["userKey"].as_str()?.to_owned(), user.clone()))).collect();
         Self { client, users: RefCell::new(users), failure: RefCell::default(), mentioned: RefCell::default() }
@@ -239,8 +239,10 @@ impl<'a> Names<'a> {
 
     pub fn name(&self, key: &str) -> Option<String> {
         if !self.users.borrow().contains_key(key) {
-            let client = self.client.filter(|_| self.failure.borrow().is_none())?;
-            let user = match client.get(&["rest", "api", "user"], &[("key", key)], "username") {
+            if self.failure.borrow().is_some() {
+                return None;
+            }
+            let user = match self.client.get(&["rest", "api", "user"], &[("key", key)], "username") {
                 Err(failure) if failure.status == Some(404) => Value::Null,
                 Err(failure) => {
                     self.failure.replace(Some(failure));

@@ -190,8 +190,10 @@ Work logs: 2, every line of a comment starts with >
     );
     assert_eq!(out.stdout, expected);
 
+    let before = server.lines().len();
     let out = run("list", &lab(&server), &["read", "issue", "worklog", "PROJ-1", "--json"]);
     assert_eq!(json_of(&out)["response"]["worklogs"][1]["id"], "10101");
+    assert_eq!(server.lines()[before..], ["GET /rest/api/2/issue/PROJ-1/worklog"]);
 }
 
 #[test]

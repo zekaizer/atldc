@@ -361,7 +361,7 @@ fn replace_content(
         })
     };
     let space = confluence::space_of(&found);
-    let names = confluence::Names::new(Some(client), std::slice::from_ref(&found));
+    let names = confluence::Names::new(client, std::slice::from_ref(&found));
     let users = |key: &str| names.name(key);
     let stored = Stored { storage: &old.body, base, space, attachment: &attachment, users: &users };
     let changed = text.convert(
