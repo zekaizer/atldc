@@ -172,8 +172,8 @@ Measured with Jira 9.12 and Confluence 7.19 and 9.2:
     after a failure atldc says which ones were changed. All issues of a call are on one server.
 15. **`issue rank` puts issues before or after another one**, in the order given. The order holds for all boards and for
     the backlog, as Jira has only one.
-16. **What Jira has only in a browser is refused with the address of the page**: another project, another parent, and
-    another type for a sub-task.
+16. **What Jira has only in a browser is refused with the address of the page**: another project, another parent,
+    another type for a sub-task, and for other issues the types that Jira does not offer.
 17. **`page copy` makes a new page from the body as the server has it**, not from Markdown, so that nothing is lost. It
     goes beside the copied page, below `--parent`, or without a parent into another `--space`.
     - All attachments go along, each with its type, as a macro can show one that the body does not name. They are read

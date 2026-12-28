@@ -7,6 +7,7 @@ use std::str::FromStr;
 
 use dc_markup::{Lost, markdown_to_wiki};
 use serde_json::{Map, Value, json};
+use url::Url;
 
 use crate::change::Steps;
 use crate::cli::Entries;
@@ -313,7 +314,9 @@ impl Form<'_> {
                     change.lost = body.lost;
                     vec![(json!(body.text), one_line(&body.text))]
                 }
-                (_, given) => self.values(field, &name, given)?,
+                (_, given) => self
+                    .values(field, &name, given)
+                    .map_err(|failure| if id == "issuetype" { failure.and(&self.other_types()) } else { failure })?,
             };
             match option {
                 "--set" => change.set = Some(values),
@@ -448,34 +451,42 @@ impl Form<'_> {
         let [key, parent] = [&self.issue["key"], &self.issue["fields"]["parent"]["key"]].map(text);
         let field = &self.fields[id];
         let is_of_parent = id == "project" || field["schema"]["custom"] == SPRINT || field["schema"]["custom"] == EPIC;
-        let in_browser = |page: &str| {
-            let mut url = self.client.url(&["secure", page]);
-            url.query_pairs_mut().append_pair("id", &text(&self.issue["id"]));
-            url
-        };
         Err(Failure::refused(match (id, parent.is_empty()) {
             (_, false) if is_of_parent => {
                 let name = text(&self.issue["names"][id]);
                 format!("{key} is a sub-task and has the {name} of its parent {parent}")
             }
             ("project", _) => {
-                let url = in_browser("MoveIssue!default.jspa");
+                let url = self.in_browser("MoveIssue!default.jspa");
                 let advice = "atldc can make a new issue there with issue create, and connect the two with issue link";
                 format!("Jira moves an issue to another project only in a browser, at {url}; {advice}")
             }
             ("parent", true) => {
-                format!("Jira makes an issue a sub-task only in a browser, at {}", in_browser("ConvertIssue.jspa"))
+                format!("Jira makes an issue a sub-task only in a browser, at {}", self.in_browser("ConvertIssue.jspa"))
             }
             ("parent", false) => {
-                let url = in_browser("MoveSubTaskChooseOperation!default.jspa");
+                let url = self.in_browser("MoveSubTaskChooseOperation!default.jspa");
                 format!("Jira gives a sub-task another parent only in a browser, at {url}")
             }
             ("issuetype", false) => {
-                let url = in_browser("ConvertSubTask.jspa");
+                let url = self.in_browser("ConvertSubTask.jspa");
                 format!("{key} is a sub-task, and atldc does not change its type; a browser can, at {url}")
             }
             _ => return Ok(()),
         }))
+    }
+
+    /// Of the types that Jira does not offer for an issue that is no sub-task.
+    fn other_types(&self) -> String {
+        let [sub, moved] = ["ConvertIssue.jspa", "MoveIssue!default.jspa"].map(|page| self.in_browser(page));
+        format!("only a browser makes it a sub-task, at {sub}, or gives it a type with another workflow, at {moved}")
+    }
+
+    /// The page of Jira that changes the issue.
+    fn in_browser(&self, page: &str) -> Url {
+        let mut url = self.client.url(&["secure", page]);
+        url.query_pairs_mut().append_pair("id", &text(&self.issue["id"]));
+        url
     }
 
     fn names(&self) -> String {

@@ -769,6 +769,8 @@ fn what_jira_does_not_change_by_rest_is_refused() {
     let (moving, converting) = (page("MoveIssue%21default.jspa?id=100"), page("ConvertIssue.jspa?id=100"));
     refused("project", &["--set", "Project=OTHER"], &["another project", &moving, "issue create"]);
     refused("parent", &["--set", "parent=PROJ-2"], &["sub-task", &converting]);
+    let other = [r#"no value "Sub-task"; it has: Task, Bug; "#, "a sub-task", &converting, "another workflow", &moving];
+    refused("type", &["--set", "Issue Type=Sub-task"], &other);
 
     let sub = |name: &str, option: &str, words: &[&str]| refused_of("PROJ-7", name, &["--set", option], words);
     sub("sub-project", "Project=OTHER", &["PROJ-7 is a sub-task", "its parent PROJ-1"]);
