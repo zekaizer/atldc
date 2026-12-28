@@ -17,7 +17,7 @@ use quick_xml::escape::{resolve_html5_entity, unescape_with};
 use quick_xml::events::attributes::Attributes;
 
 use crate::model::{Align, Block, Cell, Inline, Kind, Macro, Source, Style, Target, Task, is_name, pixels, plain};
-use crate::raster::has_image_ending;
+use crate::raster::{Format, has_image_ending};
 use crate::svg::{Drawing, is_hash, is_in_stem, percent_decoded};
 use crate::theme::Images;
 use crate::{CodeBlock, Draw, Image, Lost};
@@ -1551,9 +1551,7 @@ impl<'s> Parser<'s> {
                     let stem = stem(if is_drawio { &path[..path.len() - ".svg".len()] } else { path });
                     let mut drawing = Drawing::from_file(&content, &stem);
                     // draw.io and its extensions know a file with a diagram inside by this end of the name.
-                    if is_drawio
-                        && let Some(Drawing { name, media_type: "image/svg+xml" | "image/png", .. }) = &mut drawing
-                    {
+                    if is_drawio && let Some(Drawing { name, format: Format::Svg | Format::Png, .. }) = &mut drawing {
                         *name = name.replace('.', ".drawio.");
                     }
                     drawing.ok_or_else(|| format!("image {path} not readable as an image"))
@@ -1579,8 +1577,8 @@ impl<'s> Parser<'s> {
         }
         let images = &mut self.images;
         let name = self.image_names.entry(drawing.hash).or_insert_with(|| {
-            let Drawing { name, media_type, content, .. } = drawing;
-            images.push(Image { name: name.clone(), media_type: (*media_type).into(), content: content.clone() });
+            let Drawing { name, format, content, .. } = drawing;
+            images.push(Image { name: name.clone(), media_type: format.media_type().into(), content: content.clone() });
             drawing.name.clone()
         });
         name.clone()

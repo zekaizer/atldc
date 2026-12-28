@@ -9,15 +9,12 @@ use quick_xml::escape::{escape, resolve_html5_entity, resolve_xml_entity, unesca
 use quick_xml::events::Event;
 
 use crate::model::length;
-use crate::raster;
+use crate::raster::{self, Format};
 use crate::theme::Images;
 use crate::{CodeBlock, source, with_source};
 
 const SVG: &str = "http://www.w3.org/2000/svg";
 const XLINK: &str = "http://www.w3.org/1999/xlink";
-
-/// The ending and the media type.
-const FILE: (&str, &str) = ("svg", "image/svg+xml");
 
 const SPACE: [char; 4] = [' ', '\t', '\r', '\n'];
 
@@ -62,7 +59,7 @@ const SCALE: f64 = 2.0;
 /// An image as a file of its own.
 pub struct Drawing {
     pub name: String,
-    pub media_type: &'static str,
+    pub format: Format,
     pub content: Vec<u8>,
     /// The same for the same content in every version.
     pub hash: u64,
@@ -79,7 +76,7 @@ impl Drawing {
         let (own, _) = self.size?;
         let width = self.size.zip(limits).map_or(own, |(size, limits)| limits.width(size));
         // Without a width a server shows an SVG in the size of its own choice.
-        (width < own || self.media_type == FILE.1).then(|| width.ceil() as u32)
+        (width < own || self.format == Format::Svg).then(|| width.ceil() as u32)
     }
 
     /// `None` is what a browser does not take for an SVG document. `stem` is the start of the name.
@@ -147,7 +144,7 @@ impl Drawing {
             size: Some(size),
             title: document.title.unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" "),
             lost: lost.iter().filter(|(is_lost, _)| *is_lost).map(|(_, what)| *what).collect(),
-            ..Drawing::file(content.into_bytes(), stem, FILE)
+            ..Drawing::file(content.into_bytes(), stem, Format::Svg)
         })
     }
 
@@ -171,10 +168,10 @@ impl Drawing {
         Some(Drawing { size, ..Drawing::file(content.to_owned(), stem, raster::kind(content)?) })
     }
 
-    fn file(content: Vec<u8>, stem: &str, (ending, media_type): (&str, &'static str)) -> Drawing {
+    fn file(content: Vec<u8>, stem: &str, format: Format) -> Drawing {
         let hash = hash(&content);
-        let name = format!("{stem}-{hash:016x}.{ending}");
-        Drawing { name, media_type, content, hash, size: None, title: String::new(), lost: Vec::new() }
+        let name = format!("{stem}-{hash:016x}.{}", format.ending());
+        Drawing { name, format, content, hash, size: None, title: String::new(), lost: Vec::new() }
     }
 
     /// The image in a `data:` URL, if it has one. An inner `None` is an SVG that `new` has no drawing for.
@@ -182,7 +179,7 @@ impl Drawing {
         let (scheme, rest) = url.split_once(':')?;
         let (head, data) = rest.split_once(',').unwrap_or((rest, ""));
         let mut parts = head.split(';').map(str::trim);
-        let is_svg = parts.next().is_some_and(|kind| kind.eq_ignore_ascii_case("image/svg+xml"));
+        let is_svg = parts.next().is_some_and(|kind| kind.eq_ignore_ascii_case(Format::Svg.media_type()));
         if !scheme.eq_ignore_ascii_case("data") {
             return None;
         }
