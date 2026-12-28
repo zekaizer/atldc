@@ -322,7 +322,7 @@ pub(crate) fn line(pieces: &[Piece], role: Role, known: &str) -> String {
                 // With these the note or the label would be a link or, at the start of a line, the note a definition, and
                 // the link a callout.
                 let is_changed = match bits[..i] {
-                    [(Bit::Markup(_), _)] if role == Role::Quote && *link > 0 => text.starts_with('!'),
+                    [(Bit::LinkStart, _)] if role == Role::Quote => text.starts_with('!'),
                     [(Bit::Note(_), _)] | [.., (Bit::Break, _), (Bit::Note(_), _)] => text.starts_with(['(', ':']),
                     [.., (Bit::Note(_), _)] => text.starts_with('('),
                     _ => false,
@@ -351,9 +351,10 @@ pub(crate) fn line(pieces: &[Piece], role: Role, known: &str) -> String {
                 out += &if is_bare { (*url).to_owned() } else { format!("<{url}>") };
             }
             Bit::Mark(mark, _) => out += mark,
-            Bit::Markup(text) => out += text,
-            Bit::Label(text) => out += text,
+            Bit::Code(text) | Bit::Markup(text) | Bit::Label(text) => out += text,
+            Bit::LinkStart => out.push('['),
             Bit::Note(number) => out += &format!("[^{number}]"),
+            Bit::BreakTag => out += "<br>",
             Bit::Break => out.push('\n'),
         }
         is_start = matches!(bit, Bit::Break);
@@ -371,7 +372,7 @@ pub(crate) fn line(pieces: &[Piece], role: Role, known: &str) -> String {
         parts.is_some_and(|(name, rest)| !name.is_empty() && !name.contains([' ', '\t']) && rest.starts_with(':'))
     };
     // With a backslash before its bracket a link would be none, and its target and title Markdown.
-    let is_link = |line: &[(Bit<'_>, usize)]| matches!(line, [(Bit::Markup(text), _), ..] if text == "[");
+    let is_link = |line: &[(Bit<'_>, usize)]| matches!(line, [(Bit::LinkStart, _), ..]);
     let links = bits.split(|(bit, _)| matches!(bit, Bit::Break)).map(is_link);
     let line = |(i, (line, is_link)): (usize, (&str, bool))| match line.split_at_checked(1) {
         Some((start, rest)) if (is_block || i > 0) && is_note(line) => {
@@ -415,11 +416,18 @@ enum Bit<'p> {
     Text(&'p str),
     /// Of a format, and whether it starts there.
     Mark(&'static str, bool),
+    /// With its backticks.
+    Code(String),
+    /// The bracket before what a link shows.
+    LinkStart,
+    /// The end of a link with its target, or an image.
     Markup(String),
     Url(&'p str),
     /// A mention or a macro.
     Label(String),
     Note(usize),
+    /// `<br>`
+    BreakTag,
     /// The end of a line of the source.
     Break,
 }
@@ -428,9 +436,9 @@ impl Bit<'_> {
     fn first(&self) -> Option<char> {
         match self {
             Bit::Text(text) | Bit::Mark(text, _) => text.chars().next(),
-            Bit::Markup(text) => text.chars().next(),
-            Bit::Url(_) => Some('<'),
-            Bit::Label(_) | Bit::Note(_) => Some('['),
+            Bit::Code(text) | Bit::Markup(text) => text.chars().next(),
+            Bit::Url(_) | Bit::BreakTag => Some('<'),
+            Bit::LinkStart | Bit::Label(_) | Bit::Note(_) => Some('['),
             Bit::Break => Some('\n'),
         }
     }
@@ -438,8 +446,9 @@ impl Bit<'_> {
     fn last(&self) -> Option<char> {
         match self {
             Bit::Text(text) | Bit::Mark(text, _) => text.chars().next_back(),
-            Bit::Markup(text) => text.chars().next_back(),
-            Bit::Url(_) => Some('>'),
+            Bit::Code(text) | Bit::Markup(text) => text.chars().next_back(),
+            Bit::Url(_) | Bit::BreakTag => Some('>'),
+            Bit::LinkStart => Some('['),
             Bit::Label(_) | Bit::Note(_) => Some(']'),
             Bit::Break => Some('\n'),
         }
@@ -464,17 +473,17 @@ fn bits(pieces: &[Piece], role: Role) -> Vec<(Bit<'_>, usize)> {
                 bits.push((Bit::Text(text), link));
                 bits.push((Bit::Mark("</code>", false), link));
             }
-            Piece::Code(text) => bits.push((Bit::Markup(code(text)), link)),
+            Piece::Code(text) => bits.push((Bit::Code(code(text)), link)),
             Piece::Break => {
                 // A line without text would end the paragraph.
                 let is_break = |i: Option<usize>| i.and_then(|i| pieces.get(i)) == Some(&Piece::Break);
                 let is_one = !is_break(i.checked_sub(1)) && !is_break(Some(i + 1));
                 let is_end = has_lines && link == 0 && !is_tag && is_one;
-                bits.push((if is_end { Bit::Break } else { Bit::Markup("<br>".to_owned()) }, link));
+                bits.push((if is_end { Bit::Break } else { Bit::BreakTag }, link));
             }
             Piece::Start(_) | Piece::End(_) => bits.push((Bit::Mark(marks[i], matches!(piece, Piece::Start(_))), link)),
             Piece::LinkStart => {
-                bits.push((Bit::Markup("[".to_owned()), 0));
+                bits.push((Bit::LinkStart, 0));
                 links += 1;
                 link = links;
             }
@@ -485,7 +494,7 @@ fn bits(pieces: &[Piece], role: Role) -> Vec<(Bit<'_>, usize)> {
             Piece::Url(url) if fits_in_angles(url) => bits.push((Bit::Url(url), link)),
             Piece::Url(url) => {
                 links += 1;
-                bits.push((Bit::Markup("[".to_owned()), 0));
+                bits.push((Bit::LinkStart, 0));
                 bits.push((Bit::Text(url), links));
                 bits.push((Bit::Markup(format!("]({})", target(url, ""))), 0));
             }
@@ -632,8 +641,7 @@ fn partners(bits: &[(Bit<'_>, usize)], known: &str) -> Vec<String> {
                     add(i, sign, open.get(&(sign, *link)).is_some_and(|count| *count > 0));
                 }
                 add(i, '[', brackets.contains(link));
-                let is_mail =
-                    |bit: &Bit<'_>| matches!(bit, Bit::Markup(code) if code.starts_with('`') && code.contains('@'));
+                let is_mail = |bit: &Bit<'_>| matches!(bit, Bit::Code(code) if code.contains('@'));
                 // The mark of a format can be a part of the address too.
                 let next = bits[i + 1..].iter().find(|(bit, _)| !matches!(bit, Bit::Mark(..)));
                 add(i, '@', next.is_some_and(|(bit, _)| is_mail(bit)));
@@ -678,6 +686,9 @@ fn partners(bits: &[(Bit<'_>, usize)], known: &str) -> Vec<String> {
             Bit::Mark(mark, true) => {
                 let sign = mark.chars().next().unwrap_or_default();
                 ends.extend(can_open(sign, after(i), before(i)).then(|| key(sign, *link)));
+            }
+            Bit::Code(_) => {
+                ends.insert(key('`', 0));
             }
             Bit::Markup(text) if text.contains('`') => {
                 ends.insert(key('`', 0));
@@ -1171,8 +1182,7 @@ fn is_bare(url: &str) -> bool {
 /// Whether an address without marks ends where these bits begin.
 fn ends_address(rest: &[(Bit<'_>, usize)]) -> bool {
     match rest {
-        [] | [(Bit::Break, _), ..] => true,
-        [(Bit::Markup(text), _), ..] => text == "<br>",
+        [] | [(Bit::Break | Bit::BreakTag, _), ..] => true,
         [(Bit::Text(text), _), rest @ ..] => {
             let text = text.trim_start_matches(|c| "?!.,:)".contains(c));
             text.starts_with([' ', '\t']) || text.is_empty() && rest.is_empty()
