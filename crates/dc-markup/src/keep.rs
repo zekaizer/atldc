@@ -20,7 +20,7 @@ use crate::svg::{Drawing, hash, own_images};
 use crate::words::{Token, changes, line_key, links, tokens};
 use crate::{Body, CodeBlock, Draw, File, Files, Lost, Macros, Theme, Users, source};
 
-use plan::{Step, Unit, plan};
+use plan::{Step, Unit, UnitKind, plan};
 
 /// The body of a page or a comment that is on a server.
 pub struct Stored<'a> {
@@ -762,12 +762,14 @@ impl Editor<'_, '_> {
         let olds: Vec<_> = (0..origins.len())
             .map(|i| Unit {
                 keys: old.iter().map(|items| key(&items[i])).collect(),
-                kind: 0,
+                kind: UnitKind::Item,
                 piece: Piece::Item(old[0][i].1),
             })
             .collect();
-        let news: Vec<_> =
-            new.iter().map(|item| Unit { keys: vec![key(item)], kind: 0, piece: Piece::Item(item.1) }).collect();
+        let news: Vec<_> = new
+            .iter()
+            .map(|item| Unit { keys: vec![key(item)], kind: UnitKind::Item, piece: Piece::Item(item.1) })
+            .collect();
         let Some(mut at) = origin.start else { return false };
         for step in plan(origins, &olds, &news, &|_, _| true) {
             match step {
@@ -829,7 +831,11 @@ impl Editor<'_, '_> {
         let new_header = new_header.as_ref().or((header.is_none() && has_header).then_some(&empty));
         let new: Vec<_> = new_header.into_iter().chain(new_rows).collect();
         fn unit(row: &[Cell], is_header: bool) -> Unit<'_> {
-            Unit { keys: vec![format!("{is_header}{}", row_key(row))], kind: is_header.into(), piece: Piece::Row(row) }
+            Unit {
+                keys: vec![format!("{is_header}{}", row_key(row))],
+                kind: UnitKind::Row { is_header },
+                piece: Piece::Row(row),
+            }
         }
         let olds: Vec<_> = old.iter().enumerate().map(|(i, row)| unit(row, i == 0 && has_header)).collect();
         let is_new_header = |j: usize| j == 0 && new_header.is_some();
@@ -1020,22 +1026,21 @@ fn is_macro(line: &[Inline]) -> bool {
     matches!(tokens(line)[..], [Token::Macro(_)])
 }
 
-/// Blocks of one kind can take the place of each other.
-fn kind(block: &Block) -> u8 {
+fn kind(block: &Block) -> UnitKind {
     match block {
-        // The line that stands for a macro is none of text, and neither is an image.
         Block::Paragraph(line) | Block::Plain(line) => match &line[..] {
-            [Inline::Image { .. }] => 18,
-            _ => is_macro(line).into(),
+            [Inline::Image { .. }] => UnitKind::Image,
+            _ if is_macro(line) => UnitKind::Macro,
+            _ => UnitKind::Text,
         },
-        Block::Heading(..) => 2,
-        Block::Code { .. } => 3,
-        Block::Quote(_) => 4,
-        Block::List { ordered, .. } => 5 + u8::from(*ordered),
-        Block::Tasks(_) => 7,
-        Block::Table { .. } => 8,
-        Block::Rule => 9,
-        Block::Footnotes(_) => 10,
-        Block::Callout { kind, .. } => 11 + *kind as u8,
+        Block::Heading(..) => UnitKind::Heading,
+        Block::Code { .. } => UnitKind::Code,
+        Block::Quote(_) => UnitKind::Quote,
+        Block::List { ordered, .. } => UnitKind::List { ordered: *ordered },
+        Block::Tasks(_) => UnitKind::Tasks,
+        Block::Table { .. } => UnitKind::Table,
+        Block::Rule => UnitKind::Rule,
+        Block::Footnotes(_) => UnitKind::Footnotes,
+        Block::Callout { kind, .. } => UnitKind::Callout(*kind),
     }
 }

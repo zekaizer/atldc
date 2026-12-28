@@ -4,6 +4,7 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 
 use super::Piece;
+use crate::model::Kind;
 use crate::origin::Origin;
 use crate::sequence::common;
 
@@ -11,9 +12,32 @@ use crate::sequence::common;
 pub struct Unit<'a> {
     /// Those of an old one in each form that the text can have.
     pub keys: Vec<String>,
-    /// One that has changed takes the place of one of the same kind.
-    pub kind: u8,
+    pub kind: UnitKind,
     pub piece: Piece<'a>,
+}
+
+/// One that has changed takes the place of one of the same kind.
+#[derive(Clone, Copy, PartialEq)]
+pub enum UnitKind {
+    Text,
+    /// The line that stands for a macro is none of text, and neither is an image.
+    Macro,
+    Image,
+    Heading,
+    Code,
+    Quote,
+    List {
+        ordered: bool,
+    },
+    Tasks,
+    Table,
+    Rule,
+    Footnotes,
+    Callout(Kind),
+    Item,
+    Row {
+        is_header: bool,
+    },
 }
 
 /// What becomes of the old units and where the new ones come from, in their order.
