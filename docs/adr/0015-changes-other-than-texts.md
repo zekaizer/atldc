@@ -68,6 +68,9 @@ Measured with Jira 9.12 and Confluence 7.19 and 9.2:
    refused without `--new-version`, which keeps the old one as an earlier version. An issue can have several.
 8. **`preview` asks the server** and shows each change as `old -> new`.
 9. **None of this needs `allow_delete`.** Every one of these changes can be taken back by the same command.
+10. **`read page history` lists the versions of a page, and `read page show --version` shows an old one**, without a hash.
+    No command restores it: its saved text goes back with `page update`, which asks for the hash of the present body as
+    ADR 11 says.
 
 ## Consequences
 
@@ -75,6 +78,9 @@ Measured with Jira 9.12 and Confluence 7.19 and 9.2:
 - Nothing protects a field that somebody else has changed since it was read, other than a text. Jira keeps the old value
   in the history of the issue, which `read issue history` shows.
 - Fields of apps that want a form of their own cannot be set. atldc says so.
+- An old version that comes back has lost what Markdown cannot hold. `read` names it.
+- Confluence 7.19 and 9.2 list the versions only in the part of the REST API that they call experimental. Another
+  release can do without it.
 
 ## Alternatives rejected
 

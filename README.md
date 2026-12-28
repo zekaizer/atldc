@@ -126,6 +126,17 @@ atldc preview page delete-unused-images 123456
 Confluence and Jira cannot mix checkboxes with other items in one list. atldc splits such a list where the kind
 changes, so that the checkboxes stay checkboxes, and names it as `simplified`.
 
+This lists the versions of a page, and saves an old one. To bring it back, send that file with the hash of the present
+body:
+
+```bash
+atldc read page history 123456
+```
+
+```bash
+atldc read page show 123456 --version 3 --save old.md
+```
+
 This lists all pages below a page, each with its version and the pages above it, but without their bodies:
 
 ```bash

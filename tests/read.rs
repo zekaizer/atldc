@@ -12,7 +12,7 @@ use std::time::Instant;
 
 use serde_json::{Value, json};
 
-use common::{Reply, Server, TOKEN, done, failed, lab, lab_with_macros, ok, run, status};
+use common::{Reply, Server, TOKEN, done, failed, json_of, lab, lab_with_macros, ok, run, status};
 
 fn issue() -> Value {
     let kim = json!({"name": "kim", "displayName": "Kim", "active": true});
@@ -342,6 +342,96 @@ fn page_show_names_the_labels() {
     let out = run("page-labels", &lab(&server), &["read", "page", "show", "123"]);
     done(&out);
     assert!(out.stdout.contains("\nParent: 11 Releases\nLabels: api, 분류 x\nVersion: 7"), "{}", out.stdout);
+}
+
+/// As a server with the page 123, which has seven versions.
+fn versioned(path: &str) -> Reply {
+    let by = json!({"username": "lee", "displayName": "Lee"});
+    let version = |number: u64, message: &str| json!({"by": by, "when": "2026-12-20T01:00:00.000Z", "message": message, "number": number, "minorEdit": false});
+    match path {
+        "/rest/experimental/content/123/version?limit=100&start=0" => ok(json!({
+            "results": [version(7, "Ports\n6 | fixed"), version(6, "")], "start": 0, "limit": 2, "size": 2,
+            "_links": {"next": "/rest/experimental/content/123/version?limit=2&start=2"}
+        })),
+        "/rest/experimental/content/123/version?limit=100&start=2" => ok(json!({
+            "results": [version(3, "First draft")], "start": 2, "limit": 2, "size": 1, "_links": {}
+        })),
+        "/rest/api/content/123?status=historical&version=3&expand=body.storage%2Cversion" => ok(json!({
+            "id": "123", "type": "page", "status": "historical", "title": "Old notes", "version": version(3, "First draft"),
+            "body": {"storage": {"value": "<p>Older <a href=\"/display/DEV/Home\">text</a></p>", "representation": "storage"}}
+        })),
+        path if path.contains("status=historical") => status(404, json!({"message": "No content found with id: 123"})),
+        path if path.starts_with("/rest/api/content/123?") => ok(page("123")),
+        path if path.starts_with("/rest/api/content?") => ok(json!({"results": [page("123")]})),
+        other => panic!("{other}"),
+    }
+}
+
+#[test]
+fn the_versions_of_a_page_are_listed() {
+    let server = Server::start(|path, _| versioned(path));
+    let args = ["read", "page", "history", "123"];
+    let out = run("history", &lab(&server), &args);
+    done(&out);
+    let expected = format!(
+        "Release notes
+{}/pages/viewpage.action?pageId=123 (server lab)
+
+Versions: 3, the newest first
+VERSION | MODIFIED | NOTE
+7 | 2026-12-20T01:00:00.000Z, Lee (lee) | Ports 6 | fixed
+6 | 2026-12-20T01:00:00.000Z, Lee (lee) | -
+3 | 2026-12-20T01:00:00.000Z, Lee (lee) | First draft
+",
+        server.url
+    );
+    assert_eq!(out.stdout, expected);
+    let answer = json_of(&run("history", &lab(&server), &[&args[..], &["--json"]].concat()));
+    assert_eq!(answer["response"][2]["number"], 3);
+}
+
+#[test]
+fn an_old_version_of_a_page_does_not_pass_for_the_present_one() {
+    let server = Server::start(|path, _| versioned(path));
+    let url = format!("{}/display/DEV/Release+notes", server.url);
+    for page in ["123", &url] {
+        let out = run("old-version", &lab(&server), &["read", "page", "show", page, "--version", "3"]);
+        done(&out);
+        let expected = format!(
+            "Old notes
+{0}/pages/viewpage.action?pageId=123 (server lab)
+
+Id: 123
+Space: DEV (Development)
+Version: 3, 2026-12-20T01:00:00.000Z, Lee (lee)
+Not the present version. To bring it back, save it with --save and give the file to page update, with the body hash \
+that read page show prints without --version
+
+Body (Markdown):
+Older [text]({0}/display/DEV/Home)
+",
+            server.url
+        );
+        assert_eq!(out.stdout, expected);
+    }
+    let out = run("old-version", &lab(&server), &["read", "page", "show", "123", "--version", "3", "--json"]);
+    let answer = json_of(&out);
+    assert_eq!(
+        (&answer["response"]["status"], &answer["response"]["version"]["number"]),
+        (&json!("historical"), &json!(3))
+    );
+}
+
+#[test]
+fn the_present_version_can_be_asked_for_by_its_number() {
+    let server = Server::start(|path, _| versioned(path));
+    let show = |more: &[&str]| run("number", &lab(&server), &[&["read", "page", "show", "123"], more].concat());
+    let (out, present) = (show(&["--version", "7"]), show(&[]));
+    done(&out);
+    assert_eq!(out.stdout, present.stdout);
+    assert_eq!(server.lines().len(), 2);
+    let words = ["No content found", "page 123 has no version 8", "read page history"];
+    failed(&show(&["--version", "8"]), 4, &words);
 }
 
 fn attachment(name: &str, kind: &str, bytes: u64) -> Value {
@@ -911,6 +1001,7 @@ fn a_target_that_names_no_issue_or_page_is_refused_unsent() {
         failed(&run("bad-page", &lab(&server), &["read", "page", "show", page]), 2, &["page id"]);
     }
     failed(&run("bad-limit", &lab(&server), &["read", "issue", "search", "x", "--limit", "0"]), 2, &["--limit"]);
+    failed(&run("bad-limit", &lab(&server), &["read", "page", "show", "1", "--version", "0"]), 2, &["--version"]);
     assert_eq!(server.lines(), [""; 0]);
 }
 

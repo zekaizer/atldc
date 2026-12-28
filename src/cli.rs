@@ -26,8 +26,12 @@ Commands:
   atldc read issue search <JQL>
   atldc read issue fields --project <KEY> --type <TYPE>
                                      The fields that a new issue can have, and which it needs
-  atldc read page show <PAGE>        Version, labels, names of attachments, and body as Markdown. To copy or change a page,
+  atldc read page show <PAGE> [--version <N>]
+                                     Version, labels, names of attachments, and body as Markdown. To copy or change a page,
                                      add --save <FILE.md>
+  atldc read page history <PAGE>     All versions, with the date, author and note of each. To bring one back, show it with
+                                     --version <N> --save <FILE.md>, and give that file to page update with the body hash
+                                     of the page as it is now
   atldc read page attachments <PAGE>
                                      All files that are attached to a page
   atldc read page attachment <PAGE> <NAME> --save <FILE>
@@ -203,8 +207,20 @@ pub enum ReadPage {
     Show {
         /// Page id or URL
         page: String,
+        /// Show this version instead of the present one; read page history lists them
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
+        version: Option<u32>,
         #[command(flatten)]
         cut: Cut,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// All versions, with the date, author and note of each
+    History {
+        /// Page id or URL
+        page: String,
+        #[command(flatten)]
+        parts: Paged,
         #[command(flatten)]
         common: Common,
     },
@@ -604,6 +620,7 @@ impl Read {
             }
             Read::Page(
                 ReadPage::Show { page, common, .. }
+                | ReadPage::History { page, common, .. }
                 | ReadPage::Attachments { page, common, .. }
                 | ReadPage::Attachment { page, common, .. }
                 | ReadPage::Comments { page, common, .. }
@@ -669,7 +686,7 @@ mod tests {
     fn help_lists_every_command_with_its_options() {
         let mut all = Vec::new();
         leaves(&Cli::command(), "atldc", &mut all);
-        assert_eq!(all.len(), 48);
+        assert_eq!(all.len(), 49);
         for (path, command) in all {
             let shown = path
                 .replace("atldc preview ", "atldc <preview|write> ")

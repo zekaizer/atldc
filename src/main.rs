@@ -89,15 +89,24 @@ fn read(command: &Read, client: &Client<'_>, macros: &Macros, json: bool) -> Res
             let shown = whole(jira::new_fields_text(client, project, kind, &found));
             (found, shown)
         }
-        Read::Page(ReadPage::Show { page, cut, .. }) => {
+        Read::Page(ReadPage::Show { page, version, cut, .. }) => {
             let page = confluence::page(page, client.base)?;
             cut.save.as_deref().map_or(Ok(()), save::check)?;
-            let found = confluence::show(client, &page)?;
+            let found = match version {
+                Some(number) => confluence::show_version(client, &page, *number)?,
+                None => confluence::show(client, &page)?,
+            };
             let shown = match &cut.save {
                 Some(file) => whole(confluence::save(client, &found, file, macros)?),
                 None => parts::choose(&confluence::show_text(client, &found, macros), cut.parts.part.as_ref()),
             };
             (found, shown)
+        }
+        Read::Page(ReadPage::History { page, parts, .. }) => {
+            let page = confluence::page(page, client.base)?;
+            let (page, found) = confluence::history(client, &page)?;
+            let shown = parts::choose(&confluence::history_text(client, &page, &found), parts.part.as_ref());
+            (Value::Array(found), shown)
         }
         Read::Page(ReadPage::Attachments { page, parts, .. }) => {
             let page = confluence::page(page, client.base)?;

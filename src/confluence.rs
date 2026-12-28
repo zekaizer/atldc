@@ -111,6 +111,24 @@ pub fn show(client: &Client<'_>, page: &Page) -> Result<Value, Failure> {
     find(client, page, "body.storage,version,space,ancestors,metadata.labels,children.attachment")
 }
 
+/// The page as it was at the version `number`. An old one has the status `historical`. It comes without a parent, labels
+/// and attachments, as those are of the present page.
+pub fn show_version(client: &Client<'_>, page: &Page, number: u32) -> Result<Value, Failure> {
+    let mut present = show(client, page)?;
+    if present["version"]["number"] == number {
+        return Ok(present);
+    }
+    let id = text(&present["id"]);
+    let query = [("status", "historical"), ("version", &number.to_string()), ("expand", "body.storage,version")];
+    let mut old = client.get(&["rest", "api", "content", &id], &query, "id").map_err(|failure| {
+        let note = format!("page {id} has no version {number}; read page history lists those that it has");
+        if failure.status == Some(404) { failure.and(&note) } else { failure }
+    })?;
+    // The links in the body need its key.
+    old["space"] = present["space"].take();
+    Ok(old)
+}
+
 fn find(client: &Client<'_>, page: &Page, expand: &str) -> Result<Value, Failure> {
     let expand = ("expand", expand);
     let refused = |failure: Failure| {
@@ -153,6 +171,24 @@ pub fn attachments(client: &Client<'_>, page: &Page) -> Result<(Value, Vec<Value
     let page = find(client, page, "space")?;
     let attached = all_attachments(client, &text(&page["id"]))?;
     Ok((page, attached))
+}
+
+/// The page, without its body, and all its versions, the newest first.
+pub fn history(client: &Client<'_>, page: &Page) -> Result<(Value, Vec<Value>), Failure> {
+    let page = find(client, page, "space")?;
+    // Confluence 7.19 and 9.2 list them only here, and not below /rest/api.
+    let path = ["rest", "experimental", "content", &text(&page["id"]), "version"];
+    let versions = client.all(&path, &[("limit", "100")], "results")?;
+    Ok((page, versions))
+}
+
+pub fn history_text(client: &Client<'_>, page: &Value, versions: &[Value]) -> Long {
+    let mut out = format!("Versions: {}, the newest first\nVERSION | MODIFIED | NOTE\n", versions.len());
+    for version in versions {
+        let note = version["message"].as_str().filter(|note| !note.is_empty()).unwrap_or("-");
+        out += &format!("{} | {} | {}\n", version["number"], modified(version), one_line(note));
+    }
+    Long { what: "list of versions", head: page_line(client, page), body: out, markdown: false }
 }
 
 fn all_attachments(client: &Client<'_>, page: &str) -> Result<Vec<Value>, Failure> {
@@ -368,9 +404,17 @@ fn head(client: &Client<'_>, page: &Value) -> String {
     out
 }
 
+/// An old version has no hash here: a change takes only that of the present body.
 fn version(content: &Value) -> String {
-    let (version, hash) = (&content["version"], crate::body_hash(stored(content)));
-    format!("Version: {}, {}\nBody hash: {hash}\n", version["number"], modified(version))
+    let version = &content["version"];
+    let hash = if content["status"] == "historical" {
+        "Not the present version. To bring it back, save it with --save and give the file to page update, with the body \
+         hash that read page show prints without --version"
+            .to_owned()
+    } else {
+        format!("Body hash: {}", crate::body_hash(stored(content)))
+    };
+    format!("Version: {}, {}\n{hash}\n", version["number"], modified(version))
 }
 
 /// When the version was made, and by whom.

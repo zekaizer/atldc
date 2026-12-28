@@ -98,6 +98,8 @@ const READS: &[&[&str]] = &[
     &["read", "issue", "comment", "PROJ-123", "10100", "--save", "c.md"],
     &["read", "page", "comments", "123456", "--part", "2"],
     &["read", "page", "attachments", "123456"],
+    &["read", "page", "history", "123456"],
+    &["read", "page", "show", "123456", "--version", "3", "--save", "old.md"],
     &["read", "page", "attachment", "123456", "a b.pdf", "--save", "b.pdf"],
     &["read", "issue", "show", "PROJ-123", "--save", "c.md", "--with-comments"],
     &["read", "page", "comment", "123456", "778", "--part", "all"],

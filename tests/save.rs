@@ -124,6 +124,25 @@ Images: docs/new/a.png, docs/new/구조 도.svg
 }
 
 #[test]
+fn an_old_version_is_saved_with_the_images_of_the_page() {
+    let server = page_with(&image("new.svg"), |path| {
+        let old = json!({
+            "id": "123", "type": "page", "status": "historical", "title": "Notes", "body": {"storage": {"value": image("a.svg")}},
+            "version": {"number": 3, "when": "2026-12-20", "by": {"username": "lee", "displayName": "Lee"}}
+        });
+        path.contains("status=historical&version=3").then(|| ok(old.clone()))
+    });
+    let folder = clean("old-version");
+    let args = ["read", "page", "show", "123", "--version", "3", "--save", "old.md"];
+    let out = run("old-version", &lab(&server), &args);
+    done(&out);
+    assert!(out.stdout.contains("\nVersion: 3, 2026-12-20, Lee (lee)\nNot the present version"), "{}", out.stdout);
+    assert!(!out.stdout.contains("Body hash"), "{}", out.stdout);
+    assert_eq!(files(&folder), ["a.svg", "old.md"]);
+    assert_eq!(fs::read_to_string(folder.join("old.md")).expect("file"), "![그림](a.svg)\n");
+}
+
+#[test]
 fn a_diagram_is_saved_as_its_code_block() {
     let block = CodeBlock { info: "mermaid".to_owned(), text: "flowchart LR\n  가 --> 나\n".to_owned() };
     let drawn = with_source(SVG, &block).expect("SVG");
