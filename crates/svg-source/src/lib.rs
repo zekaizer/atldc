@@ -1,6 +1,18 @@
 //! Keeps the code block that an SVG is drawn from in the SVG, in the form of `docs/svg-source.md`.
 //!
-//! Needs nothing else of this crate, and knows no language of diagrams.
+//! No network, no files. Knows no language of diagrams.
+//!
+//! ```
+//! use svg_source::{CodeBlock, source, with_source};
+//!
+//! let svg = r#"<svg xmlns="http://www.w3.org/2000/svg"><path d="M10 20h100"/></svg>"#;
+//! let block = CodeBlock { info: "mermaid".to_owned(), text: "flowchart LR\n  A --> B\n".to_owned() };
+//! let drawn = with_source(svg, &block).expect("an SVG");
+//! assert_eq!(source(drawn.as_bytes()), Some(block));
+//!
+//! let changed = drawn.replace("h100", "h200");
+//! assert_eq!(source(changed.as_bytes()), None);
+//! ```
 
 use std::borrow::Cow;
 use std::ops::Range;

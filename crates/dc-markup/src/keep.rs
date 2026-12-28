@@ -14,11 +14,10 @@ use crate::model::{Align, Block, Cell, Inline, Kind, Macro, Source, Style, Task,
 use crate::origin::Origin;
 use crate::parse::{Parsed, Present, parse_with};
 use crate::read::{Outline, outline};
-use crate::source::source;
 use crate::storage::{Writer, status};
 use crate::svg::{Drawing, hash, own_images};
 use crate::words::{Token, changes, line_key, links, tokens};
-use crate::{Body, CodeBlock, Draw, File, Files, Lost, Macros, Theme, Users};
+use crate::{Body, CodeBlock, Draw, File, Files, Lost, Macros, Theme, Users, source};
 
 /// The body of a page or a comment that is on a server.
 pub struct Stored<'a> {

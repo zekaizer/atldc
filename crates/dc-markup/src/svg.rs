@@ -11,8 +11,8 @@ use quick_xml::{Error, Reader};
 
 use crate::model::length;
 use crate::raster;
-use crate::source::{CodeBlock, source, with_source};
 use crate::theme::Images;
+use crate::{CodeBlock, source, with_source};
 
 const SVG: &str = "http://www.w3.org/2000/svg";
 const XLINK: &str = "http://www.w3.org/1999/xlink";

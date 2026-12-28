@@ -21,9 +21,9 @@ url = { version = "2", features = ["serde"] }
 workspace = true
 
 [workspace]
-members = ["crates/dc-markup"]
+members = ["crates/dc-markup", "crates/svg-source"]
 exclude = ["crates/dc-markup/fuzz"]
-default-members = [".", "crates/dc-markup"]
+default-members = [".", "crates/dc-markup", "crates/svg-source"]
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
