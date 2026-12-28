@@ -12,7 +12,7 @@ use std::time::Instant;
 
 use serde_json::{Value, json};
 
-use common::{Reply, Server, TOKEN, done, failed, lab, lab_with_macros, ok, run, status};
+use common::{Reply, Server, TOKEN, done, failed, json_of, lab, lab_with_macros, ok, run, status};
 
 fn issue() -> Value {
     let kim = json!({"name": "kim", "displayName": "Kim", "active": true});
@@ -21,7 +21,8 @@ fn issue() -> Value {
         "names": {"summary": "Summary", "status": "Status", "assignee": "Assignee", "customfield_10001": "Epic Link",
                   "customfield_10002": "Team", "customfield_10003": "Odd", "customfield_10004": "개발", "customfield_10005": "순위", "customfield_10006": "Sprint", "resolution": "Resolution", "labels": "Labels",
                   "environment": "환경", "customfield_10007": "Test plan",
-                  "issuelinks": "Linked Issues", "description": "Description", "comment": "Comment"},
+                  "issuelinks": "Linked Issues", "subtasks": "Sub-Tasks", "parent": "Parent",
+                  "description": "Description", "comment": "Comment"},
         "schema": {
             "customfield_10001": {"type": "any", "custom": "com.pyxis.greenhopper.jira:gh-epic-link"},
             "customfield_10004": {"custom": "com.atlassian.jira.plugins.jira-development-integration-plugin:devsummary"},
@@ -37,9 +38,12 @@ fn issue() -> Value {
             "customfield_10003": {"unknown": 1},
             "issuelinks": [
                 {"type": {"inward": "is blocked by", "outward": "blocks"},
-                 "outwardIssue": {"key": "PROJ-3", "fields": {"summary": "Release"}}},
+                 "outwardIssue": {"key": "PROJ-3", "fields": {"summary": "Release", "status": {"name": "In Progress"}}}},
                 {"type": {"inward": "is blocked by", "outward": "blocks"},
-                 "inwardIssue": {"key": "PROJ-4", "fields": {"summary": "Fix"}}}],
+                 "inwardIssue": {"key": "PROJ-4", "fields": {"summary": "Fix", "status": {"name": "Done"}}}}],
+            "subtasks": [{"key": "PROJ-5", "fields": {"summary": "Write tests", "status": {"name": "Open"}}},
+                         {"key": "PROJ-6", "fields": {"summary": "Tell users", "status": {"name": "Done"}}}],
+            "parent": {"key": "PROJ-2", "fields": {"summary": "Sign in", "status": {"name": "Open"}}},
             "description": "h2. Steps\r\n# open\r\n#* a_b *{color:red}now{color}*",
             "environment": "Ubuntu {{24.04}}\n", "customfield_10007": "* [Login|https://a.b/c]\r\n* logout",
             "attachment": [{"id": "1", "filename": "a.log"}],
@@ -68,7 +72,9 @@ fn issue_search_lists_the_issues_and_the_total() {
     done(&out);
     assert_eq!(
         server.lines(),
-        ["GET /rest/api/2/search?jql=project+%3D+PROJ+%26+x&maxResults=2&fields=summary%2Cstatus%2Cassignee"]
+        [
+            "GET /rest/api/2/search?jql=project+%3D+PROJ+%26+x&maxResults=2&fields=summary%2Cstatus%2Cassignee&expand=names"
+        ]
     );
     assert!(server.requests.lock().expect("requests")[0].head.contains(&format!("Bearer {TOKEN}\r\n")));
     let lines: Vec<&str> = out.stdout.lines().collect();
@@ -81,6 +87,104 @@ fn issue_search_lists_the_issues_and_the_total() {
             "PROJ-2 | Open | - | Login | fails"
         ]
     );
+}
+
+/// Some fields as Jira lists them, and an issue that has them.
+fn issue_fields(path: &str) -> Reply {
+    if path.starts_with("/rest/api/2/search?") {
+        let fields = json!({
+            "summary": "Login fails", "status": {"name": "Open"}, "priority": {"name": "High"}, "duedate": null,
+            "labels": ["a", "b"], "timespent": 5400, "customfield_1": "x".repeat(201) + "\nPROJ-2 | FORGED",
+            "issuetype": {"name": "Bug"}
+        });
+        return ok(json!({"maxResults": 20, "total": 1, "issues": [{"key": "PROJ-1", "fields": fields}]}));
+    }
+    assert_eq!(path, "/rest/api/2/field");
+    let field = |id: &str, name: &str, jql: &[&str]| json!({"id": id, "name": name, "clauseNames": jql});
+    let mut epic = field("customfield_5", "에픽 링크", &["cf[5]", "에픽 링크"]);
+    epic["schema"] = json!({"type": "any", "custom": "com.pyxis.greenhopper.jira:gh-epic-link", "customId": 5});
+    ok(json!([
+        epic,
+        field("fixVersions", "수정 버전", &["fixVersion"]),
+        field("components", "구성 요소", &["component"]),
+        field("customfield_6", "Component/s", &["cf[6]", "Component/s"]),
+        field("customfield_2", "Priority", &["cf[2]"]),
+        field("priority", "Priority", &["priority"]),
+        field("issuekey", "Key", &["id", "issue", "issuekey", "key"]),
+        field("summary", "Summary", &["summary"]),
+        field("status", "Status", &["status"]),
+        field("duedate", "Due Date", &["due", "duedate"]),
+        field("issuetype", "Issue Type", &["issuetype", "type"]),
+        field("labels", "Labels", &["labels"]),
+        field("timespent", "Time Spent", &["timespent"]),
+        field("customfield_1", "Notes", &["cf[1]", "Notes"]),
+        field("customfield_3", "Severity", &["cf[3]", "Severity"]),
+        field("customfield_4", "Severity", &["cf[4]", "Severity"])
+    ]))
+}
+
+#[test]
+fn a_search_shows_the_named_fields() {
+    let long = format!("{}[characters cut: 17]", "x".repeat(200));
+    for (at, (fields, ids, head, row)) in [
+        ("priority,Due Date", "priority%2Cduedate", "PRIORITY | DUE DATE", "High | -".to_owned()),
+        // One of another app has this name too.
+        ("Priority", "priority", "PRIORITY", "High".to_owned()),
+        ("key, type ,LABELS,summary", "issuetype%2Clabels", "ISSUE TYPE | LABELS", "Bug | a, b".to_owned()),
+        ("due,timespent", "duedate%2Ctimespent", "DUE DATE | TIME SPENT", "- | 1h 30m".to_owned()),
+        ("cf[1]", "customfield_1", "NOTES", long),
+        ("epic link,Fix Version/s", "customfield_5%2CfixVersions", "에픽 링크 | 수정 버전", "- | -".to_owned()),
+        // The own name of another field comes first.
+        ("Component/s,component", "customfield_6%2Ccomponents", "COMPONENT/S | 구성 요소", "- | -".to_owned()),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let server = Server::start(|path, _| issue_fields(path));
+        let args = ["read", "issue", "search", "x", "--fields", fields];
+        let out = run(&format!("search-fields-{at}"), &lab(&server), &args);
+        done(&out);
+        let expected = format!("1 issue on server lab\nKEY | {head} | SUMMARY\nPROJ-1 | {row} | Login fails\n");
+        assert_eq!(out.stdout, expected, "{fields}");
+        let search = format!("GET /rest/api/2/search?jql=x&maxResults=20&fields=summary%2C{ids}&expand=names");
+        assert_eq!(server.lines(), ["GET /rest/api/2/field".to_owned(), search]);
+    }
+}
+
+#[test]
+fn a_search_for_the_key_and_the_summary_shows_no_more() {
+    let server = Server::start(|path, _| issue_fields(path));
+    let out = run("key-summary", &lab(&server), &["read", "issue", "search", "x", "--fields", "Key,Summary"]);
+    done(&out);
+    assert_eq!(out.stdout, "1 issue on server lab\nKEY | SUMMARY\nPROJ-1 | Login fails\n");
+}
+
+#[test]
+fn a_search_for_a_field_that_is_not_clear_is_not_sent() {
+    for (at, (fields, code, words)) in [
+        ("severity", 2, &["\"severity\"", "customfield_3, customfield_4"][..]),
+        ("status,Date", 4, &["server lab has no field \"Date\"", "Due Date"]),
+        ("Issue Types", 4, &["\"Issue Types\"", "Issue Type"]),
+        ("nope", 4, &["\"nope\"", "read issue show"]),
+        ("status,", 4, &["no field \"\"", "read issue show"]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let server = Server::start(|path, _| issue_fields(path));
+        let args = ["read", "issue", "search", "x", "--fields", fields];
+        failed(&run(&format!("unclear-{at}"), &lab(&server), &args), code, words);
+        assert_eq!(server.lines(), ["GET /rest/api/2/field"]);
+    }
+}
+
+/// A field of the server has no name but its number.
+#[test]
+fn json_of_a_search_has_the_fields_and_their_names() {
+    let server = Server::start(|path, _| issue_fields(path));
+    let out = run("search-json", &lab(&server), &["read", "issue", "search", "x", "--fields", "Notes", "--json"]);
+    done(&out);
+    assert!(server.lines()[1].ends_with("&fields=summary%2Ccustomfield_1&expand=names"), "{:?}", server.lines());
 }
 
 /// Jira returns 1000 issues at most, whatever the limit in the request.
@@ -119,23 +223,34 @@ fn an_empty_search_says_so() {
 
 #[test]
 fn issue_show_prints_fields_description_and_comments() {
-    let server = Server::start(|_, _| ok(issue()));
+    let mut found = issue();
+    found["transitions"] = json!([{"id": "21", "name": "in progress", "to": {"name": "In Progress"}},
+                                  {"id": "31", "name": "Close issue", "to": {"name": "Done"}}]);
+    let links = json!([
+        {"id": 1, "object": {"url": "https://ci.example.com/job/77", "title": "Build 77"}},
+        {"id": 2, "relationship": "mentioned in", "object": {"url": "https://wiki.example.com/x/1", "title": "Page"}}]);
+    let server = Server::start(move |path, _| ok(if path.ends_with("/remotelink") { &links } else { &found }.clone()));
     let out = run("issue-show", &lab(&server), &["read", "issue", "show", "PROJ-1"]);
     done(&out);
-    assert_eq!(server.lines(), ["GET /rest/api/2/issue/PROJ-1?expand=names%2Cschema"]);
+    let lines = ["PROJ-1?expand=names%2Cschema%2Ctransitions", "PROJ-1/remotelink"];
+    assert_eq!(server.lines(), lines.map(|line| format!("GET /rest/api/2/issue/{line}")));
     let expected = format!(
         "PROJ-1 Login fails
 {}/browse/PROJ-1 (server lab)
 
 Body hash: ab261b6891894d15
 Status: Open
+Can go to: In Progress, Done (Close issue)
 Assignee: Kim (kim)
+Parent: PROJ-2 Sign in (Open)
 Labels: a, b
 Epic Link: PROJ-9
-Linked Issues: blocks PROJ-3 Release, is blocked by PROJ-4 Fix
+Linked Issues: blocks PROJ-3 Release (In Progress), is blocked by PROJ-4 Fix (Done)
 Odd: (only in --json)
 Sprint: Sprint 1, a (CLOSED), Sprint 2 (ACTIVE)
+Sub-Tasks: PROJ-5 Write tests (Open), PROJ-6 Tell users (Done)
 Team: Core
+Web Links: Build 77 <https://ci.example.com/job/77>, mentioned in Page <https://wiki.example.com/x/1>
 
 Description (Markdown; simplified: colour; --json has the original, but no write takes it):
 > ## Steps
@@ -164,6 +279,72 @@ Comments: 1, every line of a body starts with >
     assert_eq!(out.stdout, expected);
 }
 
+/// The issue PROJ-1, which has the answer `links` for its links to web pages.
+fn with_web_links(links: impl Fn() -> Reply + Send + 'static) -> Server {
+    Server::start(move |path, _| if path.ends_with("/remotelink") { links() } else { ok(issue()) })
+}
+
+#[test]
+fn links_to_web_pages_are_a_field() {
+    let links = json!([{"id": 1, "object": {"url": "https://ci.example.com/job/77", "title": "Build 77"}}]);
+    let expected = links.clone();
+    let server = with_web_links(move || ok(links.clone()));
+    let show = |server: &Server, options: &[&str]| {
+        run("web-links", &lab(server), &[&["read", "issue", "show", "PROJ-1"], options].concat())
+    };
+    let out = show(&server, &["--fields", "Web Links"]);
+    done(&out);
+    let line = "\nBody hash: ab261b6891894d15\nWeb Links: Build 77 <https://ci.example.com/job/77>\n\n";
+    assert!(out.stdout.contains(line), "{}", out.stdout);
+    let found = common::json_of(&show(&server, &["--json"]));
+    assert_eq!(found["response"]["fields"]["remotelink"], expected);
+
+    let out = show(&with_web_links(|| ok(json!([]))), &[]);
+    done(&out);
+    assert!(!out.stdout.contains("Web Links"), "{}", out.stdout);
+
+    // An issue that was moved has another key in the answer.
+    let server = with_web_links(|| ok(json!([])));
+    done(&run("web-links", &lab(&server), &["read", "issue", "show", "OLD-7"]));
+    assert_eq!(server.lines()[1], "GET /rest/api/2/issue/PROJ-1/remotelink");
+}
+
+/// Jira answers with 403 if an administrator has turned links off.
+#[test]
+fn an_issue_is_shown_without_its_web_links_if_the_server_does_not_give_them() {
+    let error = |code: u16, reason: &str| status(code, json!({"errorMessages": [reason], "errors": {}}));
+    let page = || Reply { body: b"<html>Log in</html>".into(), ..ok(Value::Null) };
+    let show = |links: Reply| {
+        let links = Mutex::new(Some(links));
+        let server = with_web_links(move || links.lock().expect("links").take().expect("one request"));
+        (run("no-web-links", &lab(&server), &["read", "issue", "show", "PROJ-1"]), server)
+    };
+    for (links, reason) in [
+        (error(403, "Issue linking is currently disabled."), "answered 403: Issue linking is currently disabled.\n"),
+        (error(404, "None"), "answered 404: None\n"),
+        (error(500, "Busy\nStatus: Done"), "answered 500: Busy Status: Done\n"),
+        (
+            error(302, "").header("Location", "https://login.example.com/x"),
+            "redirects to https://login.example.com/x; ",
+        ),
+        (page(), "is not JSON; "),
+    ] {
+        let (out, _server) = show(links);
+        done(&out);
+        let line = out.stdout.lines().find(|line| line.starts_with("Web Links: ")).expect("a line for them");
+        assert!(format!("{line}\n").contains(reason), "{line}");
+        assert!(out.stdout.contains("\nDescription ("), "{}", out.stdout);
+    }
+    let late = || error(429, "").header("Retry-After", "31");
+    for (links, code, reason) in [
+        (error(401, ""), 3, "does not accept the token"),
+        (late(), 5, "rate limit of server lab"),
+        (error(0, ""), 1, "server lab"),
+    ] {
+        failed(&show(links).0, code, &[reason]);
+    }
+}
+
 #[test]
 fn only_the_named_fields_are_shown() {
     let server = Server::start(|_, _| ok(issue()));
@@ -178,12 +359,53 @@ fn only_the_named_fields_are_shown() {
     assert!(rest.contains("\nTest plan (Markdown):\n> - [Login]"), "{rest}");
     assert!(rest.contains("\nComments: 1, ") && !rest.contains("환경"), "{rest}");
 
+    // As in a search, capitals do not matter, and the names of JQL work.
+    let out = show("STATUS,team");
+    done(&out);
+    assert!(out.stdout.contains("\nStatus: Open\nTeam: Core\n"), "{}", out.stdout);
+
     failed(&show("Status,Taem,x"), 4, &["issue PROJ-1 has no field \"Taem\", \"x\""]);
+}
+
+/// An issue has only their number.
+#[test]
+fn the_watchers_are_shown_if_they_are_named() {
+    let server = Server::jira(|path| {
+        if path.ends_with("/watchers") {
+            return ok(json!({"watchCount": 2, "watchers": [{"name": "kim", "displayName": "Kim"}, {"name": "lee"}]}));
+        }
+        let fields = json!({"summary": "Login fails", "watches": {"watchCount": 2, "isWatching": false}});
+        ok(json!({"key": "PROJ-1", "names": {"watches": "Watchers"}, "schema": {}, "fields": fields}))
+    });
+    let show = |options: &[&str]| {
+        let out = run("watchers", &lab(&server), &[&["read", "issue", "show", "PROJ-1"], options].concat());
+        done(&out);
+        out.stdout
+    };
+    assert!(show(&["--fields", "watchers"]).contains("\nWatchers: Kim (kim), lee\n"));
+    assert_eq!(server.lines().len(), 3);
+    assert!(!show(&[]).contains("Watchers"));
+    assert_eq!(server.lines().len(), 5);
+}
+
+/// How many hours a day has is a setting of the server, so no time is shown in days.
+#[test]
+fn times_are_shown_in_hours_and_minutes() {
+    let names = json!({"timespent": "Time Spent", "timeestimate": "Remaining Estimate", "timeoriginalestimate": "Original Estimate",
+                       "aggregatetimespent": "Σ Time Spent", "customfield_1": "Points"});
+    let fields = json!({"timespent": 5400, "timeestimate": 0, "timeoriginalestimate": 172_800, "aggregatetimespent": 6,
+                        "customfield_1": 5400});
+    let server = Server::jira(move |_| ok(json!({"key": "PROJ-1", "names": names, "schema": {}, "fields": fields})));
+    let out = run("times", &lab(&server), &["read", "issue", "show", "PROJ-1"]);
+    done(&out);
+    let expected =
+        "\nOriginal Estimate: 48h\nPoints: 5400\nRemaining Estimate: 0m\nTime Spent: 1h 30m\nΣ Time Spent: 6s\n";
+    assert!(out.stdout.contains(expected), "{}", out.stdout);
 }
 
 #[test]
 fn an_issue_url_gives_its_key() {
-    let server = Server::start(|_, _| ok(issue()));
+    let server = Server::jira(|_| ok(issue()));
     for path in [
         "/browse/PROJ-1",
         "/browse/PROJ-1?focusedCommentId=5&page=x#comment-5",
@@ -191,11 +413,7 @@ fn an_issue_url_gives_its_key() {
         "/secure/RapidBoard.jspa?rapidView=3&selectedIssue=PROJ-1",
     ] {
         done(&run("issue-url", &lab(&server), &["read", "issue", "show", &format!("{}{path}", server.url)]));
-        assert_eq!(
-            server.lines().last().expect("request"),
-            "GET /rest/api/2/issue/PROJ-1?expand=names%2Cschema",
-            "{path}"
-        );
+        assert_eq!(server.lines().last().expect("request"), "GET /rest/api/2/issue/PROJ-1/remotelink", "{path}");
     }
 }
 
@@ -299,7 +517,7 @@ ID | TYPE | SPACE | MODIFIED | TITLE
     );
 }
 
-const PAGE_QUERY: &str = "expand=body.storage%2Cversion%2Cspace%2Cancestors%2Cchildren.attachment";
+const PAGE_QUERY: &str = "expand=body.storage%2Cversion%2Cspace%2Cancestors%2Cmetadata.labels%2Cchildren.attachment";
 
 #[test]
 fn page_show_prints_the_version_and_the_body_as_markdown() {
@@ -323,6 +541,111 @@ Hello :tick:
         server.url
     );
     assert_eq!(out.stdout, expected);
+}
+
+#[test]
+fn page_show_names_the_labels() {
+    let server = Server::start(|_, _| {
+        let mut page = page("123");
+        let label = |prefix: &str, name: &str| json!({"prefix": prefix, "name": name});
+        // The user has marked the page as a favourite, which nobody else sees.
+        let all = [label("global", "api"), label("my", "favourite"), label("global", "분류\nx")];
+        page["metadata"] = json!({"labels": {"results": all}});
+        ok(page)
+    });
+    let out = run("page-labels", &lab(&server), &["read", "page", "show", "123"]);
+    done(&out);
+    assert!(out.stdout.contains("\nParent: 11 Releases\nLabels: api, 분류 x\nVersion: 7"), "{}", out.stdout);
+}
+
+/// As a server with the page 123, which has seven versions.
+fn versioned(path: &str) -> Reply {
+    let by = json!({"username": "lee", "displayName": "Lee"});
+    let version = |number: u64, message: &str| json!({"by": by, "when": "2026-12-20T01:00:00.000Z", "message": message, "number": number, "minorEdit": false});
+    match path {
+        "/rest/experimental/content/123/version?limit=100&start=0" => ok(json!({
+            "results": [version(7, "Ports\n6 | fixed"), version(6, "")], "start": 0, "limit": 2, "size": 2,
+            "_links": {"next": "/rest/experimental/content/123/version?limit=2&start=2"}
+        })),
+        "/rest/experimental/content/123/version?limit=100&start=2" => ok(json!({
+            "results": [version(3, "First draft")], "start": 2, "limit": 2, "size": 1, "_links": {}
+        })),
+        "/rest/api/content/123?status=historical&version=3&expand=body.storage%2Cversion" => ok(json!({
+            "id": "123", "type": "page", "status": "historical", "title": "Old notes", "version": version(3, "First draft"),
+            "body": {"storage": {"value": "<p>Older <a href=\"/display/DEV/Home\">text</a></p>", "representation": "storage"}}
+        })),
+        path if path.contains("status=historical") => status(404, json!({"message": "No content found with id: 123"})),
+        path if path.starts_with("/rest/api/content/123?") => ok(page("123")),
+        path if path.starts_with("/rest/api/content?") => ok(json!({"results": [page("123")]})),
+        other => panic!("{other}"),
+    }
+}
+
+#[test]
+fn the_versions_of_a_page_are_listed() {
+    let server = Server::start(|path, _| versioned(path));
+    let args = ["read", "page", "history", "123"];
+    let out = run("history", &lab(&server), &args);
+    done(&out);
+    let expected = format!(
+        "Release notes
+{}/pages/viewpage.action?pageId=123 (server lab)
+
+Versions: 3, the newest first
+VERSION | MODIFIED | NOTE
+7 | 2026-12-20T01:00:00.000Z, Lee (lee) | Ports 6 | fixed
+6 | 2026-12-20T01:00:00.000Z, Lee (lee) | -
+3 | 2026-12-20T01:00:00.000Z, Lee (lee) | First draft
+",
+        server.url
+    );
+    assert_eq!(out.stdout, expected);
+    let answer = json_of(&run("history", &lab(&server), &[&args[..], &["--json"]].concat()));
+    assert_eq!(answer["response"][2]["number"], 3);
+}
+
+#[test]
+fn an_old_version_of_a_page_does_not_pass_for_the_present_one() {
+    let server = Server::start(|path, _| versioned(path));
+    let url = format!("{}/display/DEV/Release+notes", server.url);
+    for page in ["123", &url] {
+        let out = run("old-version", &lab(&server), &["read", "page", "show", page, "--version", "3"]);
+        done(&out);
+        let expected = format!(
+            "Old notes
+{0}/pages/viewpage.action?pageId=123 (server lab)
+
+Id: 123
+Space: DEV (Development)
+Version: 3, 2026-12-20T01:00:00.000Z, Lee (lee)
+Not the present version. page restore 123 --version 3 brings its body back, with the body hash that read page show \
+prints without --version
+
+Body (Markdown):
+Older [text]({0}/display/DEV/Home)
+",
+            server.url
+        );
+        assert_eq!(out.stdout, expected);
+    }
+    let out = run("old-version", &lab(&server), &["read", "page", "show", "123", "--version", "3", "--json"]);
+    let answer = json_of(&out);
+    assert_eq!(
+        (&answer["response"]["status"], &answer["response"]["version"]["number"]),
+        (&json!("historical"), &json!(3))
+    );
+}
+
+#[test]
+fn the_present_version_can_be_asked_for_by_its_number() {
+    let server = Server::start(|path, _| versioned(path));
+    let show = |more: &[&str]| run("number", &lab(&server), &[&["read", "page", "show", "123"], more].concat());
+    let (out, present) = (show(&["--version", "7"]), show(&[]));
+    done(&out);
+    assert_eq!(out.stdout, present.stdout);
+    assert_eq!(server.lines().len(), 2);
+    let words = ["No content found", "page 123 has no version 8", "read page history"];
+    failed(&show(&["--version", "8"]), 4, &words);
 }
 
 fn attachment(name: &str, kind: &str, bytes: u64) -> Value {
@@ -565,7 +888,7 @@ fn a_text_does_not_pass_for_a_comment() {
         let comments =
             json!([{"id": "7", "author": author, "created": "2026-12-25T10:00:00.000+0900", "body": comment}]);
         let fields = json!({"summary": "a", "description": description, "comment": {"comments": comments}});
-        let server = Server::start(move |_, _| ok(json!({"key": "PROJ-1", "fields": fields})));
+        let server = Server::jira(move |_| ok(json!({"key": "PROJ-1", "fields": fields})));
         let out = run("forged", &lab(&server), &["read", "issue", "show", "PROJ-1"]);
         done(&out);
         out.stdout.split_once("\n\n").expect("head").1.to_owned()
@@ -606,7 +929,7 @@ fn a_short_value_is_one_line() {
     });
     let found = json!({"key": "PROJ-1", "names": {"labels": "Labels", "status": "Status", "customfield_1": "Release"}, "fields": fields});
     let issue = found.clone();
-    let server = Server::start(move |path, _| match path.contains("/search") {
+    let server = Server::jira(move |path| match path.contains("/search") {
         true => ok(json!({"total": 1, "issues": [found]})),
         false => ok(issue.clone()),
     });
@@ -697,6 +1020,25 @@ fn a_description_is_not_taken_for_a_sprint() {
     assert!(out.stdout.contains(&format!("\nDescription (Markdown):\n> {text}\n> end\n")), "{}", out.stdout);
 }
 
+/// Jira 10.3 gives the parts of a sprint in alphabetical order, with the goal, which can be any text, before the name.
+#[test]
+fn a_sprint_is_read_in_the_order_of_jira_10() {
+    let sprint = |goal: &str, name: &str| {
+        format!(
+            "com.atlassian.greenhopper.service.sprint.Sprint@246a9af[activatedDate=<null>,autoStartStop=false,\
+             completeDate=<null>,endDate=<null>,goal={goal},id=96,incompleteIssuesDestinationId=<null>,name={name},\
+             rapidViewId=64,sequence=96,startDate=<null>,state=ACTIVE,synced=false]"
+        )
+    };
+    let sprints = [sprint("<null>", "Community Day 1, a"), sprint("a,name=b,rapidViewId=1,state=CLOSED,x", "Day 2")];
+    let issue = json!({"key": "PROJ-1", "names": {"customfield_1": "Sprint"},
+                       "fields": {"summary": "a", "customfield_1": sprints}});
+    let server = Server::start(move |_, _| ok(issue.clone()));
+    let out = run("sprint-10", &lab(&server), &["read", "issue", "show", "PROJ-1"]);
+    done(&out);
+    assert!(out.stdout.contains("\nSprint: Community Day 1, a (ACTIVE), Day 2 (ACTIVE)\n"), "{}", out.stdout);
+}
+
 #[test]
 fn page_show_says_what_the_markdown_does_not_show() {
     let with = |body: &'static str| {
@@ -707,11 +1049,12 @@ fn page_show_says_what_the_markdown_does_not_show() {
         })
     };
     let server = with(
-        "<p><span style=\"color: red\">a</span><span style=\"color: red\">b</span></p><ac:structured-macro ac:name=\"toc\" />",
+        "<p><span style=\"color: red\">a</span><span style=\"color: red\">b</span></p><ac:structured-macro ac:name=\"toc\" />\
+         <ac:structured-macro ac:name=\"excerpt\"><ac:rich-text-body><p>c</p></ac:rich-text-body></ac:structured-macro>",
     );
     let out = run("simplified", &lab(&server), &["read", "page", "show", "123"]);
     done(&out);
-    let body = "Body (Markdown; simplified: colour (2), macro toc; --json has the original, but no write takes it):\nab\n\n[macro toc]\n";
+    let body = "Body (Markdown; simplified: colour (2), macro excerpt; --json has the original, but no write takes it):\nab\n\n[macro toc]\n\n[macro excerpt]\n\nc\n";
     assert!(out.stdout.ends_with(body), "{}", out.stdout);
 
     let server = with("<p>*a* C:\\b</p>");
@@ -756,6 +1099,110 @@ fn a_macro_that_the_config_names_is_shown_as_its_code_block() {
             out.stdout
         );
     }
+}
+
+/// A link to the user with this key, as Confluence stores it.
+fn mention(key: &str) -> String {
+    format!("<ac:link><ri:user ri:userkey=\"{key}\" /></ac:link>")
+}
+
+fn known_user(name: &str, shown: &str, key: &str) -> Value {
+    json!({"type": "known", "username": name, "userKey": key, "displayName": shown})
+}
+
+/// The page 123 of the user `k1`, with these mentions in its body.
+fn mentioning(keys: &[&str]) -> Value {
+    let mut page = page("123");
+    page["version"]["by"] = known_user("kim", "Kim", "k1");
+    page["body"]["storage"]["value"] =
+        json!(format!("<p>{}</p>", keys.iter().map(|key| mention(key)).collect::<Vec<_>>().join(" ")));
+    page
+}
+
+/// The users that the server was asked for.
+fn asked_users(server: &Server) -> Vec<String> {
+    let lines = server.lines();
+    lines.iter().filter_map(|line| line.strip_prefix("GET /rest/api/user?")).map(str::to_owned).collect()
+}
+
+#[test]
+fn the_mentioned_users_of_a_page_are_named() {
+    let server = Server::start(|path, _| match path {
+        "/rest/api/user?key=k2" => ok(known_user("lee", "Lee\nMin", "k2")),
+        path if path.starts_with("/rest/api/user?") => status(404, json!({"message": "No user found with key"})),
+        // Somebody who left has only a key, and the one who changed the page last is known.
+        _ => ok(mentioning(&["k2", "k9", "k1", "k2", "k9"])),
+    });
+    let out = run("mentions", &lab(&server), &["read", "page", "show", "123"]);
+    done(&out);
+    assert_eq!(asked_users(&server), ["key=k2", "key=k9"]);
+    let body = "[~lee] [~userkey:k9] [~kim] [~lee] [~userkey:k9]";
+    let end = format!("\nMentioned: Kim (kim), Lee Min (lee)\n\nBody (Markdown):\n{body}\n");
+    assert!(out.stdout.ends_with(&end), "{}", out.stdout);
+
+    done(&run("mentions", &lab(&server), &["read", "page", "show", "123", "--json"]));
+    assert_eq!(asked_users(&server).len(), 2);
+}
+
+/// Who may read a page may not always look at the users.
+#[test]
+fn a_page_is_shown_without_the_names_that_the_server_does_not_give() {
+    for (reply, reason) in [
+        (status(403, json!({"message": "User not permitted\nto view"})), "answered 403: User not permitted to view"),
+        (status(0, Value::Null), "cannot reach server lab"),
+        (ok(json!({"message": "Blocked"})), "has no \"username\""),
+    ] {
+        let (code, headers, body) = (reply.status, reply.headers, reply.body);
+        let server = Server::start(move |path, _| {
+            if path.starts_with("/rest/api/user?") {
+                return Reply { status: code, headers: headers.clone(), body: body.clone() };
+            }
+            ok(mentioning(&["k2", "k1", "k3"]))
+        });
+        let out = run("no-names", &lab(&server), &["read", "page", "show", "123"]);
+        done(&out);
+        assert_eq!(asked_users(&server), ["key=k2"]);
+        let (head, body) = out.stdout.split_once("\n\nBody (Markdown):\n").expect("body");
+        assert_eq!(body, "[~userkey:k2] [~kim] [~userkey:k3]\n");
+        let lines: Vec<_> = head.lines().rev().take(2).collect();
+        assert_eq!(lines[1], "Mentioned: Kim (kim)");
+        assert!(lines[0].starts_with("Mentioned by key, as the server gave no names: "), "{}", lines[0]);
+        assert!(lines[0].contains(reason), "{}", lines[0]);
+    }
+}
+
+#[test]
+fn the_mentioned_users_of_comments_are_asked_for_once() {
+    let comments = || {
+        let mut all = page_comments();
+        for (comment, keys) in all.iter_mut().zip([&["k2", "k5"][..], &["k5", "k1"], &["k2"]]) {
+            comment["history"]["createdBy"] = known_user("kim", "Kim", "k1");
+            comment["body"]["storage"]["value"] = json!(keys.iter().map(|key| mention(key)).collect::<String>());
+        }
+        all
+    };
+    let server = Server::start(move |path, _| match path {
+        "/rest/api/user?key=k2" => ok(known_user("lee", "Lee", "k2")),
+        "/rest/api/user?key=k5" => ok(known_user("park", "Park", "k5")),
+        path if path.contains("/child/") => ok(json!({"results": comments(), "_links": {}})),
+        path if path.contains("/778") => ok(comments()[0].clone()),
+        _ => ok(page("123")),
+    });
+    let out = run("mentions-in-comments", &lab(&server), &["read", "page", "comments", "123"]);
+    done(&out);
+    assert_eq!(asked_users(&server), ["key=k2", "key=k5"]);
+    let line = "\nMentioned: Kim (kim), Lee (lee), Park (park)\n\n[778] ";
+    assert!(
+        out.stdout.contains(&format!("\n\nComments: 3, every line of a body starts with >{line}")),
+        "{}",
+        out.stdout
+    );
+    assert!(out.stdout.contains("(Markdown)\n> [~park][~kim]\n"), "{}", out.stdout);
+
+    let out = run("mentions-in-comments", &lab(&server), &["read", "page", "comment", "123", "778"]);
+    done(&out);
+    let end = "\nMentioned: Lee (lee), Park (park)\n\nBody (Markdown):\n[~lee][~park]\n";
+    assert!(out.stdout.ends_with(end), "{}", out.stdout);
 }
 
 /// Three sections of 15,000 characters: one for each part.
@@ -892,6 +1339,7 @@ fn a_target_that_names_no_issue_or_page_is_refused_unsent() {
         failed(&run("bad-page", &lab(&server), &["read", "page", "show", page]), 2, &["page id"]);
     }
     failed(&run("bad-limit", &lab(&server), &["read", "issue", "search", "x", "--limit", "0"]), 2, &["--limit"]);
+    failed(&run("bad-limit", &lab(&server), &["read", "page", "show", "1", "--version", "0"]), 2, &["--version"]);
     assert_eq!(server.lines(), [""; 0]);
 }
 
@@ -1107,7 +1555,8 @@ fn a_rate_limit_is_waited_out_a_few_times() {
     let server =
         Server::start(move |_, before| if before < 2 { busy().header("Retry-After", "0") } else { ok(issue()) });
     done(&run("retry", &lab(&server), &["read", "issue", "show", "PROJ-1"]));
-    assert_eq!(server.lines().len(), 3);
+    // The last one is for the links to web pages.
+    assert_eq!(server.lines().len(), 4);
 
     let server = Server::start(move |_, _| busy().header("Retry-After", "0"));
     failed(&run("retry", &lab(&server), &["read", "issue", "show", "PROJ-1"]), 5, &["rate limit", "server lab"]);
@@ -1148,8 +1597,10 @@ fn each_server_gets_its_own_token() {
     for (name, server, token) in [("lab", &lab, TOKEN), ("corp", &corp, "OtherToken")] {
         done(&run("own-token", &config, &["read", "issue", "show", "PROJ-1", "--server", name]));
         let requests = server.requests.lock().expect("requests");
-        assert_eq!(requests.len(), 1);
-        assert!(requests[0].head.contains(&format!("uthorization: Bearer {token}\r\n")), "{}", requests[0].head);
+        assert!(!requests.is_empty());
+        for request in requests.iter() {
+            assert!(request.head.contains(&format!("uthorization: Bearer {token}\r\n")), "{}", request.head);
+        }
     }
 }
 

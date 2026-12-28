@@ -110,6 +110,68 @@ https://wiki.lab.example.com/spaces/DEV/pages/123/N?focusedCommentId=456 (server
     );
 }
 
+/// As `answering`, with the comment 778 on the page 123.
+fn commented() -> Server {
+    Server::start(|path, _| match path.split('?').next().expect("path") {
+        "/rest/api/user/current" => ok(json!({"type": "known", "username": "kim"})),
+        "/rest/api/content/778" => ok(json!({
+            "id": "778", "type": "comment", "container": {"id": "123", "type": "page"}, "ancestors": [{"id": "700"}],
+            "history": {"createdBy": {"username": "lee", "displayName": "Lee"}, "createdDate": "2026-12-20T01:00:00.000Z"}
+        })),
+        "/rest/api/content/123" => ok(json!({"id": "123", "type": "page", "title": "N"})),
+        "/rest/api/content" => ok(made("comment")),
+        _ => status(404, json!({"message": "No content found"})),
+    })
+}
+
+#[test]
+fn a_reply_names_the_comment_that_it_answers() {
+    let server = commented();
+    let body = file("reply", "Done in build 7\n");
+    let reply = |grade| {
+        let args = [&[grade], &PAGE_COMMENT[..], &[&body, "--reply-to", "778"]].concat();
+        run("reply", &lab(&server), &args)
+    };
+    let out = reply("preview");
+    done(&out);
+    let about = "New comment
+Page: 123
+Reply to: 778, Lee (lee), 2026-12-20T01:00:00.000Z, reply to 700
+
+Body (Confluence storage format):
+<p>Done in build 7</p>
+";
+    assert!(out.stdout.ends_with(&format!("/\n\n{about}")), "{}", out.stdout);
+    assert_eq!(posts(&server), 0);
+
+    let out = reply("write");
+    done(&out);
+    let content = json!({
+        "type": "comment", "container": {"id": "123", "type": "page"}, "ancestors": [{"id": "778"}],
+        "body": {"storage": {"value": "<p>Done in build 7</p>", "representation": "storage"}}
+    });
+    assert_eq!(sent(&server), content);
+    assert!(out.stdout.starts_with("Created comment 456 Re: N\n"), "{}", out.stdout);
+}
+
+#[test]
+fn a_reply_to_a_comment_that_the_page_does_not_have_is_refused() {
+    let server = commented();
+    let body = file("no-reply", "Done in build 7\n");
+    for grade in ["preview", "write"] {
+        for (page, comment, code, reason) in [
+            ("124", "778", 4, "page 124 has no comment 778"),
+            ("123", "123", 4, "page 123 has no comment 123"),
+            ("123", "779", 4, "No content found"),
+            ("123", "x", 2, "id of a comment"),
+        ] {
+            let args = [grade, "page", "comment", page, "--body-file", &body, "--reply-to", comment];
+            failed(&run("no-reply", &lab(&server), &args), code, &[reason]);
+        }
+    }
+    assert_eq!(posts(&server), 0);
+}
+
 #[test]
 fn a_preview_of_a_page_shows_all_and_sends_nothing() {
     let server = answering(|| ok(made("page")));
@@ -169,6 +231,36 @@ fn a_new_issue_gets_the_fields_of_a_file() {
 }
 
 #[test]
+fn a_sub_task_names_its_parent() {
+    for by_url in [false, true] {
+        let server = answering(made_issue);
+        let url = format!("{}/browse/OPS-7", server.url);
+        let args = [&ISSUE[..8], &["--parent", if by_url { &url } else { "OPS-7" }]].concat();
+        let name = "sub-task";
+        let out = run(name, &lab(&server), &[&["preview"], &args[..]].concat());
+        done(&out);
+        assert!(out.stdout.ends_with("\nTitle: Login fails\nParent: OPS-7\n"), "{}", out.stdout);
+        assert_eq!(server.lines(), [""; 0]);
+
+        done(&run(name, &lab(&server), &[&["write"], &args[..]].concat()));
+        let fields = json!({"project": {"key": "OPS"}, "issuetype": {"name": "Bug"}, "summary": "Login fails",
+                            "parent": {"key": "OPS-7"}});
+        assert_eq!(sent(&server), json!({"fields": fields}));
+    }
+}
+
+/// Jira does not say which issue it does not have.
+#[test]
+fn a_parent_that_is_not_there_is_named() {
+    let server = answering(|| status(404, json!({"errorMessages": ["The issue no longer exists."], "errors": {}})));
+    let args = [&["write"], &ISSUE[..8], &["--parent", "OPS-7"]].concat();
+    let words = ["404: The issue no longer exists.; the parent is OPS-7"];
+    failed(&run("no-parent", &lab(&server), &args), 4, &words);
+    let args = [&["preview"], &ISSUE[..8], &["--parent", "that one"]].concat();
+    failed(&run("no-parent", &lab(&server), &args), 2, &["\"that one\" is not an issue key"]);
+}
+
+#[test]
 fn a_file_of_fields_that_cannot_be_used_is_refused_unsent() {
     let server = answering(made_issue);
     for (more, words) in [
@@ -177,6 +269,7 @@ fn a_file_of_fields_that_cannot_be_used_is_refused_unsent() {
         (file("fields-broken", "{\"a\": }"), ["write-fields-broken.md", "line 1"]),
         (file("fields-summary", "{\"summary\": \"x\"}"), ["write-fields-summary.md", "--title"]),
         (file("fields-description", "{\"description\": \"x\"}"), ["write-fields-description.md", "--body-file"]),
+        (file("fields-parent", "{\"parent\": {\"key\": \"OPS-7\"}}"), ["write-fields-parent.md", "--parent"]),
     ] {
         for grade in ["preview", "write"] {
             let args = [&[grade], &ISSUE[..8], &["--fields-file", &more]].concat();
@@ -1393,4 +1486,421 @@ fn a_read_only_server_is_not_asked_for_a_macro() {
     let out = run("read-only-macro", &config, &[&["write"], &PAGE_COMMENT[..], &[&body]].concat());
     failed(&out, 2, &["server lab is read_only"]);
     assert_eq!(server.lines(), [""; 0]);
+}
+
+/// What the macro browser says of a macro. Each parameter is its name, its type and its values.
+fn described(name: &str, body: &str, parameters: &[(&str, &str, &[&str])]) -> Reply {
+    let parameter = |(key, kind, values): &(&str, &str, &[&str])| {
+        let aliases = if *key == "colour" { vec!["color"] } else { vec![] };
+        let values = if values.is_empty() { Value::Null } else { json!(values) };
+        json!({"name": key, "type": {"name": kind}, "enumValues": values, "aliases": aliases, "multiple": *key == "include", "required": true})
+    };
+    let parameters: Vec<_> = parameters.iter().map(parameter).collect();
+    let body = if body.is_empty() { Value::Null } else { json!({"bodyType": body}) };
+    ok(
+        json!({"details": {"macroName": name, "formDetails": {"macroName": name, "schemaVersion": 1, "body": body, "parameters": parameters}}}),
+    )
+}
+
+/// As `attaching`, for a server that describes its macros. `web-widget` is another name of one of them.
+fn with_described_macros() -> Server {
+    attaching(|path| {
+        let Some((_, name)) = path.split_once("/plugins/macrobrowser/browse-macros-details.action?id=") else {
+            return (path == CONVERT).then(macro_missing);
+        };
+        Some(match name {
+            "toc" => described(name, "NONE", &[("maxLevel", "int", &[]), ("type", "enum", &["list", "flat"])]),
+            "status" => described(
+                name,
+                "NONE",
+                &[("title", "string", &[]), ("colour", "enum", &["Grey", "Red\nGreen", "Blue"])],
+            ),
+            "contributors" => described(name, "NONE", &[("include", "enum", &["authors", "comments", "labels"])]),
+            "pagetree" => described(
+                name,
+                "NONE",
+                &[("root", "confluence-content", &[]), ("spaces", "spacekey", &[]), ("sort", "string", &[])],
+            ),
+            "include" => described(name, "NONE", &[("", "confluence-content", &[])]),
+            "jira" => described(name, "", &[("server", "string", &[]), ("key", "string", &[])]),
+            "info" | "details" => described(name, "RICH_TEXT", &[("title", "string", &[])]),
+            "code" | "plantuml" => described(name, "PLAIN_TEXT", &[]),
+            _ => ok(json!({"details": null})),
+        })
+    })
+}
+
+/// The macros that a server was asked for.
+fn asked_macros(server: &Server) -> Vec<String> {
+    let lines = server.lines();
+    lines.iter().filter_map(|line| Some(line.split_once("-details.action?id=")?.1.to_owned())).collect()
+}
+
+#[test]
+fn a_macro_is_sent_once_the_server_knows_it() {
+    let text = "[macro toc]\n\n| a |\n| --- |\n| [macro status: color=Blue, title=A, B] |\n\n- [macro toc: type=flat]\n\n\
+                [macro contributors: include=authors, labels] [macro jira: key=A-1, columns=key,type] `[macro x]` \\[macro y]\n";
+    let body = file("own-macro", text);
+    for args in [&PAGE[..], &PAGE_COMMENT] {
+        let server = with_described_macros();
+        let call = |grade| run("own-macro", &lab(&server), &[&[grade], args, &[&body, "--json"]].concat());
+        let preview = json_of(&call("preview"));
+        assert_eq!((server.lines(), &preview["simplified"]), (vec![], &Value::Null));
+        let stored = &preview["request"]["body"]["body"];
+        let shown = stored["storage"]["value"].as_str().expect("body");
+        for part in [
+            "<p><ac:structured-macro ac:name=\"toc\" /></p>",
+            "<td><ac:structured-macro ac:name=\"status\"><ac:parameter ac:name=\"color\">Blue</ac:parameter>\
+             <ac:parameter ac:name=\"title\">A, B</ac:parameter></ac:structured-macro></td>",
+            ">[macro x]</code> [macro y]</p>",
+        ] {
+            assert!(shown.contains(part), "{part} not in {shown}");
+        }
+        done(&call("write"));
+        assert_eq!(asked_macros(&server), ["toc", "status", "contributors", "jira"]);
+        assert_eq!(changes(&server), [DRAFT]);
+        assert_eq!(sent_to(&server, "POST /rest/api/content")["body"], *stored);
+    }
+}
+
+#[test]
+fn a_macro_that_the_server_cannot_show_stops_the_write() {
+    let refused = |text: &str, config: &dyn Fn(&Server) -> String, problems: &[&str]| {
+        let body = drawn("bad-macro", &format!("{text}\n\n![a](그림.svg)\n"));
+        for args in [&PAGE[..], &PAGE_COMMENT] {
+            let server = with_described_macros();
+            let out = run("bad-macro", &config(&server), &[&["write"], args, &[&body]].concat());
+            failed(&out, 2, &[]);
+            let end = "\\[macro \u{2026}] stays text; nothing was sent\n";
+            assert_eq!(out.stderr, format!("error: {}; {end}", problems.join("; ")));
+            assert!(changes(&server).iter().all(|path| path == CONVERT), "{:?}", changes(&server));
+        }
+    };
+    let plain: &dyn Fn(&Server) -> String = &|server| lab(server);
+    for (text, problem) in [
+        ("[macro tok]", "server lab has no macro tok"),
+        ("[macro toc: maxlevel=2, type=flat]", "the macro toc has no parameter maxlevel (it has maxLevel, type)"),
+        (
+            "[macro status: colour=green]",
+            "the macro status does not take colour=green (it takes Grey, Red Green, Blue)",
+        ),
+        (
+            "[macro contributors: include=authors, editors]",
+            "the macro contributors does not take include=authors, editors (it takes authors, comments, labels)",
+        ),
+        (
+            "[macro pagetree: root=A]",
+            "the parameter root of the macro pagetree is a page, which [macro \u{2026}] cannot name",
+        ),
+        (
+            "[macro pagetree: spaces=A]",
+            "the parameter spaces of the macro pagetree is a space, which [macro \u{2026}] cannot name",
+        ),
+        ("[macro include: page=A]", "the macro include has no parameter page (it has one without a name)"),
+        (
+            "[macro jira: jql=x]",
+            "the macro jira has no parameter jql (it has server, key, columns, columnIds, maximumIssues, count)",
+        ),
+        ("[macro info]", "the macro info needs a body (> [!note] makes it)"),
+        ("[macro code: a=b]", "the macro code needs a body (a code block makes it)"),
+        ("[macro details]", "the macro details needs a body"),
+        ("[macro plantuml]", "the macro plantuml needs a body"),
+    ] {
+        refused(text, plain, &[problem]);
+    }
+    refused(
+        "[macro plantuml]",
+        &|server| lab_with_macros(server),
+        &["the macro plantuml needs a body (a puml code block makes it)"],
+    );
+    refused(
+        "[macro tok] [macro toc: a=1, type=x] [macro tok: a=1] [macro toc: a=2]",
+        plain,
+        &[
+            "server lab has no macro tok",
+            "the macro toc has no parameter a (it has maxLevel, type)",
+            "the macro toc does not take type=x (it takes list, flat)",
+        ],
+    );
+}
+
+/// The macro browser says nothing of a macro by its other name, and an old server may not have this action.
+#[test]
+fn a_macro_without_a_description_only_has_to_be_there() {
+    let body = file("no-description", "[macro web-widget: a=b]\n");
+    let none: [fn() -> Reply; 2] =
+        [|| ok(json!({"details": null})), || status(404, json!({"message": "No such action"}))];
+    for description in none {
+        for (there, code) in [(macro_there as fn() -> Reply, 0), (macro_missing, 2)] {
+            let server = attaching(move |path| match path {
+                CONVERT => Some(there()),
+                path => path.contains("macrobrowser").then(description),
+            });
+            let out = run("no-description", &lab(&server), &[&["write"], &PAGE[..], &[&body]].concat());
+            let question =
+                json!({"value": "<ac:structured-macro ac:name=\"web-widget\" />", "representation": "storage"});
+            assert_eq!(sent_to(&server, &format!("POST {CONVERT}")), question);
+            if code == 0 {
+                done(&out);
+                assert_eq!(changes(&server), [CONVERT, DRAFT]);
+            } else {
+                failed(&out, code, &["server lab has no macro web-widget"]);
+                assert_eq!(changes(&server), [CONVERT]);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_question_for_the_description_of_a_macro_that_fails_stops_the_write() {
+    type Case = (fn() -> Reply, i32, &'static str);
+    let body = file("description", "[macro toc]\n");
+    let busy = || status(429, json!({"message": "Rate limit exceeded"})).header("Retry-After", "0");
+    let cases: [Case; 4] = [
+        (|| status(500, json!({"message": "Boom"})), 1, "500: Boom"),
+        (refusal, 4, "403: No permission"),
+        (|| status(401, json!({})), 3, "does not accept the token"),
+        (busy, 5, "rate limit"),
+    ];
+    for (reply, code, reason) in cases {
+        let server = attaching(move |path| path.contains("macrobrowser").then(reply));
+        let out = run("description", &lab(&server), &[&["write"], &PAGE[..], &[&body]].concat());
+        failed(&out, code, &["server lab", reason, "; nothing was sent"]);
+        assert_eq!(changes(&server), [""; 0]);
+    }
+}
+
+/// It has no such notation, so the brackets are text there.
+#[test]
+fn a_macro_in_a_text_for_jira_is_text() {
+    let body = file("jira-macro", "[macro toc]\n");
+    for args in [&ISSUE[..], &ISSUE_COMMENT] {
+        let server = with_described_macros();
+        done(&run("jira-macro", &lab(&server), &[&["write"], args, &[&body]].concat()));
+        assert_eq!(asked_macros(&server), [""; 0]);
+    }
+}
+
+const TEXTS: [&[&str]; 4] = [&PAGE, &PAGE_COMMENT, &ISSUE, &ISSUE_COMMENT];
+
+/// As `attaching`, for a server that has the user `kim` and one with the name `Lee Min`.
+fn with_users(reply: impl Fn() -> Reply + Send + 'static) -> Server {
+    attaching(move |path| match path.split_once("/user?")? {
+        (_, "username=kim") => {
+            Some(ok(json!({"type": "known", "username": "kim", "name": "kim", "displayName": "Kim"})))
+        }
+        _ => Some(reply()),
+    })
+}
+
+fn no_user() -> Reply {
+    status(404, json!({"message": "No user", "errorMessages": ["The user named 'x' does not exist"], "errors": {}}))
+}
+
+/// The questions for users.
+fn asked_users(server: &Server) -> Vec<String> {
+    let lines = server.lines();
+    lines
+        .iter()
+        .filter_map(|line| Some(line.split_once("/user")?.1.to_owned()))
+        .filter(|line| line != "/current")
+        .collect()
+}
+
+#[test]
+fn a_mention_is_sent_once_the_server_knows_the_user() {
+    let body = file("mention", "[~kim] and *[~kim]*, but not `[~lee]` or \\[~min].\n");
+    for args in TEXTS {
+        let server = with_users(no_user);
+        let call = |grade| run("mention", &lab(&server), &[&[grade], args, &[&body, "--json"]].concat());
+        let preview = json_of(&call("preview"));
+        assert_eq!(server.lines(), [""; 0]);
+        let text = preview["request"]["body"].to_string();
+        let sent = if args[0] == "page" { "<ri:user ri:username=\\\"kim\\\" />" } else { "[~kim]" };
+        assert_eq!(text.matches(sent).count(), 2, "{text}");
+        done(&call("write"));
+        assert_eq!(asked_users(&server), ["?username=kim"]);
+        assert_eq!(changes(&server).len(), 1);
+    }
+}
+
+/// The question of Confluence for the users that match `words`, which are in the form of a query.
+fn search_for(words: &str) -> String {
+    format!("/rest/api/search?cql=user.fullname+%7E+%22{words}%22&limit=10")
+}
+
+#[test]
+fn a_mention_of_nobody_stops_the_write() {
+    let body = drawn("nobody", "[~kim] and [~Lee Min]\n\n![a](그림.svg)\n");
+    for args in TEXTS {
+        let server = attaching(|path| {
+            if path == search_for("Lee+Min") {
+                let lee = json!({"type": "known", "username": "lee", "displayName": "Lee Min"});
+                // Text from the server must not make a line of its own.
+                let min = json!({"type": "known", "username": "min2", "displayName": "Min\nLee"});
+                let found = [lee, min].map(|user| json!({"user": user, "entityType": "user"}));
+                return Some(ok(json!({"results": found, "limit": 10, "totalSize": 2})));
+            }
+            match path.split_once("/user")?.1 {
+                "?username=kim" => Some(ok(json!({"username": "kim", "name": "kim"}))),
+                "/search?username=Lee+Min&maxResults=10" => Some(ok(
+                    json!([{"name": "lee", "displayName": "Lee Min"}, {"name": "min2", "displayName": "Min\nLee"}]),
+                )),
+                "/current" => None,
+                _ => Some(no_user()),
+            }
+        });
+        let out = run("nobody", &lab(&server), &[&["write"], args, &[&body]].concat());
+        let matching = "no user \"Lee Min\"; users that match: Lee Min (lee), Min Lee (min2); \\[~Lee Min]";
+        failed(&out, 2, &[matching, "; nothing was sent\n"]);
+        assert_eq!(changes(&server), [""; 0]);
+    }
+}
+
+/// The refusal is the answer in any case. Those that match only help to mend the call.
+#[test]
+fn a_mention_of_nobody_is_refused_without_those_that_match() {
+    let body = file("no-match", "[~lee]\n");
+    let cases: [fn() -> Reply; 6] = [
+        || ok(json!({"results": [], "limit": 10, "totalSize": 0})),
+        || status(400, json!({"message": "No field exists with name: user.fullname"})),
+        refusal,
+        || status(500, json!({"message": "Boom"})),
+        || ok(json!({"message": "Blocked"})),
+        || status(0, json!(0)),
+    ];
+    for reply in cases {
+        for args in &TEXTS[..2] {
+            let server = attaching(move |path| match path {
+                "/rest/api/user?username=lee" => Some(no_user()),
+                path => (path == search_for("lee")).then(reply),
+            });
+            let out = run("no-match", &lab(&server), &[&["write"], *args, &[&body]].concat());
+            let message = "server lab has no user \"lee\"; \\[~lee] mentions nobody and stays text; nothing was sent\n";
+            failed(&out, 2, &[message]);
+            assert!(server.lines().iter().any(|line| line.ends_with(&search_for("lee"))), "{:?}", server.lines());
+            assert_eq!(changes(&server), [""; 0]);
+        }
+    }
+}
+
+/// A quote or a backslash could end the text in the query. The search does not look at signs.
+#[test]
+fn a_name_cannot_change_the_search() {
+    for (name, shown, words) in [
+        ("Lee' OR (type = page)", "Lee' OR (type = page)", "Lee%27+OR+%28type+%3D+page%29"),
+        ("Lee\" OR type = page", "Lee\\\" OR type = page", "Lee++OR+type+%3D+page"),
+        ("Lee\\\\", "Lee\\\\", "Lee+"),
+    ] {
+        let body = file("operators", format!("[~{name}]\n"));
+        let server = with_users(no_user);
+        let out = run("operators", &lab(&server), &[&["write"], &PAGE_COMMENT[..], &[&body]].concat());
+        failed(&out, 2, &[&format!("has no user \"{shown}\"")]);
+        let searches: Vec<_> = server.lines().into_iter().filter(|line| line.contains("/rest/api/search")).collect();
+        assert_eq!(searches, [format!("GET {}", search_for(words))]);
+    }
+}
+
+/// The display name can have signs that the user name cannot.
+#[test]
+fn a_name_that_no_mention_can_have_is_refused() {
+    let body = file("signs", "Ask [~Kim [ACME]] first\n");
+    for args in TEXTS {
+        let server = attaching(|path| {
+            let kim = json!({"type": "known", "username": "kim", "name": "kim", "displayName": "Kim [ACME]"});
+            if path == search_for("Kim+%5BACME%5D") {
+                return Some(ok(json!({"results": [{"user": kim}]})));
+            }
+            let is_search = path.contains("/user/search?username=Kim+%5BACME%5D");
+            path.contains("/user?username=").then(no_user).or(is_search.then(|| ok(json!([kim]))))
+        });
+        let call = |grade| run("signs", &lab(&server), &[&[grade], args, &[&body]].concat());
+        let preview = call("preview");
+        done(&preview);
+        says(&preview.stdout, &["simplified: mention Kim [ACME]"], &[]);
+        assert_eq!(server.lines(), [""; 0]);
+        let matching = "no user \"Kim [ACME]\"; users that match: Kim [ACME] (kim); \\[~Kim [ACME]]";
+        failed(&call("write"), 2, &[matching, "; nothing was sent\n"]);
+        assert_eq!(changes(&server), [""; 0]);
+    }
+}
+
+#[test]
+fn a_user_whose_name_no_mention_can_have_is_refused() {
+    let body = file("sign-user", "Ask [~a*b] first\n");
+    for args in TEXTS {
+        let server = attaching(|path| {
+            let found =
+                json!({"type": "known", "username": "a*b", "name": "a*b", "userKey": "2c92", "displayName": "A"});
+            path.contains("/user?username=a*b").then(|| ok(found))
+        });
+        let out = run("sign-user", &lab(&server), &[&["write"], args, &[&body]].concat());
+        let end = if args[0] == "page" { "; [~userkey:2c92] does" } else { "" };
+        let message = format!(
+            "[~a*b] cannot mention the user \"a*b\", as the name has a sign that no mention can have{end}; nothing was sent\n"
+        );
+        failed(&out, 2, &[&message]);
+        assert_eq!(changes(&server), [""; 0]);
+    }
+}
+
+/// `read` gives a key where Confluence does not give the name of the user, so that is no reason to refuse it.
+#[test]
+fn a_mention_by_key_is_sent_as_it_was_read() {
+    let body = file("by-key", "[~userkey:2c92]\n");
+    let replies: [fn() -> Reply; 4] = [
+        || ok(json!({"username": "kim", "userKey": "2c92"})),
+        refusal,
+        || status(500, json!({"message": "Boom"})),
+        || ok(json!({"message": "Blocked"})),
+    ];
+    for reply in replies {
+        for args in &TEXTS[..2] {
+            let server = with_users(reply);
+            let out = run("by-key", &lab(&server), &[&["write"], *args, &[&body]].concat());
+            done(&out);
+            assert_eq!(asked_users(&server), ["?key=2c92"]);
+            let sent = sent_to(&server, "POST /rest/api/content")["body"].to_string();
+            assert!(sent.contains("<ri:user ri:userkey=\\\"2c92\\\" />"), "{sent}");
+        }
+    }
+}
+
+/// Such as one from another server, or with a slip.
+#[test]
+fn a_key_of_nobody_stops_the_write() {
+    let body = file("no-key", "[~userkey:2c92]\n");
+    for args in &TEXTS[..2] {
+        let server = with_users(no_user);
+        let out = run("no-key", &lab(&server), &[&["write"], *args, &[&body]].concat());
+        let message = "server lab has no user with the key \"2c92\"; \\[~userkey:2c92] mentions nobody and stays text; \
+            nothing was sent\n";
+        failed(&out, 2, &[message]);
+        assert_eq!(asked_users(&server), ["?key=2c92"], "a search by name finds no key");
+        assert_eq!(changes(&server), [""; 0]);
+        done(&run("no-key", &lab(&server), &[&["preview"], *args, &[&body]].concat()));
+        assert_eq!(asked_users(&server).len(), 1);
+    }
+}
+
+#[test]
+fn a_question_for_a_user_that_fails_stops_the_write() {
+    type Case = (fn() -> Reply, i32, &'static str);
+    let body = file("user-question", "[~lee]\n");
+    let busy = || status(429, json!({"message": "Rate limit exceeded"})).header("Retry-After", "0");
+    let cases: [Case; 4] = [
+        (|| status(500, json!({"message": "Boom"})), 1, "500: Boom"),
+        (refusal, 4, "403: No permission"),
+        (|| ok(json!({"message": "Blocked"})), 1, "name\""),
+        (busy, 5, "rate limit"),
+    ];
+    for (reply, code, reason) in cases {
+        for args in TEXTS {
+            let server = with_users(reply);
+            let out = run("user-question", &lab(&server), &[&["write"], args, &[&body]].concat());
+            failed(&out, code, &["server lab", reason, "; nothing was sent"]);
+            says(&out.stderr, &[], &["may have", "no user"]);
+            assert_eq!(changes(&server), [""; 0]);
+        }
+    }
 }

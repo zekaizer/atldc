@@ -144,6 +144,60 @@
     "lost": ""
   },
   {
+    "name": "mentions",
+    "markdown": "[~kim] 글 **[~Kim Lee]**님, [~a.b-c_d@e.f][~10234] [~kim]: 담당",
+    "wiki": "[~kim] 글 {*}[~Kim Lee]{*}님, [~a.b-c_d@e.f][~10234] [~kim]: 담당",
+    "lost": ""
+  },
+  {
+    "name": "mention-in-code",
+    "markdown": "`[~kim]` \\[~kim]",
+    "wiki": "{{\\[\\~kim]}} \\[~kim]",
+    "lost": ""
+  },
+  {
+    "name": "mentions-next-to-brackets",
+    "markdown": "[INFO][~kim] [a](https://a.b)[~kim] <https://a.b>,[~kim]",
+    "wiki": "\\[INFO][~kim] [a|https://a.b|][~kim] [https&#58;//a.b|https://a.b|],[~kim]",
+    "lost": ""
+  },
+  {
+    "name": "mention-with-a-name-that-none-can-have",
+    "markdown": "[~Kim Lee [ACME]] [~a|b] [~{code}]",
+    "wiki": "\\[\\~Kim Lee \\[ACME]] \\[\\~a|b] \\[~\\{code}]",
+    "lost": "mention Kim Lee [ACME], mention a|b, mention {code}"
+  },
+  {
+    "name": "mention-in-a-link",
+    "markdown": "[the plan of [~kim]](https://a.b/plan)",
+    "wiki": "[the plan of &#91;~kim&#93;|https://a.b/plan]",
+    "lost": "mention in a link"
+  },
+  {
+    "name": "words-in-parentheses-behind-a-label",
+    "markdown": "담당: [~kim](개발), [~lee](QA) [~kim](백엔드 (API) 담당)\n\n[~kim](\"PM\") [~kim](v1 \"x\" y) [~kim](<kim@corp.com>) [~kim](https://x.y 참고) [~kim](\\#1) [~kim]() [~kim](a.png) [macro toc](본문)",
+    "wiki": "담당: [~kim](개발), [~lee](QA) [~kim](백엔드 (API) 담당)\n\n[~kim](\"PM\") [~kim](v1 \"x\" y) [~kim]([kim@corp.com|mailto:kim@corp.com]) [~kim]([https://x.y] 참고) [~kim](#1) [~kim]() [~kim](a.png) \\[macro toc](본문)",
+    "lost": "macro toc"
+  },
+  {
+    "name": "links-with-the-text-of-a-label",
+    "markdown": "[~kim](https://a.b \"t\") [~kim]( <https://a.b/x y> ) [~kim](#top) [~kim](mailto:a@b.c '\"') [~kim](https://a.b/(c)?\\)) [macro toc](https://a.b) ![~kim](https://a.b/c.png)\n\n{#top}",
+    "wiki": "[\\~kim|https://a.b|t] [\\~kim|https://a.b/x%20y] [\\~kim|#top] [\\~kim|mailto:a@b.c|\"] [~kim|https://a.b/(c)?)] [macro toc|https://a.b] !https://a.b/c.png|alt=~kim!\n\n{anchor:top}",
+    "lost": ""
+  },
+  {
+    "name": "macro-with-backslashes",
+    "markdown": "[macro jira: jqlQuery=a ~ \"\\\"b\\\"\" \\d\\\\.]",
+    "wiki": "\\[macro jira: jqlQuery=a ~ \"&#92;\"b&#92;\"\" \\d&#92;&#92;.]",
+    "lost": "macro jira"
+  },
+  {
+    "name": "mentions-in-blocks",
+    "markdown": "## [~kim]\n\n- [~kim] a\n\n| [~kim] |\n| --- |\n| b |",
+    "wiki": "h2. [~kim]\n\n* [~kim] a\n\n|| [~kim] ||\n| b |",
+    "lost": ""
+  },
+  {
     "name": "esc-emoticon-paren",
     "markdown": "f(x), (y), (i), (!), (\\*), (/), (on), get(n)",
     "wiki": "f\\(x), \\(y), \\(i), \\(!), \\(*), \\(/), \\(on), get\\(n)",

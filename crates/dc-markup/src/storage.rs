@@ -1,16 +1,20 @@
 //! Writes the storage format of Confluence.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::mem::take;
+use std::rc::Rc;
+use std::slice::from_ref;
 
-use crate::model::{Align, Block, Cell, Inline, Kind, Source, Style, Target, plain};
-use crate::parse::parse;
+use crate::model::{Align, Block, Cell, Inline, Kind, Source, Style, Target, Task, USER_KEY, is_user, plain};
+use crate::parse::{in_anchor, parse};
+use crate::read::without_anchors;
 use crate::theme::Css;
-use crate::{Body, CodeBlock, Draw, Lost, Macros, Theme};
+use crate::words::line_key;
+use crate::{Body, CodeBlock, Draw, Image, Lost, Macros, NewMacro, Theme};
 
 /// The body of a Confluence page or comment in storage format. An error is Markdown that is nested too deep.
 ///
-/// The result is well-formed whatever the text, and no text becomes a macro.
+/// The result is well-formed whatever the text. `[macro NAME: KEY=VALUE]` is a macro without a body.
 ///
 /// `file` gives the content of an image file that the Markdown shows by a relative path, if there is such a file.
 /// A code block that `draw` draws is an image that has the code block in it, as `docs/svg-source.md` says. One of a
@@ -25,46 +29,74 @@ pub fn markdown_to_storage(
     theme: &Theme,
 ) -> Result<Body, String> {
     let draw = |block: &CodeBlock| if macros.contains_key(block.language()) { None } else { draw(block) };
-    let (blocks, lost, mut images) = parse(markdown, file, &draw, theme.images)?;
-    let mut writer = Writer {
-        text: String::new(),
-        macros,
-        theme,
-        shown: BTreeSet::new(),
-        tasks: 0,
-        attachments: HashSet::new(),
-        unplaced: HashSet::new(),
-        lost,
-    };
+    let (blocks, lost, images) = parse(markdown, file, &draw, theme.images)?;
+    let mut writer = Writer::new(macros, theme, 0);
+    writer.lost = lost;
     writer.blocks(&blocks);
-    // The title of `expand` has only the text of an image.
-    images.retain(|image| writer.attachments.contains(&image.name));
-    Ok(Body { text: writer.text, lost: writer.lost, images, macros: writer.shown })
+    Ok(writer.body(images))
 }
 
-struct Writer<'a> {
-    text: String,
+#[derive(Clone)]
+pub struct Writer<'a> {
+    pub text: String,
     macros: &'a Macros,
     theme: &'a Theme,
     /// The names of those of `macros` that `text` has.
-    shown: BTreeSet<String>,
+    pub shown: BTreeSet<String>,
+    /// As in `Body`.
+    pub users: BTreeSet<String>,
+    /// As in `Body`.
+    pub new_macros: Vec<NewMacro>,
     /// The number of the last task: a page cannot have two tasks of one number.
     tasks: usize,
     /// The names that `text` has.
-    attachments: HashSet<String>,
+    pub attachments: HashSet<String>,
     /// The footnotes that so far only a title of `expand` refers to, which has no links.
     unplaced: HashSet<usize>,
-    lost: Lost,
+    /// The links that the page had before, by their `line_key`. A link that says the same is written like that.
+    pub links: Rc<HashMap<String, &'a str>>,
+    /// The anchors that the page had before. A text such as `{#name}` stands for them.
+    pub anchors: HashSet<String>,
+    /// The names of the macros that the page had with a body before. The notation has no body, so it is text for these.
+    pub with_body: HashSet<String>,
+    pub lost: Lost,
 }
 
-impl Writer<'_> {
-    fn blocks(&mut self, blocks: &[Block]) {
+impl<'a> Writer<'a> {
+    /// `tasks` is the highest number that a task of the page has already.
+    pub fn new(macros: &'a Macros, theme: &'a Theme, tasks: usize) -> Self {
+        Writer {
+            text: String::new(),
+            macros,
+            theme,
+            shown: BTreeSet::new(),
+            users: BTreeSet::new(),
+            new_macros: Vec::new(),
+            tasks,
+            attachments: HashSet::new(),
+            unplaced: HashSet::new(),
+            links: Rc::default(),
+            anchors: HashSet::new(),
+            with_body: HashSet::new(),
+            lost: Lost::default(),
+        }
+    }
+
+    /// `images` can have more than the text shows.
+    pub fn body(self, mut images: Vec<Image>) -> Body {
+        // The title of `expand` has only the text of an image.
+        images.retain(|image| self.attachments.contains(&image.name));
+        let Writer { text, lost, shown: macros, new_macros, users, .. } = self;
+        Body { text, lost, images, macros, new_macros, users }
+    }
+
+    pub fn blocks(&mut self, blocks: &[Block]) {
         for block in blocks {
             self.block(block);
         }
     }
 
-    fn block(&mut self, block: &Block) {
+    pub fn block(&mut self, block: &Block) {
         match block {
             Block::Paragraph(line) => self.element("p", |w| w.line(line)),
             Block::Plain(line) => self.line(line),
@@ -79,35 +111,14 @@ impl Writer<'_> {
                         let language = language.as_deref().unwrap_or("text");
                         w.element("ac:parameter ac:name=\"language\"", |w| w.escaped(language));
                     }
-                    w.element("ac:plain-text-body", |w| {
-                        w.text += &format!("<![CDATA[{}]]>", text.replace("]]>", "]]]]><![CDATA[>"));
-                    });
+                    w.element("ac:plain-text-body", |w| w.code(text));
                 })
             }
             Block::Quote(blocks) => self.element("blockquote", |w| w.blocks(blocks)),
             Block::List { ordered, items } => self.element(if *ordered { "ol" } else { "ul" }, |w| {
-                for item in items {
-                    w.element("li", |w| {
-                        let start = w.text.len();
-                        w.blocks(item);
-                        // The server removes an empty item, and the numbers after it would change.
-                        if w.text.len() == start {
-                            w.text += "<br />";
-                        }
-                    });
-                }
+                items.iter().for_each(|item| w.item(item));
             }),
-            Block::Tasks(tasks) => self.element("ac:task-list", |w| {
-                for task in tasks {
-                    w.tasks += 1;
-                    let id = w.tasks.to_string();
-                    w.element("ac:task", |w| {
-                        w.element("ac:task-id", |w| w.text += &id);
-                        w.element("ac:task-status", |w| w.text += if task.done { "complete" } else { "incomplete" });
-                        w.element("ac:task-body", |w| w.blocks(&task.body));
-                    });
-                }
-            }),
+            Block::Tasks(tasks) => self.element("ac:task-list", |w| tasks.iter().for_each(|task| w.task(task))),
             Block::Table { columns, header, rows } => self.element("table", |w| {
                 if let Some(header) = header {
                     w.element("thead", |w| w.row("th", columns, header));
@@ -139,13 +150,42 @@ impl Writer<'_> {
         }
     }
 
+    pub fn item(&mut self, item: &[Block]) {
+        self.element("li", |w| {
+            let start = w.text.len();
+            w.blocks(item);
+            // The server removes an empty item, and the numbers after it would change.
+            if w.text.len() == start {
+                w.text += "<br />";
+            }
+        });
+    }
+
+    pub fn task(&mut self, task: &Task) {
+        self.tasks += 1;
+        let id = self.tasks.to_string();
+        self.element("ac:task", |w| {
+            w.element("ac:task-id", |w| w.text += &id);
+            w.element("ac:task-status", |w| w.text += status(task.done));
+            w.element("ac:task-body", |w| w.blocks(&task.body));
+        });
+    }
+
+    /// The content of a macro with code.
+    pub fn code(&mut self, text: &str) {
+        self.text += &format!("<![CDATA[{}]]>", text.replace("]]>", "]]]]><![CDATA[>"));
+    }
+
     fn callout(&mut self, kind: Kind, title: &[Inline], body: &[Block]) {
         let text = plain(title);
         let formatted = title.iter().any(|inline| !matches!(inline, Inline::Text(_)));
         // `expand` hides its body, so a title there would not show.
         let in_body = formatted && kind != Kind::Expand;
         if formatted && !in_body {
-            self.lost.add("title formatting");
+            self.lost.add_labels(title);
+            if !title.iter().all(|inline| matches!(inline, Inline::Text(_) | Inline::Mention(_) | Inline::Macro(_))) {
+                self.lost.add("title formatting");
+            }
             add_notes(title, &mut self.unplaced);
         }
         self.element(&format!("ac:structured-macro ac:name=\"{}\"", kind.macro_name()), |w| {
@@ -187,24 +227,46 @@ impl Writer<'_> {
         self.text += "</p>";
     }
 
-    fn row(&mut self, tag: &str, columns: &[Option<Align>], row: &[Cell]) {
-        self.element("tr", |w| {
-            for (align, cell) in columns.iter().zip(row) {
-                let tag = match align {
-                    None => tag.to_owned(),
-                    Some(Align::Left) => format!("{tag} style=\"text-align: left;\""),
-                    Some(Align::Center) => format!("{tag} style=\"text-align: center;\""),
-                    Some(Align::Right) => format!("{tag} style=\"text-align: right;\""),
-                };
-                w.element(&tag, |w| w.line(cell));
-            }
-        });
+    pub fn row(&mut self, tag: &str, columns: &[Option<Align>], row: &[Cell]) {
+        self.element("tr", |w| columns.iter().zip(row).for_each(|(align, cell)| w.cell(tag, *align, cell)));
     }
 
-    fn line(&mut self, line: &[Inline]) {
+    pub fn cell(&mut self, tag: &str, align: Option<Align>, cell: &[Inline]) {
+        let tag = match align {
+            None => tag.to_owned(),
+            Some(Align::Left) => format!("{tag} style=\"text-align: left;\""),
+            Some(Align::Center) => format!("{tag} style=\"text-align: center;\""),
+            Some(Align::Right) => format!("{tag} style=\"text-align: right;\""),
+        };
+        self.element(&tag, |w| w.line(cell));
+    }
+
+    pub fn line(&mut self, line: &[Inline]) {
         for inline in line {
+            if matches!(inline, Inline::Link { .. })
+                && !self.links.is_empty()
+                && let Some(link) = self.links.get(&line_key(from_ref(inline)))
+            {
+                self.text += link;
+                continue;
+            }
             match inline {
-                Inline::Text(text) => self.escaped(text),
+                Inline::Text(text) => {
+                    let mut parts = text.split("{#");
+                    self.escaped(parts.next().unwrap_or_default());
+                    for part in parts {
+                        match part.split_once('}').filter(|(name, _)| self.anchors.contains(*name)) {
+                            Some((name, rest)) => {
+                                self.anchor(name);
+                                self.escaped(rest);
+                            }
+                            None => {
+                                self.text += "{#";
+                                self.escaped(part);
+                            }
+                        }
+                    }
+                }
                 Inline::Code(text) => {
                     self.element(&with_style("code", &self.theme.confluence.code), |w| w.escaped(text));
                 }
@@ -234,11 +296,13 @@ impl Writer<'_> {
                         Target::Url(url) => {
                             self.element(&format!("a href=\"{}\"", escape(url)), |w| w.line(content));
                         }
-                        Target::Heading { text, earlier: 0 } | Target::Anchor(text) => {
-                            self.link_to(text, |w| w.line(content));
-                        }
+                        Target::Anchor(name) => self.link_to(name, |w| w.line(content)),
                         Target::Heading { text, earlier } => {
-                            self.link_to(&format!("{text}.{earlier}"), |w| w.line(content));
+                            let mut name = without_anchors(&in_anchor(text), |name| self.anchors.contains(name));
+                            if *earlier > 0 {
+                                name += &format!(".{earlier}");
+                            }
+                            self.link_to(&name, |w| w.line(content));
                         }
                         Target::Attachment(name) => self.element("ac:link", |w| {
                             w.attachment(name);
@@ -262,6 +326,37 @@ impl Writer<'_> {
                     });
                 }
                 Inline::Anchor(name) => self.anchor(name),
+                Inline::Mention(name) if !is_user(name) => {
+                    self.users.insert(name.clone());
+                    self.lost.add(&format!("mention {name}"));
+                    self.escaped(&format!("[~{name}]"));
+                }
+                Inline::Mention(name) => {
+                    self.users.insert(name.clone());
+                    let (attribute, value) =
+                        name.strip_prefix(USER_KEY).map_or(("username", name.as_str()), |key| ("userkey", key));
+                    self.text += &format!("<ac:link><ri:user ri:{attribute}=\"{}\" /></ac:link>", escape(value));
+                }
+                Inline::Macro(shown) if self.with_body.contains(&shown.name) => {
+                    self.new_macros.push(NewMacro { shown: shown.clone(), before: None });
+                    self.lost.add(&format!("macro {}", shown.name));
+                    self.escaped(&shown.to_string());
+                }
+                Inline::Macro(shown) => {
+                    self.new_macros.push(NewMacro { shown: shown.clone(), before: None });
+                    let mut tag = format!("ac:structured-macro ac:name=\"{}\"", escape(&shown.name));
+                    // Without it Confluence looks for the parameters of the first version, and shows an error.
+                    if shown.name == "contentbylabel" {
+                        tag += " ac:schema-version=\"3\"";
+                    }
+                    if shown.parameters.is_empty() {
+                        self.text += &format!("<{tag} />");
+                    } else {
+                        self.element(&tag, |w| {
+                            shown.parameters.iter().for_each(|(key, value)| w.parameter(key, value))
+                        });
+                    }
+                }
                 Inline::Footnote { number, first } => {
                     if *first || self.unplaced.remove(number) {
                         self.anchor(&format!("fnref-{number}"));
@@ -270,6 +365,11 @@ impl Writer<'_> {
                 }
             }
         }
+    }
+
+    /// Of a macro.
+    pub fn parameter(&mut self, key: &str, value: &str) {
+        self.element(&format!("ac:parameter ac:name=\"{}\"", escape(key)), |w| w.escaped(value));
     }
 
     /// `anchor` is the name of an anchor or the text of a heading.
@@ -300,6 +400,11 @@ impl Writer<'_> {
     }
 }
 
+/// What Confluence calls the state of a task.
+pub fn status(is_done: bool) -> &'static str {
+    if is_done { "complete" } else { "incomplete" }
+}
+
 /// The start of an element, for `Writer::element`.
 fn with_style(name: &str, style: &Css) -> String {
     let style = style.text();
@@ -319,6 +424,6 @@ fn add_notes(line: &[Inline], notes: &mut HashSet<usize>) {
     }
 }
 
-fn escape(text: &str) -> String {
+pub fn escape(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }

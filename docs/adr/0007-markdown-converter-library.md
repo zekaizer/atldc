@@ -30,7 +30,7 @@ about 460 KB more to a binary than the other.
 3. **Every function returns what was lost**, by kind and count, beside the text.
 4. **Text cannot become markup.** All text goes through the escaping of the target format. A macro
    or a tag of the server that is written in the Markdown shows as text, because the text may come
-   from a page that someone else wrote.
+   from a page that someone else wrote. The one exception is a macro without a body (ADR 18).
 5. **An SVG in the Markdown becomes a file to attach.** Neither server draws `<svg>` in a body, but
    both show an attached SVG as an image. The crate returns the files beside the text, and the caller
    attaches them. The forms are those that the previews of VS Code and Obsidian show: `<svg>` in the
@@ -42,7 +42,7 @@ about 460 KB more to a binary than the other.
 
 ## Consequences
 
-- An agent cannot use a macro that Markdown has no form for.
+- An agent cannot use a macro with a body that Markdown has no form for.
 - What Markdown has no form for is gone from a body that is read and written back. ADR 5 says how
   the reader learns of it.
 - An update of comrak needs the test cases of the crate to pass, not just a build.

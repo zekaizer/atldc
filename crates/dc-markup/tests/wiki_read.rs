@@ -97,8 +97,9 @@ fn an_image_that_is_shown_often() {
         let wiki = "!a.svg!\n\n".repeat(1000);
         let storage = "<p><ac:image><ri:attachment ri:filename=\"a.svg\"/></ac:image></p>".repeat(1000);
         let read_wiki = || wiki_to_markdown(&wiki, &["a.svg"], &file, &THEME);
-        let read_storage =
-            || storage_to_markdown(&storage, &base, "DEV", &file, &Macros::new(), &UNSTYLED).expect("Markdown");
+        let read_storage = || {
+            storage_to_markdown(&storage, &base, "DEV", &file, &Macros::new(), &|_| None, &UNSTYLED).expect("Markdown")
+        };
         for read in [&read_wiki as &dyn Fn() -> Converted, &read_storage] {
             let mut got = None;
             let time = time(|| got = Some(read()));
@@ -424,6 +425,8 @@ fn a_long_text_takes_no_longer_than_its_length() {
         ":)",
         "가 ",
         "\u{a0}",
+        "[~a](#b)",
+        "[~a](#b",
     ];
     std::thread::scope(|scope| {
         // The text after a piece can count for each of the pieces.

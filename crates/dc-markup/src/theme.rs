@@ -110,7 +110,7 @@ impl Css {
 }
 
 /// A value of CSS in one of the forms that mean the same.
-fn stored(value: &str) -> String {
+pub fn stored(value: &str) -> String {
     let value = value.split_whitespace().collect::<String>().to_ascii_lowercase();
     let digits = value.strip_prefix('#').filter(|digits| digits.len() == 6);
     match digits.and_then(|digits| u32::from_str_radix(digits, 16).ok()) {

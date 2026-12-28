@@ -5,8 +5,8 @@ use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use dc_markup::{
-    Body, CodeBlock, Draw, File, Files, Image, Macros, has_image_ending, is_image, markdown_to_storage, source,
-    storage_to_markdown, with_source,
+    Body, Changed, CodeBlock, Draw, File, Files, Image, Macros, Stored, Users, change_storage, has_image_ending,
+    is_image, markdown_to_storage, source, storage_to_markdown, with_source,
 };
 use url::Url;
 
@@ -54,8 +54,12 @@ fn write_with(markdown: &str, file: &dyn Fn(&str) -> Option<Vec<u8>>) -> Option<
 
 /// The Markdown of a body, and what is lost.
 fn read(storage: &str) -> Result<(String, String), String> {
+    read_with(storage, &|_| None)
+}
+
+fn read_with(storage: &str, users: Users<'_>) -> Result<(String, String), String> {
     let base = Url::parse("https://wiki.example.com").expect("URL");
-    storage_to_markdown(storage, &base, "DEV", &|_| None, &Macros::new(), &THEME)
+    storage_to_markdown(storage, &base, "DEV", &|_| None, &Macros::new(), users, &THEME)
         .map(|got| (got.text, got.lost.to_string()))
 }
 
@@ -100,6 +104,7 @@ const ELEMENTS: &[(&str, &[&str])] = &[
     ("p", &[]),
     ("ri:attachment", &["ri:filename"]),
     ("ri:url", &["ri:value"]),
+    ("ri:user", &["ri:username", "ri:userkey"]),
     ("small", &[]),
     ("span", &["style"]),
     ("strong", &[]),
@@ -193,7 +198,7 @@ fn known(node: &Node, markdown: &str, body: &str, names: &mut HashSet<String>) {
     let scheme = |url: &str| url.split(':').next().unwrap_or_default().to_ascii_lowercase();
     let is_fine = is_known
         && match name.as_str() {
-            "ac:structured-macro" => MACROS.contains(&element.attribute("ac:name")),
+            "ac:structured-macro" => MACROS.contains(&element.attribute("ac:name")) || is_notation(element),
             "a" => SCHEMES.contains(&scheme(element.attribute("href")).as_str()),
             "ri:url" => matches!(scheme(element.attribute("ri:value")).as_str(), "http" | "https"),
             "ac:image" => {
@@ -207,6 +212,19 @@ fn known(node: &Node, markdown: &str, body: &str, names: &mut HashSet<String>) {
         names.insert(element.attribute("ri:filename").to_owned());
     }
     children.iter().for_each(|node| known(node, markdown, body, names));
+}
+
+/// Whether the writer makes this from the notation for a macro without a body.
+pub fn is_notation(element: &Element) -> bool {
+    let is_parameter = |node: &Node| match node {
+        Node::Element(child) => {
+            child.name == "ac:parameter"
+                && !child.attribute("ac:name").is_empty()
+                && !child.children.iter().any(|node| matches!(node, Node::Element(_)))
+        }
+        Node::Text(_) => false,
+    };
+    !MACROS.contains(&element.attribute("ac:name")) && element.children.iter().all(is_parameter)
 }
 
 /// Whether this is the name of an anchor that the writer makes for a footnote.
@@ -290,8 +308,10 @@ fn is_name(before: &str, after: &str) -> bool {
     });
     // What is between the type and the data has no meaning for an SVG.
     let is_part = is_part || is_target && line.contains("data:image/svg");
-    // The target of such a link can be in a definition.
-    let is_part = is_part || line.trim_start().starts_with('[') && line.contains("]:") && after.contains("![");
+    // The target of such a link can be in a definition, also in one in a quote or a list.
+    let is_mark = |c: char| c.is_whitespace() || c.is_ascii_digit() || ">-*+.)".contains(c);
+    let is_definition = |line: &str| line.trim_start_matches(is_mark).starts_with('[') && line.contains("]:");
+    let is_part = is_part || line.lines().any(is_definition) && after.contains("![");
     is_note || is_part || is_label && (before.contains("][") || after.contains("]:"))
 }
 
@@ -437,7 +457,7 @@ pub fn diagrams_stay(
 pub fn diagrams_of_a_page_stay(markdown: &str) {
     let base = Url::parse("https://wiki.example.com").expect("URL");
     let read = |body: &Body, files: Files<'_>| {
-        Some(storage_to_markdown(&body.text, &base, "DEV", files, &Macros::new(), &THEME).ok()?.text)
+        Some(storage_to_markdown(&body.text, &base, "DEV", files, &Macros::new(), &|_| None, &THEME).ok()?.text)
     };
     diagrams_stay(
         markdown,
@@ -472,7 +492,7 @@ pub fn macros_stay(markdown: &str) {
     };
     let Some((body, before)) = write(markdown) else { return };
     let base = Url::parse("https://wiki.example.com").expect("URL");
-    let Ok(again) = storage_to_markdown(&body, &base, "DEV", &|_| None, &macros, &THEME) else { return };
+    let Ok(again) = storage_to_markdown(&body, &base, "DEV", &|_| None, &macros, &|_| None, &THEME) else { return };
     let Some((_, after)) = write(&again.text) else { return };
     assert!(before == after, "{before:?} are now {after:?}\n{markdown}\n---\n{body}\n---\n{}", again.text);
 }
@@ -488,7 +508,7 @@ fn add_code(node: &Node, blocks: &mut Vec<(String, String)>) {
 /// A page can be read with macros if it can be read without them.
 pub fn is_read_with_macros(storage: &str) {
     let base = Url::parse("https://wiki.example.com").expect("URL");
-    let got = storage_to_markdown(storage, &base, "DEV", &|_| None, &macros(), &THEME);
+    let got = storage_to_markdown(storage, &base, "DEV", &|_| None, &macros(), &|_| None, &THEME);
     assert!(got.is_ok() == read(storage).is_ok(), "{:?}\n{storage}", got.err());
 }
 
@@ -499,7 +519,8 @@ pub fn files_stay(storage: &str) {
     let asked = RefCell::new(HashSet::new());
     let base = Url::parse("https://wiki.example.com").expect("URL");
     let drawn = with_source(DRAWING, &CodeBlock { info: "a".to_owned(), text: "b\n".to_owned() }).expect("SVG");
-    let Ok(got) = storage_to_markdown(storage, &base, "DEV", &|name| saved(name, &drawn), &Macros::new(), &THEME)
+    let Ok(got) =
+        storage_to_markdown(storage, &base, "DEV", &|name| saved(name, &drawn), &Macros::new(), &|_| None, &THEME)
     else {
         return;
     };
@@ -514,4 +535,158 @@ pub fn files_stay(storage: &str) {
     let asked = asked.into_inner();
     let is_right = given == asked || asked.is_subset(&given) && known::changes(&nodes);
     assert!(is_right, "asks for {asked:?}, not {given:?}\n{storage}\n---\n{}", got.text);
+}
+
+/// The name for the key of the generators, which also make mentions with this name.
+fn user(_: &str) -> Option<String> {
+    Some("a".to_owned())
+}
+
+fn change(storage: &str, markdown: &str) -> Changed {
+    let base = Url::parse("https://wiki.example.com").expect("URL");
+    let old = Stored { storage, base: &base, space: "DEV", attachment: &|_| None, users: &user };
+    change_storage(&old, markdown, &|_| None, &|_| None, &Macros::new(), &THEME)
+        .unwrap_or_else(|e| panic!("{e}\n{storage}\n---\n{markdown}"))
+}
+
+/// A body whose Markdown is the same stays byte for byte.
+pub fn unchanged_stays(storage: &str) {
+    if parse(storage, DEEPEST).is_none() {
+        return;
+    }
+    let Ok((markdown, lost)) = read_with(storage, &user) else { return };
+    // Markdown can have fewer levels, and the name of a user in code is a text that nobody asks for.
+    if write(&markdown).is_none() || lost.contains("link in code") && markdown.contains("@a") {
+        return;
+    }
+    let got = change(storage, &markdown);
+    let is_same = got.body.text == storage && got.lost.is_empty() && got.body.images.is_empty();
+    assert!(is_same, "lost: {}\n{storage}\n---\n{markdown}\n---\n{}", got.lost, got.body.text);
+}
+
+/// How often each thing is in a text of `Lost`.
+fn counts(text: &str) -> HashMap<&str, usize> {
+    let mut counts = HashMap::new();
+    for what in text.split(", ").filter(|what| !what.is_empty()) {
+        let several = what.strip_suffix(')').and_then(|what| what.rsplit_once(" ("));
+        let several = several.and_then(|(what, count)| Some((what, count.parse().ok()?)));
+        let (what, count) = several.unwrap_or((what, 1));
+        *counts.entry(what).or_default() += count;
+    }
+    counts
+}
+
+/// Adds the names of the macros that have a body.
+fn add_with_body<'n>(node: &'n Node, names: &mut HashSet<&'n str>) {
+    let Node::Element(element) = node else { return };
+    if element.elements().any(|child| child.name.ends_with("-body")) {
+        names.insert(element.attribute("ac:name"));
+    }
+    element.children.iter().for_each(|node| add_with_body(node, names));
+}
+
+/// Adds how many macros of each name there are, as `Lost` names them.
+fn count_macros(node: &Node, counts: &mut HashMap<String, usize>) {
+    let Node::Element(element) = node else { return };
+    if element.name == "ac:structured-macro" {
+        *counts.entry(format!("macro {}", element.attribute("ac:name"))).or_default() += 1;
+    }
+    element.children.iter().for_each(|node| count_macros(node, counts));
+}
+
+/// In a link the notation is text. A link that the writer does not make can stay around a macro that is new.
+fn has_macro_in_a_link(node: &Node, is_inside: bool) -> bool {
+    let Node::Element(element) = node else { return false };
+    let is_link = matches!(element.name.as_str(), "a" | "ac:link");
+    is_inside && element.name == "ac:structured-macro"
+        || element.children.iter().any(|node| has_macro_in_a_link(node, is_inside || is_link))
+}
+
+/// The notation does not say that a macro had a body, so a change makes no other macro with one of these names.
+fn as_text(markdown: &str, names: &HashSet<&str>) -> String {
+    const START: &str = "[macro ";
+    let (mut text, mut rest) = (String::new(), markdown);
+    while let Some(at) = rest.find(START) {
+        text += &rest[..at];
+        rest = &rest[at..];
+        let mut depth = 0;
+        let is_end = |c: char| {
+            depth += i32::from(c == '[') - i32::from(c == ']');
+            depth == 0
+        };
+        let label = rest.find(is_end).map_or("", |end| &rest[..=end]);
+        let is_escaped = text.bytes().rev().take_while(|b| *b == b'\\').count() % 2 == 1;
+        let has_body = rest[START.len()..].split([':', ']']).next().is_some_and(|name| names.contains(name));
+        let is_macro =
+            || write_with(label, &|_| None).is_some_and(|body| body.text.starts_with("<p><ac:structured-macro"));
+        if label.is_empty() || is_escaped || !has_body || !is_macro() {
+            text += START;
+            rest = &rest[START.len()..];
+            continue;
+        }
+        // Without the macro a mark in it is one, and so is a backslash, but for that of a bar in a cell.
+        let is_in_cell = text.rsplit('\n').next().is_some_and(|line| line.contains('|'));
+        let mut chars = label.chars().peekable();
+        while let Some(c) = chars.next() {
+            let is_bar = is_in_cell && c == '\\' && chars.peek() == Some(&'|');
+            text.extend((c.is_ascii_punctuation() && !is_bar).then_some('\\').into_iter().chain([c]));
+            text.extend(chars.next_if(|_| is_bar));
+        }
+        rest = &rest[label.len()..];
+    }
+    text + rest
+}
+
+/// A body with a change of its Markdown shows what the Markdown shows, and what is gone of the rest is named.
+pub fn change_shows(storage: &str, edit: impl Fn(&str) -> String) {
+    let Some(nodes) = parse(storage, DEEPEST) else { return };
+    let Ok((markdown, lost)) = read_with(storage, &user) else { return };
+    let new = edit(&markdown);
+    let none = |_: &str| None;
+    // The kept anchor of a footnote that is none any more is that of a new one with this number.
+    if new.contains("{#fn")
+        || lost.contains("text like an anchor")
+        || known::changes(&nodes)
+        || nodes.iter().any(|node| has_macro_in_a_link(node, false))
+        || write_with(&new, &none).is_none()
+    {
+        return;
+    }
+    let Changed { body: Body { text: got, lost: simplified, .. }, lost: refused, removed, .. } = change(storage, &new);
+    let context = || format!("{storage}\n---\n{markdown}\n---\n{new}\n---\n{got}");
+    let after = parse(&got, usize::MAX - 1).unwrap_or_else(|| panic!("not well-formed\n{}", context()));
+    if let Ok((_, left)) = read_with(&got, &user) {
+        let named = [refused, removed, simplified].map(|lost| lost.to_string()).join(", ");
+        let [before, left, named] = [&lost, &left, &named].map(|lost| counts(lost));
+        let [macros, macros_left] = [&nodes, &after].map(|nodes| {
+            let mut counts = HashMap::new();
+            nodes.iter().for_each(|node| count_macros(node, &mut counts));
+            counts
+        });
+        for (what, count) in before {
+            let mut gone = count.saturating_sub(left.get(what).copied().unwrap_or_default());
+            // Without a parameter that the notation cannot have, a macro is still there, but no loss.
+            if let Some(count) = macros.get(what) {
+                gone = gone.min(count.saturating_sub(macros_left.get(what).copied().unwrap_or_default()));
+            }
+            // The Markdown shows an anchor.
+            let is_named = what == "anchor" || named.get(what).copied().unwrap_or_default() >= gone;
+            assert!(is_named, "{gone} {what} without a word: {named:?}\n{}", context());
+        }
+    }
+    // Both are read and written once more, as that makes one of the many forms of a body.
+    let mut with_body = HashSet::new();
+    nodes.iter().for_each(|node| add_with_body(node, &mut with_body));
+    let settled = |body: &str| {
+        let (markdown, _) = read_with(body, &user).ok()?;
+        let markdown = as_text(&markdown, &with_body);
+        Some((write_with(&markdown, &none)?.text, markdown))
+    };
+    let Some(Body { text: whole, .. }) = write_with(&as_text(&new, &with_body), &none) else { return };
+    let (Some((want, _)), Some((is, again))) = (settled(&whole), settled(&got)) else { return };
+    if known::changes(&after) || parse(&whole, DEEPEST).is_none_or(|nodes| known::changes(&nodes)) {
+        return;
+    }
+    let parsed = |body: &str| parse(body, usize::MAX - 1).unwrap_or_else(|| panic!("not well-formed\n{body}"));
+    same(&context(), &parsed(&want), &again, &is, &parsed(&is));
 }

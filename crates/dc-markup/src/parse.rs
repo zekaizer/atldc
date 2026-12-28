@@ -1,18 +1,20 @@
 //! Reads Markdown into the model. No other file knows the parser.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::mem::take;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use comrak::arena_tree::NodeEdge;
 use comrak::nodes::{
     CalloutFold, ListType, Node, NodeCallout, NodeCodeBlock, NodeLink, NodeList, NodeTable, NodeValue, TableAlignment,
 };
-use comrak::{Anchorizer, Arena, Options, parse_document};
+use comrak::options::BrokenLinkReference;
+use comrak::{Anchorizer, Arena, Options, ResolvedReference, parse_document};
 use quick_xml::escape::{resolve_html5_entity, unescape_with};
 use quick_xml::events::attributes::Attributes;
 
-use crate::model::{Align, Block, Cell, Inline, Kind, Source, Style, Target, Task, pixels, plain};
+use crate::model::{Align, Block, Cell, Inline, Kind, Macro, Source, Style, Target, Task, is_name, pixels, plain};
 use crate::raster::has_image_ending;
 use crate::svg::{Cut, Drawing, Start, cut, is_hash, is_in_stem, percent_decoded};
 use crate::theme::Images;
@@ -47,6 +49,50 @@ pub fn parse(
     draw: Draw<'_>,
     limits: Option<Images>,
 ) -> Result<(Vec<Block>, Lost, Vec<Image>), String> {
+    let Parsed { blocks, lost, images, .. } = parse_with(markdown, file, draw, limits, None)?;
+    let mut all = Lost::default();
+    lost.into_iter().for_each(|lost| all.extend(lost));
+    Ok((blocks, all, images))
+}
+
+/// What is there already where the text goes to.
+#[derive(Clone, Copy)]
+pub struct Present<'s> {
+    /// The Markdown of the body that the text takes the place of. `None` is this Markdown itself.
+    pub old: Option<&'s Parsed>,
+    /// Of the attachments.
+    pub names: &'s HashSet<String>,
+    /// Whether the attachment of this name has this content.
+    pub is_same: &'s dyn Fn(&str, &[u8]) -> bool,
+    /// The attachments that are drawn from a code block.
+    pub diagrams: &'s [(CodeBlock, Rc<Drawing>)],
+}
+
+pub struct Parsed {
+    pub blocks: Vec<Block>,
+    /// For each of the blocks.
+    pub lost: Vec<Lost>,
+    pub images: Vec<Image>,
+    /// The code blocks that are images in `blocks`, by the names of those.
+    pub diagrams: HashMap<String, CodeBlock>,
+    /// What links can go to in the text.
+    targets: Targets,
+    /// What links name that the text does not have. They are links all the same, as the body has them.
+    pub missing: BTreeSet<String>,
+}
+
+/// By name: an anchor, or what a heading says and how many earlier headings say the same.
+type Targets = HashMap<String, Option<(String, usize)>>;
+
+/// As `parse`. An image that is attached already stays the attachment that it is: one that the text shows by a path, as a
+/// saved text does, and one that is drawn from the same code block. A link of the old text stays without its target.
+pub fn parse_with(
+    markdown: &str,
+    file: &dyn Fn(&str) -> Option<Vec<u8>>,
+    draw: Draw<'_>,
+    limits: Option<Images>,
+    present: Option<Present<'_>>,
+) -> Result<Parsed, String> {
     let too_deep = || Err(format!("the Markdown is nested deeper than {LEVELS} levels"));
     let mut source = markdown.replace("\r\n", "\n").replace('\r', "\n");
     let mark = free_mark(&source);
@@ -60,16 +106,41 @@ pub fn parse(
             break;
         }
     }
+    let sign = free_sign(&source);
+    let (source, marked) = mark_labels(&source, &sign);
     let source = keep_text(&source, &mark);
     let arena = Arena::new();
-    let root = parse_document(&arena, &source, &options());
+    let mut options = options();
+    let resolve = |link: BrokenLinkReference<'_>| {
+        let label = link.original.strip_suffix(&format!("\\{sign}"))?;
+        let label = label.replace(&format!("{sign}{sign}\\"), "").replace(&sign, "");
+        // The first bracket of a label can be in code. The parser then takes one before it.
+        marked.contains(&joined(&label)).then(|| ResolvedReference::new(format!("{sign}{label}"), ""))
+    };
+    options.parse.broken_link_callback = Some(Arc::new(resolve));
+    let root = parse_document(&arena, &source, &options);
     if depth(root) > LEVELS {
         return too_deep();
     }
+    let is_label = |node: &Node<'_>| matches!(&node.data().value, NodeValue::Link(link) | NodeValue::Image(link) if link.url.starts_with(&sign));
+    // What is inside is the label again, with the formats that its signs make.
+    for label in root.descendants().filter(is_label).collect::<Vec<_>>() {
+        label.children().collect::<Vec<_>>().into_iter().for_each(|child| child.detach());
+    }
     let lines: Vec<_> = source.split('\n').collect();
     let line_numbers = line_numbers(&lines, &mark, &cuts);
-    let mut first =
-        Parser { lines, line_numbers, mark, cuts, files: Files(file), draw: Drawer(draw), limits, ..Parser::default() };
+    let mut first = Parser {
+        lines,
+        line_numbers,
+        mark,
+        sign: sign.clone(),
+        cuts,
+        files: Files(file),
+        draw: Drawer(draw),
+        limits,
+        present,
+        ..Parser::default()
+    };
     for node in root.descendants() {
         if let NodeValue::Link(link) | NodeValue::Image(link) = &node.data().value {
             first.linked.extend(link.url.strip_prefix('#').map(str::to_owned));
@@ -80,7 +151,8 @@ pub fn parse(
     if first.too_deep {
         return too_deep();
     }
-    let Parser { lines, line_numbers, linked, found: targets, mark, cuts, files, drawings, draw, drawn, .. } = first;
+    let Parser { lines, line_numbers, linked, found: targets, mark, sign, cuts, files, drawings, draw, drawn, .. } =
+        first;
     let references = references(root);
     let mut parser = Parser {
         lines,
@@ -89,16 +161,19 @@ pub fn parse(
         linked,
         targets,
         mark,
+        sign,
         cuts,
         files,
         drawings,
         draw,
         drawn,
         limits,
+        present,
         ..Parser::default()
     };
-    let blocks = parser.document(root);
-    Ok((blocks, parser.lost, parser.images))
+    let (blocks, lost) = parser.document(root);
+    let Parser { images, diagrams, targets, missing, .. } = parser;
+    Ok(Parsed { blocks, lost, images, diagrams, targets, missing })
 }
 
 /// The start of what `cut` leaves in place of an SVG, `svg:{number}:`. The source has it nowhere, and as `<svg:…>` it is
@@ -107,6 +182,275 @@ fn free_mark(source: &str) -> String {
     let used: HashSet<&str> = source.split("svg:").skip(1).filter_map(|rest| rest.split(':').next()).collect();
     let free = (0..=used.len()).find(|number| !used.contains(number.to_string().as_str()));
     format!("svg:{}:", free.unwrap_or_default())
+}
+
+/// One or more of U+FDD0, which is no character of a text. The source does not have as many in a row.
+fn free_sign(source: &str) -> String {
+    let longest = source.split(|c| c != '\u{fdd0}').map(|run| run.chars().count()).max().unwrap_or_default();
+    "\u{fdd0}".repeat(longest + 1)
+}
+
+/// Puts `sign` at the end of each label, and between it and what the parser would take together with it: the label of
+/// another link before or behind it, the colon of a definition, and words in parentheses. At the end a backslash is
+/// before it, as the mark of a format there ends the format only if a punctuation character follows, like the bracket.
+///
+/// The parser takes no label with a bracket in it, so such a bracket gets a backslash behind two signs. `clean` takes it
+/// out. A label that stays text has `sign` behind its first bracket: one in the text of a link, which would be none, and
+/// one of a macro that the notation cannot have.
+///
+/// Also gives the others, as `joined` has them.
+fn mark_labels(source: &str, sign: &str) -> (String, HashSet<String>) {
+    let mut marked = HashSet::new();
+    let labels = labels(source);
+    let linked = linked(source, &labels, sign);
+    let (mut text, mut done) = (String::new(), 0);
+    for (i, (start, label)) in labels.into_iter().enumerate() {
+        let is_linked = linked.contains(&i);
+        let is_behind_label = !is_linked && done < start && source[..start].ends_with(']');
+        text += &source[done..start];
+        let Some(label) = label else {
+            done = start + "[".len();
+            text.extend([&source[start..done], sign]);
+            continue;
+        };
+        text += if is_linked { "\\[" } else { "[" };
+        if is_behind_label {
+            text.insert_str(text.len() - "[".len(), sign);
+        }
+        text += if is_linked { sign } else { "" };
+        let escape = if is_linked { "\\".to_owned() } else { format!("{sign}{sign}\\") };
+        let (mut escaped, mut from) = (String::new(), 0);
+        for (at, _) in label.match_indices(['[', ']']).filter(|(at, _)| !is_escaped(label, *at)) {
+            escaped.extend([&label[from..at], &escape]);
+            from = at;
+        }
+        escaped += &label[from..];
+        text.extend([&*escaped, "\\", if is_linked { "" } else { sign }, "]"]);
+        done = start + "[]".len() + label.len();
+        text += if !is_linked && source[done..].starts_with(['[', ':', '(']) { sign } else { "" };
+        if !is_linked {
+            marked.insert(joined(&escaped.replace(sign, "")));
+        }
+    }
+    (text + &source[done..], marked)
+}
+
+/// `label` without what the parser can take out: where a line of it ends, and before a `|` in a table.
+fn joined(label: &str) -> String {
+    label.replace(|c: char| c.is_whitespace() || matches!(c, '>' | '\\'), "")
+}
+
+/// The numbers of those of `labels` that are in the text of a link.
+fn linked(source: &str, labels: &[(usize, Option<&str>)], sign: &str) -> HashSet<usize> {
+    if labels.first().is_none_or(|(start, _)| !source[*start..].contains("](") && !source[*start..].contains("][")) {
+        return HashSet::new();
+    }
+    let (mut text, mut done) = (String::new(), 0);
+    for (i, (start, label)) in labels.iter().enumerate() {
+        let behind = start + "[".len();
+        let (from, number, end) = match label {
+            Some(label) => (*start, i.to_string(), behind + label.len() + "]".len()),
+            None => (behind, String::new(), behind),
+        };
+        text.extend([&source[done..from], sign, &number, sign]);
+        done = end;
+    }
+    text += &source[done..];
+    let arena = Arena::new();
+    let root = parse_document(&arena, &text, &options());
+    let mut found = HashSet::new();
+    let numbers =
+        |text: &str| text.split(sign).skip(1).step_by(2).filter_map(|number| number.parse().ok()).collect::<Vec<_>>();
+    for node in root.descendants() {
+        let NodeValue::Link(link) = &node.data().value else { continue };
+        // The text of `<https://a.b/[~kim]>` is its address, where a backslash is no escape.
+        let address = numbers(&link.url);
+        for node in node.descendants() {
+            if let NodeValue::Text(text) = &node.data().value {
+                found.extend(numbers(text).into_iter().filter(|number: &usize| !address.contains(number)));
+            }
+        }
+    }
+    found
+}
+
+/// What is meant as a mention or a macro: where its first bracket is, and what is between its brackets. That is `None` for
+/// a macro that the notation cannot have, and for its second bracket, if words in parentheses would make a link of it.
+fn labels(text: &str) -> Vec<(usize, Option<&str>)> {
+    let (mut labels, mut from) = (Vec::new(), 0);
+    while let Some(start) = text[from..].find('[').map(|at| from + at) {
+        from = start + 1;
+        let rest = &text[from..];
+        let is_macro = macro_name(rest).is_some();
+        let is_mention = || {
+            let is_name = |name: &str| !name.starts_with(['~', ']', ' ', '\t', '\n']) && !name.starts_with("\\]");
+            rest.strip_prefix('~').is_some_and(is_name)
+        };
+        if !is_macro && !is_mention() || is_escaped(text, start) {
+            continue;
+        }
+        let is_image = text[..start].ends_with('!') && !is_escaped(text, start - 1);
+        match label(rest) {
+            // It is the text of a link.
+            Some(label) if becomes_link(&rest[label.len() + 1..], is_image) => {}
+            Some(label) if meant(label).is_some() => {
+                from += label.len() + 1;
+                labels.push((start, Some(label)));
+            }
+            label if is_macro => {
+                labels.push((start, None));
+                let end = label.map(|label| from + label.len()).filter(|end| text[end + 1..].starts_with('('));
+                labels.extend(end.map(|end| (end, None)));
+            }
+            _ => {}
+        }
+    }
+    labels.sort_by_key(|(start, _)| *start);
+    labels
+}
+
+/// `text` of a heading as Confluence has it in the anchor: with the values of a macro, and nothing for a mention.
+pub(crate) fn in_anchor(text: &str) -> String {
+    let (mut shown, mut done) = (String::new(), 0);
+    for (start, label) in labels(text) {
+        let Some(label) = label else { continue };
+        shown += &text[done..start];
+        shown.extend(Macro::read(label).into_iter().flat_map(|read| read.parameters).map(|(_, value)| value));
+        done = start + "[]".len() + label.len();
+    }
+    shown + &text[done..]
+}
+
+/// The name of the macro that `text` stands for, which is behind a bracket. With a parameter it is one without the colon
+/// too, which the notation cannot have.
+fn macro_name(text: &str) -> Option<&str> {
+    let rest = text.strip_prefix("macro ")?;
+    let (name, rest) = rest.split_at(rest.find([':', ']', ' '])?);
+    let is_key = |rest: &str| rest.split_once('=').is_some_and(|(key, _)| is_name(key));
+    (is_name(name) && rest.strip_prefix(' ').is_none_or(is_key)).then_some(name)
+}
+
+/// Whether `text`, which is behind a label, makes a link of it that a server can have, or an image. Other words in
+/// parentheses are a text there, like the role of somebody.
+pub(crate) fn becomes_link(text: &str, is_image: bool) -> bool {
+    destination(text).is_some_and(|url| {
+        is_image
+            || url.starts_with('#')
+            || attachment(url).is_some()
+            // A page can have a link to an app, as in `slack://user`.
+            || scheme(url).is_some_and(|scheme| {
+                SCHEMES.contains(&scheme.as_str()) || url[scheme.len()..].starts_with("://")
+            })
+    })
+}
+
+/// Where the link goes to that has `text` behind its second bracket, by the rules of the parser.
+fn destination(text: &str) -> Option<&str> {
+    let space = [' ', '\t', '\n', '\u{b}', '\u{c}'];
+    let rest = text.strip_prefix('(')?.trim_start_matches(space);
+    let (url, rest) = if let Some(rest) = rest.strip_prefix('<') {
+        let (url, rest) = rest.split_at(unescaped(rest, |c| matches!(c, '<' | '>' | '\n'))?);
+        (url, rest.strip_prefix('>')?)
+    } else {
+        let mut depth = 0;
+        let end = unescaped(rest, |c| {
+            depth += i32::from(c == '(') - i32::from(c == ')');
+            c == ' ' || c.is_ascii_control() || !(0..=32).contains(&depth)
+        });
+        rest.split_at(end.filter(|_| depth <= 0)?)
+    };
+    let mut end = rest.trim_start_matches(space);
+    if end.len() < rest.len()
+        && let Some(start @ ('"' | '\'' | '(')) = end.chars().next()
+    {
+        let title = &end[1..];
+        end = &title[unescaped(title, |c| c == start || start == '(' && c == ')')?..];
+        end = end.strip_prefix(if start == '(' { ')' } else { start })?.trim_start_matches(space);
+    }
+    let link = &text[..text.len() - end.len()];
+    // The paragraph ends there.
+    let is_cut = link.match_indices('\n').any(|(at, _)| is_blank_line(&link[at + 1..]));
+    (end.starts_with(')') && !is_cut).then_some(url)
+}
+
+/// Where the first character is that `is_end` says yes to and that has no backslash.
+fn unescaped(text: &str, mut is_end: impl FnMut(char) -> bool) -> Option<usize> {
+    let mut is_escaped = false;
+    text.find(|c: char| {
+        let was_escaped = take(&mut is_escaped) && c.is_ascii_punctuation();
+        is_escaped = c == '\\' && !was_escaped;
+        !was_escaped && is_end(c)
+    })
+}
+
+/// The name of the file, of a target that names one.
+fn attachment(url: &str) -> Option<&str> {
+    url.strip_prefix("attachment:").filter(|name| !name.is_empty())
+}
+
+/// Whether `text` starts with a line that has nothing in it but the marks of quotes.
+fn is_blank_line(text: &str) -> bool {
+    text.trim_start_matches([' ', '\t', '>']).starts_with('\n')
+}
+
+fn is_escaped(text: &str, at: usize) -> bool {
+    text[..at].bytes().rev().take_while(|b| *b == b'\\').count() % 2 == 1
+}
+
+/// The label at the start of `text`, which is behind a bracket. It can have pairs of brackets in it, but no link, note or
+/// other label.
+pub(crate) fn label(text: &str) -> Option<&str> {
+    // There a backslash is a part of the value, and so is a bracket behind it.
+    let is_macro = text.starts_with("macro ");
+    let (mut depth, mut is_escaped) = (0, false);
+    for (at, c) in text.char_indices() {
+        let rest = &text[at + c.len_utf8()..];
+        let was_escaped = take(&mut is_escaped);
+        match c {
+            '\\' => is_escaped = !was_escaped,
+            '[' | ']' if was_escaped && !is_macro => {}
+            '[' if !was_escaped && (rest.starts_with(['~', '^']) || rest.starts_with("macro ")) => return None,
+            '[' => depth += 1,
+            ']' if depth == 0 => return Some(&text[..at]),
+            ']' if !was_escaped && rest.starts_with(['(', '[']) => return None,
+            ']' => depth -= 1,
+            // The paragraph ends here.
+            '\n' if is_blank_line(rest) => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The mention or the macro of a label.
+pub(crate) fn meant(label: &str) -> Option<Inline> {
+    let is_macro = label.starts_with("macro ");
+    let mut text = String::new();
+    let mut chars = label.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if !is_macro => text.push(chars.next_if(char::is_ascii_punctuation).unwrap_or(c)),
+            // The white space around the end of a line is one space.
+            '\n' => {
+                text.truncate(text.trim_end().len());
+                text.push(' ');
+                while chars.next_if(|c| c.is_whitespace()).is_some() {}
+            }
+            _ => text.push(c),
+        }
+    }
+    match text.strip_prefix('~') {
+        Some(name) => Some(Inline::Mention(name.trim().to_owned())),
+        None => Macro::read(&text).map(Inline::Macro),
+    }
+}
+
+/// Whether the notation for `shown` is that macro again.
+pub(crate) fn is_notation(shown: &Macro) -> bool {
+    let text = shown.to_string();
+    label(&text[1..]).is_some_and(|label| {
+        label.len() + "[]".len() == text.len() && matches!(meant(label), Some(Inline::Macro(read)) if read == *shown)
+    })
 }
 
 fn svg_starts(source: &str) -> Vec<Start> {
@@ -489,10 +833,11 @@ struct Parser<'s> {
     references: HashSet<String>,
     /// What the links into the text name.
     linked: HashSet<String>,
-    /// What such a name can mean: an anchor, or what a heading says and how many earlier headings say the same.
-    targets: HashMap<String, Option<(String, usize)>>,
+    targets: Targets,
     /// The targets that this reading found.
-    found: HashMap<String, Option<(String, usize)>>,
+    found: Targets,
+    /// As in `Parsed`.
+    missing: BTreeSet<String>,
     headings: HashMap<String, usize>,
     slugs: Anchorizer,
     /// The numbers of the footnotes, and their names in this order.
@@ -500,6 +845,8 @@ struct Parser<'s> {
     names: Vec<String>,
     /// As `free_mark` gives it.
     mark: String,
+    /// As `free_sign` gives it. It also begins the URL of a link that is a mention.
+    sign: String,
     cuts: Vec<Cut>,
     /// The cuts whose source is back in the text.
     restored: HashSet<usize>,
@@ -512,19 +859,30 @@ struct Parser<'s> {
     /// What `draw` made of each code block.
     drawn: HashMap<CodeBlock, Option<Result<Rc<Drawing>, String>>>,
     /// The names of the images of code blocks.
-    diagrams: HashSet<String>,
+    diagrams: HashMap<String, CodeBlock>,
+    present: Option<Present<'s>>,
     images: Vec<Image>,
     /// The names of `images` by the hash of the content.
     image_names: HashMap<u64, String>,
     depth: usize,
     /// If so, what was read is not complete.
     too_deep: bool,
+    /// What is lost since the last of `lost_of`.
     lost: Lost,
+    /// For each block of the document so far.
+    lost_of: Option<Vec<Lost>>,
 }
 
 impl Parser<'_> {
-    fn document(&mut self, root: Node<'_>) -> Vec<Block> {
+    /// The blocks, and what is lost of each.
+    fn document(&mut self, root: Node<'_>) -> (Vec<Block>, Vec<Lost>) {
+        self.lost_of = Some(Vec::new());
         let mut blocks = self.blocks(root, Place::Loose);
+        let mut lost = self.lost_of.take().unwrap_or_default();
+        if lost.len() < blocks.len() {
+            lost.push(take(&mut self.lost));
+        }
+        lost.resize_with(blocks.len(), Lost::default);
         let mut definitions = HashMap::new();
         let mut unused = 0;
         for node in root.descendants() {
@@ -544,8 +902,16 @@ impl Parser<'_> {
         }
         if !notes.is_empty() {
             blocks.push(Block::Footnotes(notes));
+            lost.push(take(&mut self.lost));
         }
-        blocks
+        // Of what comes after the last block, or has none.
+        let rest = take(&mut self.lost);
+        match lost.last_mut() {
+            Some(last) => last.extend(rest),
+            None if !rest.is_empty() => lost.push(rest),
+            None => {}
+        }
+        (blocks, lost)
     }
 
     fn blocks(&mut self, parent: Node<'_>, place: Place) -> Vec<Block> {
@@ -602,6 +968,12 @@ impl Parser<'_> {
                 Piece::Edge if place == Place::Line => content.apart = true,
                 Piece::Edge => content.end_line(place),
             }
+            if self.depth == 1
+                && let Some(lost) = self.lost_of.as_mut().filter(|lost| lost.len() < content.blocks.len())
+            {
+                lost.push(take(&mut self.lost));
+                lost.resize_with(content.blocks.len(), Lost::default);
+            }
         }
         self.depth -= 1;
     }
@@ -645,7 +1017,10 @@ impl Parser<'_> {
         match style {
             _ if line.is_empty() => {}
             Some(style) => content.line.push(Inline::Styled(style, line)),
-            None if line.iter().all(|inline| matches!(inline, Inline::Text(_) | Inline::Code(_))) => {
+            None if line.iter().all(|inline| {
+                matches!(inline, Inline::Text(_) | Inline::Code(_) | Inline::Mention(_) | Inline::Macro(_))
+            }) =>
+            {
                 content.line.push(Inline::Code(plain(&line)))
             }
             None => {
@@ -718,7 +1093,19 @@ impl Parser<'_> {
         for (i, line) in text.split('\n').enumerate() {
             content.apart |= i > 0;
             let starts = content.apart || content.line.is_empty();
-            self.text(if starts { line.trim_start_matches([' ', '\t']) } else { line }, content);
+            let line = self.clean(if starts { line.trim_start_matches([' ', '\t']) } else { line });
+            // The parser finds no labels in a block of HTML.
+            let mut done = 0;
+            for (start, label) in labels(&line) {
+                if let Some(label) = label {
+                    self.text(&line[done..start], content);
+                    meant(label).into_iter().for_each(|inline| content.push(inline));
+                    done = start + "[]".len() + label.len();
+                } else if let Some(name) = macro_name(&line[start + 1..]) {
+                    self.lost.add(&format!("macro {name}"));
+                }
+            }
+            self.text(&line[done..], content);
         }
     }
 
@@ -737,9 +1124,9 @@ impl Parser<'_> {
                 Block::Heading(heading.level, line)
             }
             NodeValue::CodeBlock(code) => match self.code(code, node.data().sourcepos.start.line) {
-                Ok(drawing) => {
+                Ok((drawing, block)) => {
                     self.cut_out(&drawing, content);
-                    self.diagrams.extend(self.image_names.get(&drawing.hash).cloned());
+                    self.diagrams.extend(self.image_names.get(&drawing.hash).map(|name| (name.clone(), block)));
                     return content.end_line(Place::Loose);
                 }
                 Err(block) => block,
@@ -776,11 +1163,11 @@ impl Parser<'_> {
 
     /// Whether a paragraph is the image of a code block, which is no line of text.
     fn is_diagram(&self, line: &[Inline]) -> bool {
-        matches!(line, [Inline::Image { from: Source::Attachment(name), .. }] if self.diagrams.contains(name))
+        matches!(line, [Inline::Image { from: Source::Attachment(name), .. }] if self.diagrams.contains_key(name))
     }
 
     /// The image of a code block that starts at `line`, or else the block.
-    fn code(&mut self, code: &NodeCodeBlock, line: usize) -> Result<Rc<Drawing>, Block> {
+    fn code(&mut self, code: &NodeCodeBlock, line: usize) -> Result<(Rc<Drawing>, CodeBlock), Block> {
         let block = CodeBlock { info: self.clean(&code.info).trim().to_owned(), text: self.clean(&code.literal) };
         let language = block.language().to_owned();
         if language.len() < block.info.len() {
@@ -788,13 +1175,19 @@ impl Parser<'_> {
         }
         let drawn = self.drawn.get(&block).cloned().unwrap_or_else(|| {
             let drawing = |svg: String| Drawing::of_code(&svg, &block, &stem(&language)).map(Rc::new);
-            let drawn = (self.draw.0)(&block);
-            let drawn = drawn.map(|svg| drawing(svg?).ok_or_else(|| "broken SVG".to_owned()));
+            let attached = self.present.and_then(|present| present.diagrams.iter().find(|(known, _)| *known == block));
+            let drawn = match attached {
+                Some((_, drawing)) => Some(Ok(Rc::clone(drawing))),
+                None => {
+                    let drawn = (self.draw.0)(&block);
+                    drawn.map(|svg| drawing(svg?).ok_or_else(|| "broken SVG".to_owned()))
+                }
+            };
             self.drawn.insert(block.clone(), drawn.clone());
             drawn
         });
         match drawn {
-            Some(Ok(drawing)) => return Ok(drawing),
+            Some(Ok(drawing)) => return Ok((drawing, block)),
             Some(Err(problem)) => {
                 let line = self.line_numbers.get(line - 1).copied().unwrap_or_default();
                 self.lost.add(&format!("{language} block at line {line} not drawn: {problem}"));
@@ -952,6 +1345,14 @@ impl Parser<'_> {
                 self.read(&pieces(node), Place::Line, content);
                 content.push(Inline::Text("~".to_owned()));
             }
+            value @ (NodeValue::Link(link) | NodeValue::Image(link))
+                if let Some(label) = link.url.strip_prefix(&self.sign) =>
+            {
+                if matches!(value, NodeValue::Image(_)) {
+                    content.push(Inline::Text("!".to_owned()));
+                }
+                meant(&self.clean(label)).into_iter().for_each(|inline| content.push(inline));
+            }
             NodeValue::Link(link) | NodeValue::Image(link) if let Some(drawing) = self.cut(&link.url) => {
                 // `[a](<svg></svg>)` became a link only by the cut.
                 if !in_angle_brackets(node, link) {
@@ -1021,6 +1422,14 @@ impl Parser<'_> {
                     self.lost.add("link in a link");
                     found.extend(content);
                 }
+                Inline::Mention(name) => {
+                    self.lost.add("mention in a link");
+                    found.push(Inline::Text(format!("[~{name}]")));
+                }
+                Inline::Macro(shown) => {
+                    self.lost.add(&format!("macro {}", shown.name));
+                    found.push(Inline::Text(shown.to_string()));
+                }
                 Inline::Styled(style, line) => found.push(Inline::Styled(style, self.unlinked(line))),
                 inline => found.push(inline),
             }
@@ -1031,16 +1440,7 @@ impl Parser<'_> {
     /// With what a link shows that has no text of its own. An error is what is lost with the link.
     fn target(&mut self, url: &str) -> Result<(Target, String), String> {
         if let Some(name) = url.strip_prefix('#') {
-            // Browsers and tools for tables of contents write a heading of other letters than ASCII as `#%EC%84%A4`.
-            let decoded = String::from_utf8(percent_decoded(name)).unwrap_or_default();
-            let name = if self.targets.contains_key(name) { name } else { &decoded };
-            return match self.targets.get(name) {
-                Some(Some((text, earlier))) => {
-                    Ok((Target::Heading { text: text.clone(), earlier: *earlier }, text.clone()))
-                }
-                Some(None) => Ok((Target::Anchor(name.to_owned()), name.to_owned())),
-                None => Err("link to a missing heading".to_owned()),
-            };
+            return self.place(name);
         }
         if let Some(name) = self.attachment(url) {
             return Ok((Target::Attachment(name.clone()), name));
@@ -1055,6 +1455,47 @@ impl Parser<'_> {
         }
     }
 
+    /// As `target`, for what a link has after `#`.
+    fn place(&mut self, raw: &str) -> Result<(Target, String), String> {
+        // Browsers and tools for tables of contents write a heading of other letters than ASCII as `#%EC%84%A4`.
+        let decoded = String::from_utf8(percent_decoded(raw)).unwrap_or_default();
+        let name = if self.targets.contains_key(raw) { raw } else { &decoded };
+        // Confluence finds a heading or an anchor by its text without the white space.
+        let without_space = |text: &str| text.split_whitespace().collect::<String>();
+        let find = |targets: &Targets| {
+            let is_alike = |(text, _): &(&String, _)| without_space(text) == without_space(name);
+            let alike = || targets.iter().filter(is_alike).min_by_key(|(text, _)| *text).map(|(_, target)| target);
+            let alike = || self.present.and_then(|_| alike());
+            targets.get(name).or_else(alike).cloned()
+        };
+        let to = |target: Option<(String, usize)>| match target {
+            Some((text, earlier)) => (Target::Heading { text: text.clone(), earlier }, text),
+            None => (Target::Anchor(name.to_owned()), name.to_owned()),
+        };
+        let old = self.present.and_then(|present| present.old);
+        let went_nowhere = old.is_some_and(|old| old.missing.contains(raw));
+        let is_itself = self.present.is_some_and(|present| present.old.is_none());
+        let known = find(&self.targets);
+        let is_missing = known.is_none();
+        let goes_there = |target: &Option<(String, usize)>| match target {
+            Some((text, earlier)) => *earlier == 0 && without_space(text) == without_space(raw),
+            None => true,
+        };
+        // A link that went nowhere stays as it is, also if there is now what it names.
+        if let Some(target) = known.filter(|target| !went_nowhere || !goes_there(target)) {
+            return Ok(to(target));
+        }
+        if went_nowhere || is_itself {
+            if is_missing {
+                self.missing.insert(raw.to_owned());
+            }
+            return Ok((Target::Anchor(raw.to_owned()), raw.to_owned()));
+        }
+        let target = old.and_then(|old| find(&old.targets)).ok_or("link to a missing heading")?;
+        self.missing.insert(name.to_owned());
+        Ok(to(target))
+    }
+
     fn image(&mut self, node: Node<'_>, link: &NodeLink, content: &mut Content) {
         let alt = self.alt(node);
         let (alt, width) = size(&alt);
@@ -1063,6 +1504,9 @@ impl Parser<'_> {
     }
 
     fn picture(&mut self, url: &str, alt: String, title: String, mut width: Option<u32>, content: &mut Content) {
+        if let Some(name) = self.attached_as(url) {
+            return content.push(Inline::Image { from: Source::Attachment(name), alt, title, width });
+        }
         let from = match (self.drawing(url), self.attachment(url), scheme(url).as_deref()) {
             (Some(Ok(drawing)), ..) => {
                 width = width.or(drawing.width(self.limits));
@@ -1084,6 +1528,13 @@ impl Parser<'_> {
             }
         };
         content.push(Inline::Image { from, alt, title, width });
+    }
+
+    /// The attachment that a path stands for in a saved text. A file that has changed since is another image.
+    fn attached_as(&self, url: &str) -> Option<String> {
+        let present = self.present?;
+        let path = image_path(url).filter(|path| present.names.contains(path))?;
+        (self.files.0)(&path).is_none_or(|content| (present.is_same)(&path, &content)).then_some(path)
     }
 
     /// The image that `url` has or names. `None` is a URL of another kind.
@@ -1123,10 +1574,14 @@ impl Parser<'_> {
         for what in &drawing.lost {
             self.lost.add(what);
         }
+        if self.present.is_some_and(|present| present.diagrams.iter().any(|(_, known)| known.name == drawing.name)) {
+            self.image_names.insert(drawing.hash, drawing.name.clone());
+            return drawing.name.clone();
+        }
         let images = &mut self.images;
         let name = self.image_names.entry(drawing.hash).or_insert_with(|| {
             let Drawing { name, media_type, content, .. } = drawing;
-            images.push(Image { name: name.clone(), media_type, content: content.clone() });
+            images.push(Image { name: name.clone(), media_type: (*media_type).into(), content: content.clone() });
             drawing.name.clone()
         });
         name.clone()
@@ -1182,6 +1637,12 @@ impl Parser<'_> {
                     NodeValue::SoftBreak | NodeValue::LineBreak => alt.push(' '),
                     NodeValue::FootnoteReference(reference) => alt += &format!("[^{}]", reference.name),
                     NodeValue::Subscript => alt.push('~'),
+                    value @ (NodeValue::Link(link) | NodeValue::Image(link))
+                        if let Some(label) = link.url.strip_prefix(&self.sign) =>
+                    {
+                        alt += if matches!(value, NodeValue::Image(_)) { "!" } else { "" };
+                        alt.extend(meant(label).map(|inline| plain(&[inline])));
+                    }
                     _ => {}
                 },
                 NodeEdge::End(node) if matches!(node.data().value, NodeValue::Subscript) => alt.push('~'),
@@ -1193,21 +1654,23 @@ impl Parser<'_> {
 
     /// The name of an attachment. What is new has none yet, so the file is missing there.
     fn attachment(&mut self, url: &str) -> Option<String> {
-        let name = url.strip_prefix("attachment:").filter(|name| !name.is_empty())?.replace('\n', " ");
-        self.lost.add(&format!("attachment {name}"));
+        let name = attachment(url)?.replace('\n', " ");
+        if self.present.is_none_or(|present| !present.names.contains(&name)) {
+            self.lost.add(&format!("attachment {name}"));
+        }
         Some(name)
     }
 
-    /// `[macro NAME: …]` and `{#name}` are how the reader of page bodies writes a macro and an anchor.
+    /// `{#name}` is how the reader of page bodies writes an anchor.
     fn text(&mut self, text: &str, content: &mut Content) {
-        let text = self.clean(text).replace('\n', " ");
-        for rest in text.split("[macro ").skip(1) {
-            if let Some(end) =
-                rest.find([':', ']', '[', ' ']).filter(|end| *end > 0 && rest[*end..].starts_with([':', ']']))
-            {
-                self.lost.add(&format!("macro {}", &rest[..end]));
+        for label in text.split(&format!("[{}", self.sign)).skip(1) {
+            match macro_name(label) {
+                Some(name) => self.lost.add(&format!("macro {name}")),
+                None if label.starts_with('~') => self.lost.add("mention in a link"),
+                None => {}
             }
         }
+        let text = self.clean(text).replace('\n', " ");
         let mut parts = text.split("{#");
         let mut line = parts.next().unwrap_or_default().to_owned();
         for part in parts {
@@ -1228,7 +1691,7 @@ impl Parser<'_> {
         }
     }
 
-    /// Leaves out what XML cannot have, which an entity like `&#8;` can bring in, and the marks of `cut`.
+    /// Leaves out what XML cannot have, which an entity like `&#8;` can bring in, and the marks of `cut` and `mark_labels`.
     fn clean(&mut self, text: &str) -> String {
         let restored;
         let mut text = text;
@@ -1242,7 +1705,8 @@ impl Parser<'_> {
         for _ in text.chars().filter(|c| bad(*c)) {
             self.lost.add("control character");
         }
-        text.replace(bad, "")
+        let (bracket, end) = (format!("{0}{0}\\", self.sign), format!("\\{}", self.sign));
+        text.replace(bad, "").replace(&bracket, "").replace(&end, "").replace(&self.sign, "")
     }
 }
 

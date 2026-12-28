@@ -610,7 +610,15 @@ impl Choices<'_, '_> {
             2 | 3 => format!("<ri:attachment ri:filename=\"{}\" />", self.of(NAMES)?),
             4 => "<ri:page ri:content-title=\"a &amp; b/c\" />".to_owned(),
             5 => "<ri:attachment ri:filename=\"a.svg\"><ri:page ri:space-key=\"X\" ri:content-title=\"a\" /></ri:attachment>".to_owned(),
-            _ => self.of(&["<ri:user ri:username=\"*a*\" />", "<ri:space ri:space-key=\"X\" />", "<ri:shortcut ri:key=\"a\" />"])?.to_owned(),
+            _ => self
+                .of(&[
+                    "<ri:user ri:username=\"*a*\" />",
+                    "<ri:user ri:username=\"a_b c\" />",
+                    "<ri:user ri:userkey=\"2c\" />",
+                    "<ri:space ri:space-key=\"X\" />",
+                    "<ri:shortcut ri:key=\"a\" />",
+                ])?
+                .to_owned(),
         })
     }
 
@@ -662,8 +670,14 @@ impl Choices<'_, '_> {
             "a]b",
             "view-file",
         ])?;
-        let title = match self.upto(3)? {
+        let title = match self.upto(5)? {
             0 | 1 => String::new(),
+            4 => format!(
+                "<ac:parameter ac:name=\"a\">{}</ac:parameter><ac:parameter ac:name=\"b\">{}</ac:parameter>",
+                self.of(&["", "1", "b, c", "b, c=d", "[b]", "b]", " b", "b ", "b|c", "\\", "`", "&lt;b&gt;", "*b*"])?,
+                self.letter()?
+            ),
+            5 => format!("<ac:parameter ac:name=\"b\">{}</ac:parameter>", self.letter()?),
             2 => format!("<ac:parameter ac:name=\"title\">{}</ac:parameter>", self.text()?),
             _ => format!(
                 "<ac:parameter ac:name=\"{}\">{}{}</ac:parameter>",

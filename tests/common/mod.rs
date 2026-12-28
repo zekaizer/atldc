@@ -12,7 +12,7 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 pub const TOKEN: &str = "T0kenOfTheLabServer";
 
@@ -56,6 +56,11 @@ impl Server {
     pub fn start(answer: impl Fn(&str, usize) -> Reply + Send + 'static) -> Self {
         let path = |line: &str| line.split_once(' ').expect("path").1.to_owned();
         Self::by_line(move |line, before| answer(&path(line), before))
+    }
+
+    /// As `start`, for a Jira whose issues have no links to web pages.
+    pub fn jira(answer: impl Fn(&str) -> Reply + Send + 'static) -> Self {
+        Self::start(move |path, _| if path.ends_with("/remotelink") { ok(json!([])) } else { answer(path) })
     }
 
     /// As `start`, but `answer` gets the method too, as in `GET /path`.

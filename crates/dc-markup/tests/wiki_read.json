@@ -320,7 +320,7 @@
   {
     "name": "macros-of-other-servers",
     "wiki": "{info:title=a_b|icon=false}\n* c\n{info}\nd {status:colour=Red}x{status}",
-    "markdown": "[macro info: title=a_b, icon=false]\n\n- c\n\nd\n\n[macro status: colour=Red]\n\nx",
+    "markdown": "\\[macro info: title=a_b, icon=false]\n\n- c\n\nd\n\n\\[macro status: colour=Red]\n\nx",
     "lost": "macro info, macro status"
   },
   {
@@ -332,7 +332,7 @@
   {
     "name": "a-macro-on-lines-of-its-own",
     "wiki": "{expand}\na {info}\n {expand} \nb",
-    "markdown": "[macro expand]\n\na {info}\n\nb",
+    "markdown": "\\[macro expand]\n\na {info}\n\nb",
     "lost": "macro expand"
   },
   {
@@ -523,9 +523,39 @@
   },
   {
     "name": "users",
-    "wiki": "[~kim] [글|~kim]님",
-    "markdown": "@kim @kim님",
-    "lost": "user link (2)"
+    "wiki": "[~kim] [글|~kim]님 [~a.b-c_d@e.f][~Kim Lee]: a",
+    "markdown": "[~kim] [~kim]님 [~a.b-c_d@e.f][~Kim Lee]: a",
+    "lost": ""
+  },
+  {
+    "name": "users-without-a-form-in-markdown",
+    "wiki": "[~a*b] [~ki\\m] [~k&#105;m] [~~kim]",
+    "markdown": "@a*b @kim @kim @~kim",
+    "lost": "user link (4)"
+  },
+  {
+    "name": "text-like-a-user",
+    "wiki": "\\[~kim] {{a \\[~kim]}} [a|b] [~] {code}\n[~kim]\n{code}",
+    "markdown": "\\[~kim] `a [~kim]` [a|b] [~]\n\n```\n[~kim]\n```",
+    "lost": ""
+  },
+  {
+    "name": "user-in-a-link",
+    "wiki": "[a [~kim]|https://a.b] [~kim]",
+    "markdown": "[a \\[~kim\\]](https://a.b) [~kim]",
+    "lost": ""
+  },
+  {
+    "name": "user-before-a-bracket",
+    "wiki": "[~kim](a) [~kim](#a) [~kim]([b|https://x.y]) [~kim](https://x.y) [~kim][a] [a][~kim]",
+    "markdown": "[~kim](a) [~kim]\\(#a) [~kim]([b](https://x.y)) [~kim]\\(https://x.y) [~kim][a] [a][~kim]",
+    "lost": ""
+  },
+  {
+    "name": "user-with-a-colon",
+    "wiki": "[~kim]: https://a.b\n\n[~kim]: a b\n[~kim]: c",
+    "markdown": "[~kim]\\: https://a.b\n\n[~kim]: a b\n[~kim]: c",
+    "lost": ""
   },
   {
     "name": "issues",
@@ -536,8 +566,8 @@
   {
     "name": "title-of-an-issue-link",
     "wiki": "[글|ABC-1|제목] [ABC-1|ABC-1|제목] [글|~kim|제목] [ABC-1|ABC-1|smart-link]",
-    "markdown": "글 (ABC-1) ABC-1 @kim ABC-1",
-    "lost": "issue link, link title (3), user link"
+    "markdown": "글 (ABC-1) ABC-1 [~kim] ABC-1",
+    "lost": "issue link, link title (3)"
   },
   {
     "name": "titles-of-links-into-the-text",

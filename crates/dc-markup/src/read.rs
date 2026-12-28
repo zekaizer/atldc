@@ -1,5 +1,6 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::mem::take;
+use std::ops::{Deref, Range};
 
 use quick_xml::Reader;
 use quick_xml::XmlVersion;
@@ -13,8 +14,11 @@ use crate::markdown::{
     Line, Part, Piece, Role, Shape, document, fence, heading_names, item, join, like_anchors, line, note, other_sign,
     quote, table,
 };
-use crate::model::{Align, Kind, Style, pixels};
-use crate::{Converted, Files, Lost, Macros, Theme};
+use crate::model::{Align, Kind, Macro, Style, USER_KEY, is_user, pixels};
+use crate::origin::{Origin, Span};
+use crate::parse::{in_anchor, is_notation};
+use crate::theme::stored;
+use crate::{Converted, Files, Lost, Macros, Theme, Users};
 
 /// The Markdown of a Confluence page. An error is a body that is not well-formed, nested too deep or with too large tables.
 ///
@@ -33,8 +37,37 @@ pub fn storage_to_markdown(
     space: &str,
     file: Files<'_>,
     macros: &Macros,
+    users: Users<'_>,
     theme: &Theme,
 ) -> Result<Converted, String> {
+    outline(storage, base, space, file, macros, users, theme).map(|outline| outline.converted)
+}
+
+/// A Markdown text with where it is from.
+pub struct Outline {
+    pub converted: Converted,
+    /// Of each block. The footnotes at the end are one.
+    pub origins: Vec<Origin>,
+    /// Those of this page that the body refers to.
+    pub attachments: HashSet<String>,
+    /// The names of the anchors that the text shows as `{#name}`.
+    pub anchors: HashSet<String>,
+    /// What is lost if every `{#name}` of these is an anchor.
+    pub lost: Lost,
+    /// The macros that the text has in their notation, and whether they have a body.
+    pub macros: Vec<(Macro, bool)>,
+}
+
+/// As `storage_to_markdown`.
+pub fn outline(
+    storage: &str,
+    base: &Url,
+    space: &str,
+    file: Files<'_>,
+    macros: &Macros,
+    users: Users<'_>,
+    theme: &Theme,
+) -> Result<Outline, String> {
     let nodes = parse(storage)?;
     let new = || Writer {
         base,
@@ -42,6 +75,9 @@ pub fn storage_to_markdown(
         file,
         files: HashMap::new(),
         shown: BTreeSet::new(),
+        users,
+        mentioned: BTreeSet::new(),
+        noted: Vec::new(),
         diagrams: Diagrams::new(file, theme.images),
         macros,
         theme,
@@ -62,16 +98,18 @@ pub fn storage_to_markdown(
         lost: Lost::default(),
     };
     let mut writer = new();
-    let mut text = writer.page(&nodes);
+    let (mut text, mut origins) = writer.page(&nodes);
     // A link can go to a heading below it, so the first reading finds the names for the second.
     if !writer.targets.is_empty() && !writer.headings.is_empty() {
         writer = Writer { names: names(&writer.headings, &writer.anchors, &writer.targets), ..new() };
-        text = writer.page(&nodes);
+        (text, origins) = writer.page(&nodes);
     }
     if writer.has_too_many_cells {
         return Err(format!("the tables have more than {MOST_CELLS} cells"));
     }
-    let Writer { shown, diagrams, anchors, like_anchors, targets, mut lost, .. } = writer;
+    let Writer { shown, mentioned, noted, diagrams, anchors, like_anchors, targets, mut lost, .. } = writer;
+    origins.iter().for_each(|origin| lost.extend(origin.all_lost()));
+    let mut unlinked = lost.clone();
     let count = |names: &HashMap<String, usize>, name: &String| names.get(name).copied().unwrap_or_default();
     for (name, macros) in &anchors {
         let kept = if targets.contains(name) { count(&like_anchors, name) } else { 0 };
@@ -81,7 +119,20 @@ pub fn storage_to_markdown(
         let new = count(&anchors, name)..count(&like_anchors, name);
         new.for_each(|_| lost.add("text like an anchor"));
     }
-    Ok(Converted { text, lost, files: shown, as_code: diagrams.names })
+    for (name, macros) in &anchors {
+        (*macros..count(&like_anchors, name)).for_each(|_| unlinked.add("text like an anchor"));
+    }
+    let mut attachments = HashSet::new();
+    collect_attachments(&nodes, &mut attachments);
+    let converted = Converted { text, lost, files: shown, as_code: diagrams.names, users: mentioned };
+    Ok(Outline {
+        converted,
+        origins,
+        attachments,
+        anchors: anchors.into_keys().collect(),
+        lost: unlinked,
+        macros: noted,
+    })
 }
 
 fn below(base: &Url, path: &[&str]) -> Url {
@@ -93,8 +144,31 @@ fn below(base: &Url, path: &[&str]) -> Url {
 }
 
 enum Node {
-    Text(String),
+    Text(Text),
     Element(Element),
+}
+
+impl Node {
+    fn place(&self) -> &Range<usize> {
+        match self {
+            Node::Text(text) => &text.place,
+            Node::Element(element) => &element.place,
+        }
+    }
+}
+
+struct Text {
+    text: String,
+    /// In the body, as the bytes of it.
+    place: Range<usize>,
+}
+
+impl Deref for Text {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.text
+    }
 }
 
 #[derive(Default)]
@@ -102,6 +176,10 @@ struct Element {
     name: String,
     attributes: Vec<(String, String)>,
     children: Vec<Node>,
+    /// In the body, as the bytes of it.
+    place: Range<usize>,
+    /// What is between its tags. `None` is an element of one tag.
+    inside: Option<Range<usize>>,
 }
 
 impl Element {
@@ -120,12 +198,26 @@ impl Element {
         self.elements().find(|element| element.name == name)
     }
 
+    /// The one that has all of its content.
+    fn only_child(&self) -> Option<&Element> {
+        let mut shown = self.children.iter().filter(|node| !is_blank(node));
+        match (shown.next(), shown.next()) {
+            (Some(Node::Element(only)), None) => Some(only),
+            _ => None,
+        }
+    }
+
+    /// Where its content starts, if it can have one.
+    fn start(&self) -> Option<usize> {
+        self.inside.as_ref().map(|inside| inside.start)
+    }
+
     /// All text inside, with its white space.
     fn text(&self) -> String {
         self.children
             .iter()
             .map(|node| match node {
-                Node::Text(text) => text.clone(),
+                Node::Text(text) => text.to_string(),
                 Node::Element(element) => element.text(),
             })
             .collect()
@@ -144,6 +236,25 @@ impl Element {
 
     fn parameter(&self, name: &str) -> Option<&Element> {
         self.parameters().find(|parameter| parameter.attribute("ac:name").unwrap_or_default() == name)
+    }
+
+    /// The parameters of a macro in the notation, if that can have all of them.
+    fn notation(&self, name: &str) -> Option<Macro> {
+        let text = |(key, parameter): (&str, &Element)| Some((key.to_owned(), parameter.only_text()?));
+        let parameters = self.shown_parameters().map(text).collect::<Option<_>>()?;
+        Some(Macro { name: name.to_owned(), parameters }).filter(is_notation)
+    }
+
+    /// `None` is an element with others in it.
+    fn only_text(&self) -> Option<String> {
+        self.elements().next().is_none().then(|| self.text())
+    }
+
+    /// The key and the element of each. The server drops an empty one without a key when somebody writes the page.
+    fn shown_parameters(&self) -> impl Iterator<Item = (&str, &Element)> {
+        self.parameters()
+            .map(|p| (p.attribute("ac:name").unwrap_or_default(), p))
+            .filter(|(key, p)| !key.is_empty() || !p.children.is_empty())
     }
 
     /// What a box or code shows above its body.
@@ -169,30 +280,43 @@ const DEEPEST_LIST: usize = 100;
 /// few enough for the memory.
 const MOST_CELLS: usize = 1_000_000;
 
+/// As in `Writer::place`.
+const IN_CELL: &str = "a table cell";
+
 fn parse(storage: &str) -> Result<Vec<Node>, String> {
+    // The reader takes the mark of the byte order off and does not count it.
+    let mark = if storage.starts_with('\u{feff}') { '\u{feff}'.len_utf8() } else { 0 };
     let mut reader = Reader::from_str(storage);
     let mut open = vec![Element::default()];
     loop {
+        let start = mark + reader.buffer_position() as usize;
         let event = reader.read_event().map_err(|e| e.to_string())?;
+        let place = start..mark + reader.buffer_position() as usize;
+        let text = |text: String| Node::Text(Text { text, place: place.clone() });
         let closed = match event {
             Event::Start(tag) if open.len() > DEEPEST => {
                 return Err(format!("<{}> is nested too deeply", tag.name().as_ref()));
             }
             Event::Start(tag) => {
-                open.push(element(&tag)?);
+                open.push(Element { inside: Some(place.end..place.end), ..element(&tag, place)? });
                 continue;
             }
-            Event::Empty(tag) => Node::Element(element(&tag)?),
-            Event::End(_) => Node::Element(open.pop().unwrap_or_default()),
-            Event::Text(text) => Node::Text(text.xml10_content().into_owned()),
-            Event::CData(text) => Node::Text(text.xml10_content().into_owned()),
+            Event::Empty(tag) => Node::Element(element(&tag, place)?),
+            Event::End(_) => {
+                let mut element = open.pop().unwrap_or_default();
+                element.place.end = place.end;
+                element.inside = element.inside.map(|inside| inside.start..place.start);
+                Node::Element(element)
+            }
+            Event::Text(content) => text(content.xml10_content().into_owned()),
+            Event::CData(content) => text(content.xml10_content().into_owned()),
             Event::GeneralRef(entity) => {
                 let name = entity.xml10_content();
                 let known = match entity.resolve_char_ref().map_err(|e| e.to_string())? {
                     Some(character) => Some(character.to_string()),
                     None => resolve_html5_entity(&name).map(str::to_owned),
                 };
-                Node::Text(known.ok_or_else(|| format!("unknown entity &{name};"))?)
+                text(known.ok_or_else(|| format!("unknown entity &{name};"))?)
             }
             Event::Eof => break,
             Event::Comment(_) | Event::Decl(_) | Event::PI(_) | Event::DocType(_) => continue,
@@ -207,18 +331,69 @@ fn parse(storage: &str) -> Result<Vec<Node>, String> {
     }
 }
 
-fn element(tag: &BytesStart<'_>) -> Result<Element, String> {
+fn element(tag: &BytesStart<'_>, place: Range<usize>) -> Result<Element, String> {
     let mut attributes = Vec::new();
     for attribute in tag.attributes() {
         let attribute = attribute.map_err(|e| e.to_string())?;
         let value = attribute.normalized_value_with(XmlVersion::Implicit1_0, 1, resolve_html5_entity);
         attributes.push((attribute.key.as_ref().to_owned(), value.map_err(|e| e.to_string())?.into_owned()));
     }
-    Ok(Element { name: tag.name().as_ref().to_owned(), attributes, children: Vec::new() })
+    Ok(Element { name: tag.name().as_ref().to_owned(), attributes, children: Vec::new(), place, inside: None })
+}
+
+/// Where the parameters of a macro are in its element.
+pub struct MacroPlaces {
+    pub parameters: Vec<ParameterPlace>,
+    /// Where the first one goes. `None` is a macro of one tag.
+    pub start: Option<usize>,
+}
+
+pub struct ParameterPlace {
+    /// Can be empty.
+    pub key: String,
+    /// All of it.
+    pub place: Range<usize>,
+    /// What is between its tags. `None` is one of one tag.
+    pub inside: Option<Range<usize>>,
+    /// `None` is one with elements in it.
+    pub text: Option<String>,
+}
+
+impl MacroPlaces {
+    /// `None` is a text or another element.
+    pub fn of(element: &str) -> Option<Self> {
+        let nodes = parse(element).ok()?;
+        let [Node::Element(element)] = &nodes[..] else { return None };
+        element.macro_name()?;
+        let of = |(key, parameter): (&str, &Element)| ParameterPlace {
+            key: key.to_owned(),
+            place: parameter.place.clone(),
+            inside: parameter.inside.clone(),
+            text: parameter.only_text(),
+        };
+        Some(MacroPlaces { parameters: element.shown_parameters().map(of).collect(), start: element.start() })
+    }
 }
 
 fn is_blank(node: &Node) -> bool {
     matches!(node, Node::Text(text) if text.trim().is_empty())
+}
+
+fn is_empty(node: &Node) -> bool {
+    match node {
+        Node::Text(_) => is_blank(node),
+        Node::Element(element) => {
+            matches!(element.name.as_str(), "ac:link-body" | "ac:plain-text-link-body")
+                && element.children.iter().all(is_blank)
+        }
+    }
+}
+
+/// Of what is in a row, without the white space around it.
+fn place_of(nodes: &[Node]) -> Option<Range<usize>> {
+    let mut shown = nodes.iter().filter(|node| !is_blank(node));
+    let first = shown.next()?;
+    Some(first.place().start..shown.next_back().unwrap_or(first).place().end)
 }
 
 fn is_block(node: &Node) -> bool {
@@ -306,6 +481,11 @@ struct Writer<'a, 'f> {
     files: HashMap<String, String>,
     /// Those of `files` that the text shows as images.
     shown: BTreeSet<String>,
+    users: Users<'a>,
+    /// The names in the mentions of the text.
+    mentioned: BTreeSet<String>,
+    /// As in `Outline`.
+    noted: Vec<(Macro, bool)>,
     diagrams: Diagrams<'f>,
     macros: &'a Macros,
     theme: &'a Theme,
@@ -340,14 +520,24 @@ struct Writer<'a, 'f> {
 }
 
 impl Writer<'_, '_> {
-    fn page(&mut self, nodes: &[Node]) -> String {
+    fn page(&mut self, nodes: &[Node]) -> (String, Vec<Origin>) {
+        let all = nodes;
         let (nodes, notes) = notes(nodes).unwrap_or((nodes, Vec::new()));
         self.notes = notes.len();
         let mut parts = self.blocks(nodes, Role::Paragraph);
+        let mut origins = Vec::from_iter(parts.iter_mut().map(|part| take(&mut part.origin)));
+        let mut lost = Lost::default();
         for (note, number) in notes.iter().zip(1..) {
-            parts.push(self::note(number, &self.blocks(&note.children, Role::Paragraph)));
+            let inside = self.blocks(&note.children, Role::Paragraph);
+            inside.iter().for_each(|part| lost.extend(part.origin.all_lost()));
+            parts.push(self::note(number, &inside));
         }
-        document(&parts)
+        if !notes.is_empty()
+            && let Some(place) = place_of(&all[nodes.len()..])
+        {
+            origins.push(Origin { lost, ..Origin::of(&place) });
+        }
+        (document(&parts), origins)
     }
 
     fn blocks(&mut self, nodes: &[Node], role: Role) -> Vec<Part> {
@@ -365,30 +555,49 @@ impl Writer<'_, '_> {
     }
 
     fn add(&mut self, parts: &mut Vec<Part>, nodes: &[Node]) {
+        // Each block takes what is lost of it, so between two of them this is empty.
+        let mut outside = take(&mut self.lost);
         let mut line = self.new_line();
-        for node in nodes {
+        let mut start = 0;
+        for (i, node) in nodes.iter().enumerate() {
             match node {
                 Node::Element(element) if is_block(node) => {
                     let done = std::mem::replace(&mut line, self.new_line());
-                    self.end_paragraph(parts, done);
+                    self.end_paragraph(parts, done, place_of(&nodes[start..i]));
+                    outside.extend(take(&mut self.lost));
                     self.block(parts, element);
+                    outside.extend(take(&mut self.lost));
+                    start = i + 1;
                 }
                 _ => self.inline(&mut line, node),
             }
         }
-        self.end_paragraph(parts, line);
+        self.end_paragraph(parts, line, place_of(&nodes[start..]));
+        self.lost.extend(outside);
     }
 
-    fn end_paragraph(&mut self, parts: &mut Vec<Part>, line: Line) {
+    /// `place` is that of the line. It takes what is lost since the last block.
+    fn end_paragraph(&mut self, parts: &mut Vec<Part>, mut line: Line, place: Option<Range<usize>>) {
+        let before = parts.len();
+        let spans = take(&mut line.spans);
+        self.push_line(parts, line);
+        if let Some(part) = parts.get_mut(before) {
+            let place = place.unwrap_or_default();
+            let line = Some(place.clone());
+            part.origin = Origin { line, spans, lost: take(&mut self.lost), ..Origin::of(&place) };
+        }
+    }
+
+    fn push_line(&mut self, parts: &mut Vec<Part>, line: Line) {
         let pieces = finish(line);
         if let [Piece::Image { alt, title, width, target }] = &pieces[..]
             && let Some(name) = self.files.get(target)
             && let Some(text) = self.diagrams.code(name, [alt, title], *width, &mut self.lost)
         {
-            parts.push(Part { shape: Shape::Code, text });
+            parts.push(Part::new(Shape::Code, text));
         } else if !pieces.is_empty() {
             let role = if parts.is_empty() { self.role } else { Role::Paragraph };
-            parts.push(Part { shape: Shape::Paragraph, text: self.written(&pieces, role) });
+            parts.push(Part::new(Shape::Paragraph, self.written(&pieces, role)));
         }
     }
 
@@ -403,7 +612,7 @@ impl Writer<'_, '_> {
                 self.shown.extend(self.files.get(target).cloned());
             }
         }
-        line(pieces, role, self.notes > 0)
+        line(pieces, role, if self.notes > 0 { "^" } else { "" })
     }
 
     fn new_line(&self) -> Line {
@@ -413,32 +622,56 @@ impl Writer<'_, '_> {
     }
 
     fn block(&mut self, parts: &mut Vec<Part>, element: &Element) {
+        let start = parts.len();
         if let Some(name) = element.macro_name() {
             return self.macro_block(parts, element, name);
         }
         self.note(element);
+        let shell = take(&mut self.lost);
         let children = &element.children;
+        let whole = Origin::of(&element.place);
         match element.name.as_str() {
             name @ ("h1" | "h2" | "h3" | "h4" | "h5" | "h6") => {
                 let level = name[1..].parse().unwrap_or(1);
                 let mut line = self.new_line();
                 self.heading(parts, &mut line, level, children);
+                let spans = take(&mut line.spans);
                 self.end_heading(parts, line, level);
+                match &mut parts[start..] {
+                    [part] if matches!(part.shape, Shape::Heading) => {
+                        let line = element.inside.clone();
+                        part.origin = Origin { line, spans, lost: take(&mut self.lost), shell, ..whole }
+                    }
+                    parts => self.bind(parts, element, shell),
+                }
             }
-            "ul" | "ol" | "ac:task-list" => self.list(parts, element),
+            "ul" | "ol" | "ac:task-list" => {
+                self.lost = shell;
+                self.list(parts, element);
+            }
             "pre" => {
                 let mut code = String::new();
                 self.code_text(&mut code, children);
-                parts.push(code_block("", &code));
+                let origin = Origin { lost: take(&mut self.lost), shell, ..whole };
+                parts.push(Part { origin, ..code_block("", &code) });
             }
-            "hr" => parts.push(Part { shape: Shape::Rule, text: "---".to_owned() }),
+            "hr" => {
+                let origin = Origin { shell, ..whole };
+                parts.push(Part { origin, ..Part::new(Shape::Rule, "---".to_owned()) });
+            }
             "blockquote" => {
-                let inside = self.blocks(children, Role::Quote);
+                let mut inside = self.blocks(children, Role::Quote);
                 if !inside.is_empty() {
-                    parts.push(Part { shape: Shape::Quote, text: quote(&join(&inside, false)) });
+                    let text = quote(&join(&inside, false));
+                    let inner = inside.iter_mut().map(|part| take(&mut part.origin)).collect();
+                    let origin = Origin { inner, start: element.start(), shell, ..whole };
+                    parts.push(Part { origin, ..Part::new(Shape::Quote, text) });
                 }
             }
-            "table" => self.table(parts, element),
+            "table" => {
+                self.lost = shell;
+                self.table(parts, element);
+            }
             name => {
                 let (around, in_code) = (self.around.len(), self.in_code);
                 self.around.extend(self.styles(element));
@@ -446,8 +679,31 @@ impl Writer<'_, '_> {
                 self.add(parts, children);
                 self.in_code = in_code;
                 self.around.truncate(around);
+                match &mut parts[start..] {
+                    // Without its only block the element is nothing. The cells of a layout stay.
+                    [part] if part.origin.places.len() == 1 && !name.starts_with("ac:layout") => {
+                        part.origin.places = whole.places;
+                        part.origin.after = whole.after;
+                        part.origin.shell.extend(shell);
+                    }
+                    _ => self.lost.extend(shell),
+                }
             }
         }
+    }
+
+    /// Makes one of what is from one element, and takes what is lost.
+    fn bind(&mut self, parts: &mut [Part], element: &Element, shell: Lost) {
+        let Some((last, before)) = parts.split_last_mut() else { return self.lost.extend(shell) };
+        for part in before {
+            part.origin.places = Vec::new();
+            part.origin.after = element.place.end;
+            part.origin.is_bound = true;
+        }
+        last.origin.places = vec![element.place.clone()];
+        last.origin.after = element.place.end;
+        last.origin.shell.extend(shell);
+        last.origin.shell.extend(take(&mut self.lost));
     }
 
     /// Confluence stores blocks in headings too. Those that are more than a line of text go between two headings.
@@ -502,7 +758,7 @@ impl Writer<'_, '_> {
         if !pieces.is_empty() {
             self.headings.push(plain(&pieces));
             let text = format!("{} {}", "#".repeat(level), self.written(&pieces, Role::Heading));
-            parts.push(Part { shape: Shape::Heading, text });
+            parts.push(Part::new(Shape::Heading, text));
         }
     }
 
@@ -530,22 +786,31 @@ impl Writer<'_, '_> {
         }
         let mut number = first;
         let mut items: Vec<(String, Vec<Part>)> = Vec::new();
+        let mut origins: Vec<Origin> = Vec::new();
+        let shell = take(&mut self.lost);
         let mut paragraphs = Vec::new();
         for node in children {
             let child = match node {
                 Node::Element(child) if is_item(node) => child,
                 _ => {
-                    if let Some((_, item)) = items.last_mut() {
+                    if let (Some((_, item)), Some(origin)) = (items.last_mut(), origins.last_mut()) {
                         self.add_to(item, std::slice::from_ref(node), Role::Item);
+                        origin.shell.extend(take(&mut self.lost));
+                        if !is_blank(node) {
+                            origin.after = node.place().end;
+                            origin.places[0].end = origin.after;
+                        }
                     }
                     continue;
                 }
             };
             self.note(child);
+            let mut origin = Origin::of(&child.place);
             let mut marker = if is_ordered { format!("{number}{sign}") } else { sign.to_string() };
             let mut body = child;
             if child.name == "ac:task" {
                 marker += &format!(" {}", checkbox(child));
+                origin.state = child.child("ac:task-status").and_then(|status| status.inside.clone());
                 match child.child("ac:task-body") {
                     Some(inside) => body = inside,
                     None => continue,
@@ -553,19 +818,30 @@ impl Writer<'_, '_> {
             }
             number += 1;
             let role = if child.name == "li" { Role::Item } else { Role::Task };
+            origin.start = body.start();
+            origin.shell = take(&mut self.lost);
             let inside = self.blocks(&body.children, role);
+            origin.shell.extend(take(&mut self.lost));
             if !inside.is_empty() {
                 let first = body.children.iter().find(|node| !is_blank(node));
                 paragraphs.push(matches!(first, Some(Node::Element(first)) if first.name == "p"));
             }
             items.push((marker, inside));
+            origins.push(origin);
         }
+        self.lost.extend(shell);
         if items.is_empty() {
             return;
         }
         if self.levels > DEEPEST_LIST {
             self.lost.add("deep list");
         }
+        for ((_, item), origin) in items.iter_mut().zip(&mut origins) {
+            origin.inner = item.iter_mut().map(|part| take(&mut part.origin)).collect();
+        }
+        // Text before the first item is a block of its own, and stays if the list goes.
+        let own = if place_of(outside).is_some() { origins[0].after..origins[0].after } else { list.place.clone() };
+        let place = if own.is_empty() { origins[0].places[0].start..origins[origins.len() - 1].after } else { own };
         // A blank line between two blocks of an item makes paragraphs of all items.
         let has_blank_line = |(_, parts): &(String, Vec<Part>)| {
             let without: usize = parts.iter().map(|part| part.text.len() + 1).sum();
@@ -590,18 +866,31 @@ impl Writer<'_, '_> {
                 if let Shape::List { next, .. } = &mut last.shape {
                     *next = Some(number);
                 }
+                last.origin.after = place.end;
+                last.origin.places.push(place);
+                last.origin.inner.extend(origins);
+                last.origin.shell.extend(take(&mut self.lost));
             }
-            _ => parts.push(Part { shape, text }),
+            _ => {
+                let start = Some(origins[0].places[0].start);
+                let origin = Origin { inner: origins, start, shell: take(&mut self.lost), ..Origin::of(&place) };
+                parts.push(Part { origin, ..Part::new(shape, text) });
+            }
         }
     }
 
     fn table(&mut self, parts: &mut Vec<Part>, table: &Element) {
         // Confluence stores text and captions between the rows too. They go before the table.
         let (mut trs, mut outside) = (Vec::new(), Vec::new());
+        let shell = take(&mut self.lost);
+        let first = parts.len();
         sort_out(table, &mut trs, &mut outside);
         for node in outside {
             self.add(parts, std::slice::from_ref(node));
         }
+        self.lost.extend(shell);
+        let shell = take(&mut self.lost);
+        let mut origins: Vec<Origin> = Vec::new();
         // All rows get as wide as the widest one.
         let (count, widest) = (trs.len(), self.free_cells / trs.len().max(1));
         let mut rows: Vec<Vec<String>> = Vec::new();
@@ -610,8 +899,9 @@ impl Writer<'_, '_> {
         let mut covered: Vec<usize> = Vec::new();
         // For each column, the alignment of its cells, and whether they show it.
         let mut alignments: Vec<Vec<(Option<Align>, bool)>> = Vec::new();
-        for row in trs {
+        for row in &trs {
             self.note(row);
+            let mut origin = Origin { shell: take(&mut self.lost), ..Origin::of(&row.place) };
             let is_header =
                 rows.is_empty() && row.elements().next().is_some() && row.elements().all(|c| c.name == "th");
             has_header |= is_header;
@@ -622,16 +912,18 @@ impl Writer<'_, '_> {
                     covered[cells.len()] -= 1;
                     cells.push(String::new());
                 }
+                origin.inner.resize_with(cells.len(), Origin::default);
                 let span = |name| cell.attribute(name).and_then(|n| n.parse().ok()).unwrap_or(1).clamp(1, 1000);
                 let (wide, high): (usize, usize) = (span("colspan"), span("rowspan"));
                 if wide > 1 || high > 1 {
-                    self.lost.add("merged cell");
+                    origin.shell.add("merged cell");
                 }
                 if cells.len() + wide > widest {
                     self.has_too_many_cells = true;
                     return;
                 }
-                let (mut text, align) = self.cell(cell, cell.name == "th" && !is_header);
+                let (mut text, align, inner) = self.cell(cell, cell.name == "th" && !is_header);
+                origin.inner.push(inner);
                 alignments.resize_with(alignments.len().max(cells.len() + wide), Vec::new);
                 alignments[cells.len()].push((align, !text.is_empty()));
                 for _ in 0..wide {
@@ -644,17 +936,28 @@ impl Writer<'_, '_> {
                 *rows = rows.saturating_sub(1);
             }
             rows.push(cells);
+            origin.is_bound = covered.iter().any(|rows| *rows > 0);
+            origins.push(origin);
         }
+        self.lost.extend(shell);
         let width = covered.len();
         if width == 0 {
-            return;
+            return origins.iter().for_each(|row| self.lost.extend(row.all_lost()));
         }
         self.free_cells -= count * width;
         if !has_header {
             rows.insert(0, Vec::new());
         }
         let columns: Vec<_> = alignments.iter().map(|cells| self.column(cells)).collect();
-        parts.push(Part { shape: Shape::Table, text: self::table(rows, &columns) });
+        // What is not in a row has no cell there.
+        origins.iter_mut().for_each(|row| row.inner.resize_with(width, Origin::default));
+        origins.iter_mut().last().into_iter().for_each(|row| row.is_bound = false);
+        let start = origins.first().map(|row| row.places[0].start);
+        let origin = Origin { inner: origins, start, shell: take(&mut self.lost), ..Origin::of(&table.place) };
+        parts.push(Part { origin, ..Part::new(Shape::Table, self::table(rows, &columns)) });
+        if parts.len() > first + 1 {
+            self.bind(&mut parts[first..], table, Lost::default());
+        }
     }
 
     /// The alignment that most cells of a column have.
@@ -673,7 +976,8 @@ impl Writer<'_, '_> {
     }
 
     /// A cell is one line in Markdown.
-    fn cell(&mut self, cell: &Element, is_bold: bool) -> (String, Option<Align>) {
+    fn cell(&mut self, cell: &Element, is_bold: bool) -> (String, Option<Align>, Origin) {
+        let mut origin = Origin { shell: take(&mut self.lost), ..Origin::of(&cell.place) };
         let of_paragraphs = || {
             let mut nodes = cell.children.iter().filter(|node| !is_blank(node)).map(|node| match node {
                 Node::Element(element) if element.name == "p" => alignment(element),
@@ -686,11 +990,23 @@ impl Writer<'_, '_> {
         self.around.extend(is_bold.then_some(Style::Strong));
         self.around.extend(self.styles(cell));
         let mut line = self.new_line();
-        (self.place, self.alignment) = ("a table cell", align);
+        (self.place, self.alignment) = (IN_CELL, align);
         self.flat(&mut line, &cell.children);
+        origin.lost = take(&mut self.lost);
+        // The elements that have all of the text can stay without it.
+        let mut inside = cell;
+        while let Some(only) = inside.only_child().filter(|only| matches!(only.name.as_str(), "p" | "div")) {
+            self.note(only);
+            inside = only;
+        }
+        origin.line = inside.inside.clone();
+        origin.spans = take(&mut line.spans);
+        let shell = take(&mut self.lost);
+        origin.lost.remove(&shell);
+        origin.shell.extend(shell);
         (self.place, self.alignment) = ("", None);
         self.around.truncate(around);
-        (self.written(&finish(line), Role::Cell), align)
+        (self.written(&finish(line), Role::Cell), align, origin)
     }
 
     /// Writes blocks where Markdown has only a line. Without a place of its own, a block here is text.
@@ -821,6 +1137,13 @@ impl Writer<'_, '_> {
     }
 
     fn inline(&mut self, line: &mut Line, node: &Node) {
+        let first = line.letters;
+        self.inline_node(line, node);
+        let is_text = matches!(node, Node::Text(_));
+        line.spans.push(Span { is_text, letters: first..line.letters, place: node.place().clone() });
+    }
+
+    fn inline_node(&mut self, line: &mut Line, node: &Node) {
         let element = match node {
             Node::Text(text) if self.in_code => return line.code(text),
             Node::Text(text) => {
@@ -924,7 +1247,7 @@ impl Writer<'_, '_> {
                             && !child.text().is_empty()
                     };
                     // `Line` does not keep the white space.
-                    if let Some(text) = element.elements().find(is_text) {
+                    if let Some(text) = element.elements().find(is_text).filter(|_| element.name == "ac:link") {
                         let (_, target) = self.resource(element);
                         if !target.is_empty() || element.attribute("ac:anchor").is_some() {
                             self.lost.add("link in code");
@@ -933,7 +1256,11 @@ impl Writer<'_, '_> {
                         continue;
                     }
                     let mut line = Line::default();
+                    let before = self.noted.len();
                     self.inline(&mut line, node);
+                    for (shown, _) in self.noted.drain(before..) {
+                        self.lost.add(&format!("macro {}", shown.name));
+                    }
                     if element.name == "ac:link" && line.has_target() {
                         self.lost.add("link in code");
                     }
@@ -999,6 +1326,10 @@ impl Writer<'_, '_> {
             Some(_) => return,
             None => {}
         }
+        if let Some(name) = self.mention(element).filter(|_| !self.in_code && !line.in_link()) {
+            self.mentioned.insert(name.clone());
+            return line.piece(Piece::Mention(name));
+        }
         let (mut name, mut target) = self.resource(element);
         match (anchor, target.is_empty()) {
             (Some(anchor), true) => {
@@ -1028,6 +1359,20 @@ impl Writer<'_, '_> {
             line.text(&name);
         }
         line.end();
+    }
+
+    /// The name in the mention that a link to a user is. A link with a text of its own shows no name, so it is none.
+    fn mention(&self, link: &Element) -> Option<String> {
+        let user =
+            link.child("ri:user").filter(|_| link.children.iter().all(|node| is_resource(node) || is_empty(node)))?;
+        let named = |name: &String| is_user(name) && !name.starts_with(USER_KEY);
+        match (user.attribute("ri:username"), user.attribute("ri:userkey")) {
+            (Some(name), _) => Some(name.to_owned()).filter(named),
+            (None, Some(key)) => {
+                (self.users)(key).filter(named).or(Some(format!("{USER_KEY}{key}")).filter(|name| is_user(name)))
+            }
+            _ => None,
+        }
     }
 
     /// The number of the footnote that an anchor of `markdown_to_storage` belongs to, with the start of the anchor: `fn-` is
@@ -1101,7 +1446,10 @@ impl Writer<'_, '_> {
 
     fn macro_block(&mut self, parts: &mut Vec<Part>, element: &Element, name: &str) {
         let code = element.child("ac:plain-text-body").map(Element::text);
-        let body = element.child("ac:rich-text-body").map_or(&[][..], |body| &body.children);
+        let rich = element.child("ac:rich-text-body");
+        let body = rich.map_or(&[][..], |body| &body.children);
+        let line = element.child("ac:plain-text-body").and_then(|body| body.inside.clone());
+        let (first, whole) = (parts.len(), Origin::of(&element.place));
         if let Some(code) = &code
             && let Some((language, _)) = self.macros.iter().find(|(_, known)| *known == name)
         {
@@ -1112,21 +1460,37 @@ impl Writer<'_, '_> {
                     self.lost.add(format!("macro {name} option {option}").trim_end());
                 }
             }
-            parts.push(code_block(language, code));
-            return self.add(parts, body);
+            let origin = Origin { line, shell: take(&mut self.lost), ..whole };
+            parts.push(Part { origin, ..code_block(language, code) });
+            self.add(parts, body);
+            if parts.len() > first + 1 {
+                self.bind(&mut parts[first..], element, Lost::default());
+            }
+            return;
         }
         if let Some(kind) = Kind::of_macro(name) {
             self.note(element);
-            let title = self.title(element, None).map_or(String::new(), |title| format!(" {title}"));
+            let shell = take(&mut self.lost);
+            let (title, spans) = self.title(element, None).unwrap_or_default();
+            let title = if title.is_empty() { title } else { format!(" {title}") };
+            let lost = take(&mut self.lost);
             let mut inside = Vec::from_iter(code.map(|code| code_block("", &code)));
+            for (part, body) in inside.iter_mut().zip(element.child("ac:plain-text-body")) {
+                part.origin = Origin { line: line.clone(), ..Origin::of(&body.place) };
+            }
             self.add_to(&mut inside, body, Role::Paragraph);
             let text = quote(&format!("[!{}]{title}\n{}", kind.name(), join(&inside, false)));
-            return parts.push(Part { shape: Shape::Quote, text });
+            let inner = inside.iter_mut().map(|part| take(&mut part.origin)).collect();
+            let start = rich.and_then(Element::start);
+            let line = element.title().and_then(|title| title.inside.clone());
+            let origin = Origin { inner, start, line, spans, lost, shell, ..whole };
+            return parts.push(Part { origin, ..Part::new(Shape::Quote, text) });
         }
         if is_code(name) {
-            if let Some(title) = self.title(element, Some(Style::Strong)) {
+            if let Some((title, spans)) = self.title(element, Some(Style::Strong)) {
                 self.lost.add("code title");
-                parts.push(Part { shape: Shape::Paragraph, text: title });
+                let origin = Origin { spans, shell: take(&mut self.lost), ..Origin::default() };
+                parts.push(Part { origin, ..Part::new(Shape::Paragraph, title) });
             }
             // The server writes `{code:java}` without a name for the language.
             let unnamed = || element.parameter("").filter(|_| name == "code");
@@ -1136,38 +1500,46 @@ impl Writer<'_, '_> {
             if self.macros.contains_key(language) {
                 self.lost.add(&format!("macro {name} language {language}"));
             }
-            parts.push(code_block(language, &code.unwrap_or_default()));
+            let origin = Origin { line, shell: take(&mut self.lost), ..whole };
+            parts.push(Part { origin, ..code_block(language, &code.unwrap_or_default()) });
         } else {
-            let mut line = self.new_line();
-            self.macro_inline(&mut line, element, name);
-            self.end_paragraph(parts, line);
-            parts.extend(code.map(|code| code_block("", &code)));
+            let mut shown = self.new_line();
+            self.macro_inline(&mut shown, element, name);
+            shown.spans.push(Span { is_text: false, letters: 0..shown.letters, place: element.place.clone() });
+            self.end_paragraph(parts, shown, None);
+            let (is_whole, end) = (code.is_none(), element.place.end);
+            for part in &mut parts[first..] {
+                let inside = rich.and_then(|rich| rich.inside.clone()).filter(|_| is_whole);
+                let (places, after) = match inside {
+                    Some(inside) => (vec![element.place.start..inside.start, inside.end..end], inside.start),
+                    None => (whole.places.clone(), end),
+                };
+                let (spans, shell) = (take(&mut part.origin.spans), take(&mut part.origin.lost));
+                part.origin = Origin { places, after, spans, shell, ..Origin::default() };
+            }
+            parts.extend(code.map(|code| Part { origin: Origin { line, ..whole }, ..code_block("", &code) }));
+            if is_whole {
+                return self.add(parts, body);
+            }
         }
         self.add(parts, body);
+        if parts.len() > first + 1 {
+            self.bind(&mut parts[first..], element, Lost::default());
+        }
     }
 
-    fn title(&mut self, element: &Element, style: Option<Style>) -> Option<String> {
+    fn title(&mut self, element: &Element, style: Option<Style>) -> Option<(String, Vec<Span>)> {
         let mut line = Line::default();
         style.into_iter().for_each(|style| line.start(style));
         self.flat(&mut line, &element.title()?.children);
+        let spans = take(&mut line.spans);
         let pieces = finish(line);
         let role = if style.is_some() { Role::Paragraph } else { Role::Title };
-        (!pieces.is_empty()).then(|| self.written(&pieces, role))
+        (!pieces.is_empty()).then(|| (self.written(&pieces, role), spans))
     }
 
     fn macro_inline(&mut self, line: &mut Line, element: &Element, name: &str) {
         match name {
-            "status" => {
-                self.lost.add("status");
-                line.text("[");
-                // Without a title the server shows the name of the colour. Grey is the one that has no parameter.
-                let title = element.parameter("title").filter(|title| !title.text().trim().is_empty());
-                match title.or(element.parameter("colour")) {
-                    Some(text) => self.flat(line, &text.children),
-                    None => line.text("Grey"),
-                }
-                line.text("]");
-            }
             "anchor" => {
                 let anchor = element.parameter("").map(Element::text).unwrap_or_default().trim().to_owned();
                 if self.note_number(&anchor).is_none() {
@@ -1176,11 +1548,21 @@ impl Writer<'_, '_> {
                 }
             }
             _ => {
-                self.lost.add(&format!("macro {name}"));
+                let has_body = element.elements().any(|child| child.name.ends_with("-text-body"));
+                // In a cell a bar has a backslash that is not of the value, and with another one before it, it ends the cell.
+                let is_whole = |shown: &Macro| self.place != IN_CELL || !shown.to_string().contains("\\|");
+                let shown = element.notation(name).filter(is_whole).filter(|_| !self.in_code && !line.in_link());
+                if has_body || shown.is_none() {
+                    self.lost.add(&format!("macro {name}"));
+                }
+                if let Some(shown) = shown {
+                    self.noted.push((shown.clone(), has_body));
+                    return line.piece(Piece::Macro(shown));
+                }
                 line.text(&format!("[macro {name}"));
-                for (i, parameter) in element.parameters().enumerate() {
+                for (i, (key, parameter)) in element.shown_parameters().enumerate() {
                     line.text(if i == 0 { ": " } else { ", " });
-                    if let Some(key) = parameter.attribute("ac:name").filter(|key| !key.is_empty()) {
+                    if !key.is_empty() {
                         line.text(&format!("{key}="));
                     }
                     for (i, node) in parameter.children.iter().enumerate() {
@@ -1218,7 +1600,14 @@ impl Writer<'_, '_> {
         let attribute = |name| element.attribute(name).is_some();
         let has_colour =
             |parameter: &Element| parameter.attribute("ac:name").is_some_and(|name| name.ends_with("Color"));
-        if ["color", "background-color", "background"].into_iter().any(has)
+        // Confluence 9 writes the colour of normal text as `--ds-text` and shows it without the value after the comma. Its
+        // editor makes that of the plain values too.
+        let is_normal = property(element, "color").map(stored).is_some_and(|colour| {
+            colour.starts_with("var(--ds-text,")
+                || ["var(--ds-text)", "black", "rgb(0,0,0)", "rgb(51,51,51)", "rgb(23,43,77)"].contains(&&*colour)
+        });
+        if has("color") && !is_normal
+            || ["background-color", "background"].into_iter().any(has)
             || ["color", "bgcolor", "data-highlight-colour"].into_iter().any(attribute)
             || element.macro_name().is_some() && element.elements().any(has_colour)
         {
@@ -1301,7 +1690,7 @@ fn checkbox(task: &Element) -> &'static str {
 }
 
 fn code_block(language: &str, code: &str) -> Part {
-    Part { shape: Shape::Code, text: fence(language, &format!("{}\n", trimmed(code))) }
+    Part::new(Shape::Code, fence(language, &format!("{}\n", trimmed(code))))
 }
 
 /// Each line of code is code of its own.
@@ -1330,9 +1719,11 @@ fn finish(line: Line) -> Vec<Piece> {
 /// What a line says without its marks, as `plain` of the model.
 fn plain(pieces: &[Piece]) -> String {
     let text = pieces.iter().map(|piece| match piece {
-        Piece::Text(text) | Piece::Code(text) | Piece::Url(text) | Piece::Image { alt: text, .. } => text,
-        Piece::Break => " ",
-        _ => "",
+        Piece::Text(text) | Piece::Code(text) | Piece::Url(text) | Piece::Image { alt: text, .. } => text.clone(),
+        Piece::Break => " ".to_owned(),
+        Piece::Mention(name) => format!("[~{name}]"),
+        Piece::Macro(shown) => shown.to_string(),
+        _ => String::new(),
     });
     text.collect()
 }
@@ -1345,7 +1736,7 @@ fn names(headings: &[String], anchors: &HashMap<String, usize>, targets: &HashSe
     let mut names = HashMap::new();
     let mut earlier = HashMap::new();
     for (text, name) in headings.iter().zip(heading_names(&shown)) {
-        let text = without_anchors(text, |name| anchors.contains_key(name));
+        let text = without_anchors(&in_anchor(text), |name| anchors.contains_key(name));
         let anchor: String = text.split_whitespace().collect();
         let count: &mut usize = earlier.entry(anchor.clone()).or_default();
         let anchor = if *count == 0 { anchor } else { format!("{anchor}.{count}") };
@@ -1358,7 +1749,7 @@ fn names(headings: &[String], anchors: &HashMap<String, usize>, targets: &HashSe
 }
 
 /// `text` without each `{#name}` that is an anchor.
-fn without_anchors(text: &str, is_anchor: impl Fn(&str) -> bool) -> String {
+pub fn without_anchors(text: &str, is_anchor: impl Fn(&str) -> bool) -> String {
     let mut parts = text.split("{#");
     let mut rest = parts.next().unwrap_or_default().to_owned();
     for part in parts {
@@ -1406,6 +1797,18 @@ fn collect_links<'n>(nodes: &'n [Node], links: &mut HashMap<&'n str, HashSet<Str
                 links.entry(anchor).or_default().insert(element.text());
             }
             collect_links(&element.children, links);
+        }
+    }
+}
+
+/// The names of the attachments of this page that the nodes refer to.
+fn collect_attachments(nodes: &[Node], names: &mut HashSet<String>) {
+    for node in nodes {
+        if let Node::Element(element) = node {
+            if element.name == "ri:attachment" && element.elements().next().is_none() {
+                names.extend(element.attribute("ri:filename").map(str::to_owned));
+            }
+            collect_attachments(&element.children, names);
         }
     }
 }
@@ -1466,6 +1869,7 @@ mod tests {
             "DEV",
             &file,
             &Macros::new(),
+            &|_| None,
             &THEME,
         )
     }
@@ -1475,7 +1879,8 @@ mod tests {
         let macros = Macros::from([("puml".to_owned(), "plantuml".to_owned())]);
         let convert = |storage: &str| {
             let base = Url::parse("https://wiki.example.com/c").expect("URL");
-            let got = storage_to_markdown(storage, &base, "DEV", &|_| None, &macros, &THEME).expect("Markdown");
+            let got =
+                storage_to_markdown(storage, &base, "DEV", &|_| None, &macros, &|_| None, &THEME).expect("Markdown");
             (got.text, got.lost.to_string())
         };
         let body = "<ac:plain-text-body><![CDATA[a -> b\n\n  c]]></ac:plain-text-body>";
@@ -1508,7 +1913,8 @@ mod tests {
             let parameter = format!("<ac:parameter ac:name=\"language\">{language}</ac:parameter>");
             let body = "<ac:plain-text-body><![CDATA[a]]></ac:plain-text-body>";
             let storage = macro_of("code", &format!("{parameter}{body}"));
-            let got = storage_to_markdown(&storage, &base, "DEV", &|_| None, &macros, &THEME).expect("Markdown");
+            let got =
+                storage_to_markdown(&storage, &base, "DEV", &|_| None, &macros, &|_| None, &THEME).expect("Markdown");
             assert_eq!((got.text, got.lost.to_string()), (format!("```{language}\na\n```"), lost.to_owned()));
         }
     }
@@ -1519,7 +1925,8 @@ mod tests {
         let base = Url::parse("https://wiki.example.com/c").expect("URL");
         let markdown = "```log\na\n```\n\n```box\nb\n```\n\n> [!note]\n> c";
         let body = markdown_to_storage(markdown, &|_| None, &|_| None, &macros, &THEME).expect("storage format");
-        let got = storage_to_markdown(&body.text, &base, "DEV", &|_| None, &macros, &THEME).expect("Markdown");
+        let got =
+            storage_to_markdown(&body.text, &base, "DEV", &|_| None, &macros, &|_| None, &THEME).expect("Markdown");
         assert_eq!((got.text.as_str(), got.lost.to_string()), (markdown, String::new()), "{}", body.text);
     }
 
@@ -1777,9 +2184,9 @@ mod tests {
         for (inside, expected, lost) in [
             (format!("<ac:link>{page}</ac:link>"), "A *b*", "link in code"),
             (format!("<ac:link>{page}{body}</ac:link>"), "c", "link in code"),
-            ("<ac:link><ri:user ri:username=\"kim\"/></ac:link>".to_owned(), "@kim", "user link"),
+            ("<ac:link><ri:user ri:username=\"kim\"/></ac:link>".to_owned(), "@kim", "link in code"),
             ("<time datetime=\"2026-12-27\"/>".to_owned(), "2026-12-27", "date"),
-            (macro_of("status", status), "[DONE]", "status"),
+            (macro_of("status", status), "[macro status: colour=Red, title=DONE]", "macro status"),
             (
                 macro_of("jira", "<ac:parameter ac:name=\"key\">A-1</ac:parameter>"),
                 "[macro jira: key=A-1]",
@@ -1804,6 +2211,12 @@ mod tests {
             let page = format!("<pre>a<ac:link>{page}{body}</ac:link>c</pre>");
             check_lost(&page, &format!("```\n{expected}\n```"), &[("link in code", 1)]);
         }
+    }
+
+    #[test]
+    fn only_a_link_in_code_has_its_text_in_one_element() {
+        let time = "<time>b <ac:link-body>c</ac:link-body> d</time>";
+        check_lost(&format!("<pre>a {time}</pre>"), "```\na b c d\n```", &[("ac:link-body", 1), ("date", 1)]);
     }
 
     /// An editor keeps the element that a pasted line of code has.
@@ -1842,14 +2255,6 @@ mod tests {
             &[("expand in a table cell", 1), ("list in a table cell", 1)],
         );
         check("<blockquote><p>a</p><p>b</p></blockquote>", "> a\n>\n> b");
-        let status =
-            "<ac:parameter ac:name=\"colour\">Green</ac:parameter><ac:parameter ac:name=\"title\">DONE</ac:parameter>";
-        check_lost(&format!("<p>It is {}.</p>", macro_of("status", status)), "It is [DONE].", &[("status", 1)]);
-        let colour = "<ac:parameter ac:name=\"colour\">Green</ac:parameter>";
-        check_lost(&macro_of("status", colour), "[Green]", &[("status", 1)]);
-        check_lost(&macro_of("status", ""), "[Grey]", &[("status", 1)]);
-        let blank = format!("{colour}<ac:parameter ac:name=\"title\"> </ac:parameter>");
-        check_lost(&macro_of("status", &blank), "[Green]", &[("status", 1)]);
         check_lost(
             "<ac:layout><ac:layout-section ac:type=\"two_equal\"><ac:layout-cell><p>a</p></ac:layout-cell><ac:layout-cell><p>b</p></ac:layout-cell></ac:layout-section></ac:layout>",
             "a\n\nb",
@@ -1858,12 +2263,61 @@ mod tests {
     }
 
     #[test]
-    fn a_macro_that_only_the_server_can_draw_is_named() {
-        check_lost(
-            &format!("<p>{}</p>", macro_of("toc", "<ac:parameter ac:name=\"maxLevel\">3</ac:parameter>")),
-            "[macro toc: maxLevel=3]",
-            &[("macro toc", 1)],
+    fn a_macro_without_a_body_is_in_the_notation() {
+        let of = |parameters: &[(&str, &str)]| {
+            let parameter =
+                |(key, value): &(&str, &str)| format!("<ac:parameter ac:name=\"{key}\">{value}</ac:parameter>");
+            macro_of("m", &parameters.iter().map(parameter).collect::<String>())
+        };
+        check(&format!("<p>{}</p>", macro_of("toc", "")), "[macro toc]");
+        check(&format!("<h2>a {}: b</h2>", of(&[("a", "1")])), "## a [macro m: a=1]: b");
+        // The editor makes a parameter without a name, which the server does not keep.
+        check(&format!("{}: b", of(&[("a", "x"), ("", ""), ("b", "")])), "[macro m: a=x, b=]\\: b");
+        check(
+            &of(&[("q", "cf[1] in (a, b) AND c = \"*d_\" "), ("n", "2")]),
+            "[macro m: q=cf[1] in (a, b) AND c = \"*d_\" , n=2]",
         );
+        check(
+            &of(&[("a", r#"~ "\"b\"" \[c\] \d\.\\|"#), ("b", r"\[^x\]")]),
+            r#"[macro m: a=~ "\"b\"" \[c\] \d\.\\|, b=\[^x\]]"#,
+        );
+        let cell = |value: &str| format!("<table><tbody><tr><td>{}</td></tr></tbody></table>", of(&[("a", value)]));
+        check(&cell(r"\d|c"), "|  |\n| --- |\n| [macro m: a=\\d\\|c] |");
+        // The bar has the backslash there.
+        check_lost(&cell(r"b\|c"), "|  |\n| --- |\n| \\[macro m: a=b\\\\\\|c] |", &[("macro m", 1)]);
+        // In a link and in code there is none.
+        let link = format!("<p><a href=\"https://x.y/\">{}</a> <code>{}</code></p>", of(&[]), of(&[]));
+        check_lost(&link, "[\\[macro m\\]](https://x.y/) \\[macro m]", &[("macro m", 2)]);
+    }
+
+    #[test]
+    fn a_text_like_a_macro_stays_one_whatever_is_behind_it() {
+        check("<p>[macro a](b</p><p>c</p>", "\\[macro a](b\n\nc");
+        check("<p>[macro a](b</p><p>(c)</p>", "\\[macro a](b\n\n(c)");
+        check("<p>[macro a](b &lt;b&gt;</p><p>c</p>", "\\[macro a\\](b \\<b>\n\nc");
+        // A bracket can follow.
+        check("<p>[macro a](b <em>c</em>)</p>", "\\[macro a\\](b *c*)");
+    }
+
+    /// What reads as another macro is text.
+    #[test]
+    fn a_macro_that_the_notation_cannot_have_is_named() {
+        let of = |parameters: &str| macro_of("m", parameters);
+        let named = |value: &str| of(&format!("<ac:parameter ac:name=\"a\">{value}</ac:parameter>"));
+        for (storage, expected) in [
+            (of("<ac:parameter ac:name=\"\">b</ac:parameter>"), "[macro m: b]"),
+            (named("b, c=d"), "\\[macro m: a=b, c=d]"),
+            (named(" b"), "\\[macro m: a= b]"),
+            (named("b]"), "\\[macro m: a=b]]"),
+            (named("b\nc"), "\\[macro m: a=b c]"),
+            (named("a\\"), "[macro m: a=a\\\\]"),
+            (named("a\\]b"), "[macro m: a=a\\\\]b]"),
+            (named("`"), "[macro m: a=`]"),
+            (named("&lt;b&gt;"), "[macro m: a=\\<b>]"),
+            (named("[b](c)"), "\\[macro m: a=[b\\](c)]"),
+        ] {
+            check_lost(&storage, expected, &[("macro m", 1)]);
+        }
         let include =
             "<ac:parameter ac:name=\"\"><ac:link><ri:page ri:content-title=\"A b\" /></ac:link></ac:parameter>";
         check_lost(
@@ -1901,9 +2355,27 @@ mod tests {
             check_lost(&of(inner), &format!("[macro m: p={expected}]"), &[("macro m", 1)]);
         }
         let users = "<ri:user ri:userkey=\"2c92\" /><ri:user ri:username=\"kim\" />";
-        check_lost(&of(users), "[macro m: p=@2c92 @kim]", &[("macro m", 1), ("user link", 2)]);
+        check_lost(&of(users), "\\[macro m: p=@2c92 @kim]", &[("macro m", 1), ("user link", 2)]);
         let unknown = "<ri:shortcut ri:key=\"jira\" ri:parameter=\"A-1\" />";
-        check_lost(&of(unknown), "[macro m: p=ri:shortcut jira A-1]", &[("macro m", 1), ("ri:shortcut", 1)]);
+        check_lost(&of(unknown), "\\[macro m: p=ri:shortcut jira A-1]", &[("macro m", 1), ("ri:shortcut", 1)]);
+    }
+
+    /// Confluence takes the values of the parameters for text of the heading, and has no text for a user.
+    #[test]
+    fn a_link_to_a_heading_with_a_macro() {
+        let status = macro_of(
+            "status",
+            "<ac:parameter ac:name=\"colour\">Green</ac:parameter><ac:parameter ac:name=\"title\">A b</ac:parameter>",
+        );
+        let kim = "<ac:link><ri:user ri:username=\"kim\" /></ac:link>";
+        for (heading, anchor, expected) in [
+            (format!("a {status} c"), "aGreenAbc", "a [macro status: colour=Green, title=A b] c"),
+            (format!("{}Top", macro_of("toc", "")), "Top", "[macro toc]Top"),
+            (format!("By {kim} x"), "Byx", "By [~kim] x"),
+        ] {
+            let page = |to: &str| format!("<h2>{heading}</h2><p>{}</p>", link_to(to));
+            check(&page(anchor), &format!("## {expected}\n\n[x](<#{expected}>)"));
+        }
     }
 
     /// Pages that were last changed in Confluence 4 or 5 have it.
@@ -1917,6 +2389,44 @@ mod tests {
             let page = "<ac:link><ri:page ri:content-title=\"A\" /></ac:link>";
             let link = "[macro include: [A](https://wiki.example.com/c/display/DEV/A)]";
             check_lost(&of("include", page), link, &[("macro include", 1)]);
+        }
+    }
+
+    #[test]
+    fn a_link_to_a_user_is_a_mention() {
+        let user = |attribute: &str, value: &str| format!("<ac:link><ri:user ri:{attribute}=\"{value}\" /></ac:link>");
+        let (kim, key) = (user("username", "kim"), user("userkey", "2c92"));
+        let base = Url::parse("https://wiki.example.com/c").expect("URL");
+        let convert = |storage: &str| {
+            let name = |key: &str| match key {
+                "2c92" => Some("Kim Lee".to_owned()),
+                "2c93" => Some("a|b".to_owned()),
+                _ => None,
+            };
+            let file: Files<'_> = &|_| None;
+            storage_to_markdown(storage, &base, "DEV", file, &Macros::new(), &name, &THEME).expect("Markdown")
+        };
+        let two = format!("<p>{kim} a <strong>{key}</strong></p>");
+        let got = convert(&two);
+        assert_eq!((got.text.as_str(), got.lost.to_string().as_str()), ("[~kim] a **[~Kim Lee]**", ""));
+        assert_eq!(got.users.into_iter().collect::<Vec<_>>(), ["Kim Lee", "kim"]);
+        let empty = "<ac:link><ri:user ri:username=\"kim\" /> <ac:link-body> </ac:link-body></ac:link>";
+        for (storage, expected, lost) in [
+            // The key is the name that every user has.
+            (&*user("userkey", "ff80"), "[~userkey:ff80]", ""),
+            // `[~a|b]` is no mention, and the key goes to the same user.
+            (&*user("userkey", "2c93"), "[~userkey:2c93]", ""),
+            (empty, "[~kim]", ""),
+            (&*user("username", "a|b"), "@a|b", "user link"),
+            (&*user("username", "userkey:a"), "@userkey:a", "user link"),
+            (&*user("username", ""), "@", "user link"),
+            (&*format!("<a href=\"https://a.b\">a {kim}</a>"), "[a @kim](https://a.b)", "link in a link, user link"),
+            (&*format!("<code>a {kim}</code>"), "`a `@kim", "user link"),
+            (&*format!("[~kim] {kim}: a"), "\\[~kim] [~kim]: a", ""),
+            ("<a href=\"https://a.b\">[~kim]</a>", "[\\[~kim\\]](https://a.b)", ""),
+        ] {
+            let got = convert(storage);
+            assert_eq!((got.text.as_str(), got.lost.to_string().as_str()), (expected, lost), "{storage}");
         }
     }
 
@@ -1941,8 +2451,6 @@ mod tests {
             &[("place in another page", 1)],
         );
         check("<ac:link><ri:attachment ri:filename=\"a b.pdf\" /></ac:link>", "[a b.pdf](<attachment:a b.pdf>)");
-        check_lost("<ac:link><ri:user ri:userkey=\"2c92\" /></ac:link>", "@2c92", &[("user link", 1)]);
-        check_lost("<ac:link><ri:user ri:username=\"kim\" /></ac:link>", "@kim", &[("user link", 1)]);
         check_lost(
             "to <ac:link><ri:user ri:username=\"kim\" /><ac:link-body>Kim</ac:link-body></ac:link>",
             "to Kim",
@@ -2080,7 +2588,8 @@ mod tests {
             Some(File { path: format!("{name}.svg"), content: content.as_bytes() })
         };
         let base = Url::parse("https://wiki.example.com/c").expect("URL");
-        let got = storage_to_markdown(storage, &base, "DEV", &file, &Macros::new(), &THEME).expect("Markdown");
+        let got =
+            storage_to_markdown(storage, &base, "DEV", &file, &Macros::new(), &|_| None, &THEME).expect("Markdown");
         (got.text, got.lost.to_string(), got.files.into_iter().collect())
     }
 
@@ -2093,7 +2602,8 @@ mod tests {
         let base = Url::parse("https://wiki.example.com/c").expect("URL");
         for (width, lost) in [("1000", ""), ("2000", ""), ("999", "image size"), ("1999", "image size")] {
             let image = format!("<ac:image ac:width=\"{width}\"><ri:attachment ri:filename=\"a.svg\"/></ac:image>");
-            let got = storage_to_markdown(&image, &base, "DEV", &file, &Macros::new(), &THEME).expect("Markdown");
+            let got =
+                storage_to_markdown(&image, &base, "DEV", &file, &Macros::new(), &|_| None, &THEME).expect("Markdown");
             assert_eq!((&*got.text, &*got.lost.to_string()), ("```a\nb\n```", lost), "{width}");
         }
     }

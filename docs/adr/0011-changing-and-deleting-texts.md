@@ -4,7 +4,8 @@ Date: 2026-12-28
 
 ## Status
 
-Accepted. Adds to ADR 2: `preview` of these commands reads from the server and needs a token.
+Accepted. Adds to ADR 2: `preview` of these commands reads from the server and needs a token. ADR 16 replaces point 3 for
+pages: only what is lost in a changed part is refused.
 
 ## Context
 
@@ -62,7 +63,8 @@ All four misses were the right command under `preview` instead of `write`.
   at once.
 - The hash covers one body. An issue that gets a comment after it was read can still be deleted, with the
   comment. `preview` says how many comments and attachments go with it.
-- A page with a macro that Markdown does not know can be changed with `--allow-loss` only, and loses the macro.
+- A page with a macro that Markdown does not know can be changed with `--allow-loss` only, and loses the macro. (No
+  longer, see ADR 16.)
 - An image can count as unused although somebody needs it. Jira does not say that there are comments which the
   user may not see. On Confluence, old versions of the page, unpublished drafts and other pages can show an image too,
   and a macro such as a gallery shows it without its name. There the attachment goes to the trash of the space.
@@ -75,7 +77,7 @@ All four misses were the right command under `preview` instead of `write`.
   the page instead of the comment.
 - **The version number instead of a hash.** Jira has none, and an inline comment does not raise that of a page.
 - **Keeping the parts that Markdown cannot hold.** atldc would have to know where they belong in a text that
-  may have changed anywhere.
+  may have changed anywhere. (ADR 16 does this for pages, as the hash proves which text was changed.)
 - **A warning instead of the refusal in point 3.** It would come after the loss.
 - **Deleting the unused images with each update.** Old versions of a page would lose their images unasked.
 - **No opt-in for deleting.** The permission rules of an agent match the start of a command line. They cannot

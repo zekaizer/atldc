@@ -1,5 +1,7 @@
 //! What a Markdown text says, as both text formats can write it.
 
+use std::fmt;
+
 use serde::Deserialize;
 
 #[derive(Debug)]
@@ -112,6 +114,10 @@ pub enum Inline {
     },
     /// A place that a link of the same text can go to.
     Anchor(String),
+    /// Of the user with this name, if `is_user` says yes to it. Any other name was meant as one. It is never in a link.
+    Mention(String),
+    /// Never in a link.
+    Macro(Macro),
     Footnote {
         number: usize,
         /// Of several references to one note, the first.
@@ -149,6 +155,71 @@ pub enum Style {
     Superscript,
     Small,
     Marked,
+}
+
+/// A macro of Confluence without a body, as `[macro NAME: KEY=VALUE, KEY=VALUE]` shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Macro {
+    pub name: String,
+    /// The key and the value of each. No two have the same key.
+    pub parameters: Vec<(String, String)>,
+}
+
+impl Macro {
+    /// `label` is what the notation has between its brackets. A comma that no `KEY=` follows belongs to the value, and so
+    /// does a backslash.
+    ///
+    /// `None` is one that has something without a key, or a value with a mark that Markdown reads first or with a backslash
+    /// at its end, which looks like that of the bracket behind it.
+    pub fn read(label: &str) -> Option<Self> {
+        let rest = label.strip_prefix("macro ")?;
+        let (name, rest) = rest.split_once(':').map_or((rest, None), |(name, rest)| (name, Some(rest)));
+        let is_tag = |after: &str| after.starts_with(|c: char| c.is_ascii_alphabetic() || "/!?".contains(c));
+        if !is_name(name)
+            || label.contains(|c: char| c == '`' || c.is_control())
+            || label.ends_with('\\')
+            || label.split('<').skip(1).any(is_tag)
+        {
+            return None;
+        }
+        let mut parameters: Vec<(String, String)> = Vec::new();
+        for part in rest.iter().flat_map(|rest| rest.split(',')) {
+            match part.split_once('=').filter(|(key, _)| is_name(key.trim())) {
+                Some((key, _)) if parameters.iter().any(|(known, _)| known == key.trim()) => return None,
+                Some((key, value)) => parameters.push((key.trim().to_owned(), value.trim_start().to_owned())),
+                None => {
+                    let (_, value) = parameters.last_mut()?;
+                    value.extend([",", part]);
+                }
+            }
+        }
+        Some(Macro { name: name.to_owned(), parameters })
+    }
+}
+
+/// Whether a macro or a parameter in the notation can have this name.
+pub fn is_name(name: &str) -> bool {
+    !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || "-_.".contains(c))
+}
+
+/// The notation.
+impl fmt::Display for Macro {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "[macro {}", self.name)?;
+        for (i, (key, value)) in self.parameters.iter().enumerate() {
+            write!(f, "{} {key}={value}", if i == 0 { ":" } else { "," })?;
+        }
+        f.write_str("]")
+    }
+}
+
+/// Starts the name of a mention that has the key of the user in place of the name, as Confluence stores it.
+pub const USER_KEY: &str = "userkey:";
+
+/// Whether `[~name]` can be a mention. One with another name is text, as Markdown or Jira would not take it for one.
+pub fn is_user(name: &str) -> bool {
+    let is_sign = |c: char| c.is_control() || "[]{}|^#\\<>&\"`*!~".contains(c);
+    !matches!(name, "" | USER_KEY) && name.trim() == name && !name.contains(is_sign)
 }
 
 /// A length of HTML in pixels. `None` is one in other units, or one that is not above zero.
@@ -191,9 +262,24 @@ pub fn plain(line: &[Inline]) -> String {
         Inline::Break => " ".to_owned(),
         Inline::Styled(_, line) | Inline::Link { content: line, .. } => plain(line),
         Inline::Image { alt, .. } => alt.clone(),
+        Inline::Mention(name) => format!("[~{name}]"),
+        Inline::Macro(shown) => shown.to_string(),
         Inline::Anchor(_) | Inline::Footnote { .. } => String::new(),
     });
     text.collect()
+}
+
+/// The mentions and the macros of a line.
+pub fn labels(line: &[Inline]) -> Vec<&Inline> {
+    let mut found = Vec::new();
+    for inline in line {
+        match inline {
+            Inline::Styled(_, line) | Inline::Link { content: line, .. } => found.extend(labels(line)),
+            Inline::Mention(_) | Inline::Macro(_) => found.push(inline),
+            _ => {}
+        }
+    }
+    found
 }
 
 /// How many tasks are in the blocks.

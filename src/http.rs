@@ -5,10 +5,10 @@ use std::io::{ErrorKind, Read};
 use std::thread::sleep;
 use std::time::Duration;
 
-use dc_markup::Image;
+use dc_markup::{Image, Lost};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
-use serde::Serialize;
-use serde_json::Value;
+use serde::{Serialize, Serializer};
+use serde_json::{Value, json};
 use ureq::tls::{PemItem, RootCerts, TlsConfig, parse_pem};
 use ureq::typestate::WithBody;
 use ureq::{Agent, Body, RequestBuilder, Timeout, http::Response};
@@ -29,7 +29,7 @@ pub struct Failure {
     pub message: String,
     /// The request was a change, and the server may have carried it out.
     pub unsure: bool,
-    /// What the server answered with, if that is the failure.
+    /// What the server answered with, if that is the failure. None if it does not take the token or asks to wait.
     pub status: Option<u16>,
 }
 
@@ -72,23 +72,50 @@ pub enum Method {
 pub struct Request {
     pub method: Method,
     pub url: Url,
-    /// Null for a DELETE, which has none.
+    /// Null for a DELETE, which has none, and for a file.
     #[serde(skip_serializing_if = "Value::is_null")]
     pub body: Value,
+    /// What a POST attaches, in place of a body.
+    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "name_and_size")]
+    file: Option<Image>,
+    /// What the body lost in the conversion from Markdown. It is shown and not sent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    simplified: Option<String>,
+    /// Says if an answer, which is null if it is empty, names what was changed.
+    #[serde(skip)]
+    names: fn(&Value) -> bool,
 }
 
 impl Request {
     pub fn post(url: Url, body: Value) -> Self {
-        Self { method: Method::Post, url, body }
+        Self { method: Method::Post, url, body, file: None, simplified: None, names: has_id }
+    }
+
+    /// A POST that makes nothing with an id, so that `is_done` has to know its answer.
+    pub fn act(url: Url, body: Value, is_done: fn(&Value) -> bool) -> Self {
+        Self { names: is_done, ..Self::post(url, body) }
+    }
+
+    /// Attaches `file` to what has its attachments at `url`, or as a new version to the attachment that is there.
+    pub fn attach(url: Url, file: Image) -> Self {
+        Self { file: Some(file), ..Self::post(url, Value::Null) }
     }
 
     pub fn put(url: Url, body: Value) -> Self {
-        Self { method: Method::Put, url, body }
+        Self { method: Method::Put, names: |made| made.is_null() || has_id(made), ..Self::post(url, body) }
     }
 
     pub fn delete(url: Url) -> Self {
-        Self { method: Method::Delete, url, body: Value::Null }
+        Self { method: Method::Delete, names: Value::is_null, ..Self::post(url, Value::Null) }
     }
+
+    pub fn simplified(self, lost: &Lost) -> Self {
+        Self { simplified: (!lost.is_empty()).then(|| lost.to_string()), ..self }
+    }
+}
+
+fn name_and_size<S: Serializer>(file: &Option<Image>, to: S) -> Result<S::Ok, S::Error> {
+    file.as_ref().map(|file| json!({"name": file.name, "bytes": file.content.len()})).serialize(to)
 }
 
 /// Talks to one product on one server, with the token of that pair.
@@ -135,11 +162,16 @@ impl<'a> Client<'a> {
 
     /// The answer of the API, which always has `name`.
     pub fn get(&self, path: &[&str], query: &[(&str, &str)], name: &str) -> Result<Value, Failure> {
+        self.named(self.any(path, query)?, name)
+    }
+
+    /// As `get`, for an answer that is a list and has no names.
+    pub fn any(&self, path: &[&str], query: &[(&str, &str)]) -> Result<Value, Failure> {
         let mut url = self.url(path);
         if !query.is_empty() {
             url.query_pairs_mut().extend_pairs(query);
         }
-        self.named(self.ask(|| self.fetch(&url))?, name)
+        self.ask(|| self.fetch(&url))
     }
 
     /// All of a list that the server gives in parts, each with some of it in `name`.
@@ -245,14 +277,17 @@ impl<'a> Client<'a> {
 
     /// Makes the change. The answer is null if the server has nothing to say about it.
     pub fn send(&self, request: &Request) -> Result<Value, Failure> {
+        if let Some(file) = &request.file {
+            return self.attach(&request.url, file);
+        }
         let (url, body) = (request.url.as_str(), request.body.to_string());
         let with_body = |request: RequestBuilder<WithBody>| {
             self.signed(request.content_type("application/json")).send(body.as_bytes())
         };
         match request.method {
-            Method::Post => self.change(|| with_body(self.agent.post(url)), has_id),
-            Method::Put => self.change(|| with_body(self.agent.put(url)), |made| made.is_null() || has_id(made)),
-            Method::Delete => self.change(|| self.signed(self.agent.delete(url)).call(), Value::is_null),
+            Method::Post => self.change(|| with_body(self.agent.post(url)), request.names),
+            Method::Put => self.change(|| with_body(self.agent.put(url)), request.names),
+            Method::Delete => self.change(|| self.signed(self.agent.delete(url)).call(), request.names),
         }
     }
 
@@ -268,8 +303,8 @@ impl<'a> Client<'a> {
             let request = while_it_moves(self.agent.post(url.as_str())).header("X-Atlassian-Token", "no-check");
             self.signed(request.content_type(format!("multipart/form-data; boundary={boundary}"))).send(&body)
         };
-        // Jira gives a list, and Confluence one in `results`.
-        self.change(request, |made| made.is_array() || made["results"].is_array())
+        // Jira gives a list, Confluence one in `results`, or the attachment itself if it has a new version.
+        self.change(request, |made| made.is_array() || made["results"].is_array() || has_id(made))
     }
 
     /// Asks who the user is before the first change: a server that ignores the token could let anyone write. Nothing is
@@ -296,11 +331,25 @@ impl<'a> Client<'a> {
         let status = response.status().as_u16();
         // A 5xx can come from a proxy that did not wait for the server, or from a step after the change.
         let unsure = matches!(status, 200..300 | 500..);
-        let made = if status == 204 { Ok(Value::Null) } else { self.answer(response) };
+        let made = match status {
+            204 => Ok(Value::Null),
+            // Jira has nothing to say about a new link. Its answer can have a length all the same, as it is compressed.
+            201 => self
+                .content(response)
+                .and_then(|content| if content.is_empty() { Ok(Value::Null) } else { self.parsed(&content) }),
+            _ => self.answer(response),
+        };
         let made = made.map_err(|failure| Failure { unsure, ..failure })?;
         if !names(&made) {
-            let message = format!("the answer of server {} does not name what was changed", self.server);
-            return Err(Failure { unsure: true, ..Failure::new(Failure::OTHER, message) });
+            // With 207 the API of the boards says that it did not rank the issue. An entry has the status and the reasons.
+            let refusal = made["entries"].as_array().into_iter().flatten().find_map(|entry| {
+                let status = u16::try_from(entry["status"].as_u64()?).ok().filter(|status| *status >= 400)?;
+                Some(self.refusal(status, &reasons(entry)))
+            });
+            return Err(refusal.unwrap_or_else(|| {
+                let message = format!("the answer of server {} does not name what was changed", self.server);
+                Failure { unsure: true, ..Failure::new(Failure::OTHER, message) }
+            }));
         }
         Ok(made)
     }
@@ -384,8 +433,13 @@ impl<'a> Client<'a> {
     }
 
     fn answer(&self, response: Response<Body>) -> Result<Value, Failure> {
+        let status = Some(response.status().as_u16());
+        self.parsed(&self.content(response)?).map_err(|failure| Failure { status, ..failure })
+    }
+
+    fn parsed(&self, content: &[u8]) -> Result<Value, Failure> {
         let message = format!("the answer of server {} is not JSON; is {} the right URL?", self.server, self.base);
-        serde_json::from_slice(&self.content(response)?).map_err(|_| Failure::new(Failure::OTHER, message))
+        serde_json::from_slice(content).map_err(|_| Failure::new(Failure::OTHER, message))
     }
 
     fn content(&self, response: Response<Body>) -> Result<Vec<u8>, Failure> {
@@ -402,21 +456,25 @@ impl<'a> Client<'a> {
         if let Some(target) = header(&response, "Location").filter(|_| (300..400).contains(&status)) {
             let target = target.split('?').next().unwrap_or_default();
             let message = format!("server {server} redirects to {target}; check its URL in the config");
-            return Err(Failure::new(Failure::OTHER, message));
+            return Err(Failure { status: Some(status), ..Failure::new(Failure::OTHER, message) });
         }
         if (200..300).contains(&status) {
             return Ok(response);
         }
         let body = body(&mut response).map_err(|e| self.broken_off(&e))?;
-        let code = if matches!(status, 403 | 404) { Failure::NOT_FOUND } else { Failure::OTHER };
         let reasons = match serde_json::from_slice(&body) {
             Ok(body) => reasons(&body),
             // The API says in JSON what it does not have.
             Err(_) if status == 404 => format!("; is {} the right URL?", self.base),
             Err(_) => reason(&words(&String::from_utf8_lossy(&body))),
         };
-        let message = format!("server {server} answered {status}{reasons}");
-        Err(Failure { status: Some(status), ..Failure::new(code, message) })
+        Err(self.refusal(status, &reasons))
+    }
+
+    fn refusal(&self, status: u16, reasons: &str) -> Failure {
+        let code = if matches!(status, 403 | 404) { Failure::NOT_FOUND } else { Failure::OTHER };
+        let message = format!("server {} answered {status}{reasons}", self.server);
+        Failure { status: Some(status), ..Failure::new(code, message) }
     }
 }
 
@@ -477,10 +535,11 @@ fn header(response: &Response<Body>, name: &str) -> Option<String> {
     Some(response.headers().get(name)?.to_str().ok()?.to_owned())
 }
 
-/// Jira has `errorMessages` and `errors` by field, Confluence has `message`. An app or a proxy that stands before the API
-/// can have any other form, which is given as it is.
+/// Jira has `errorMessages` and `errors`, by field or as a list, and Confluence has `message`. An app or a proxy that
+/// stands before the API can have any other form, which is given as it is.
 fn reasons(body: &Value) -> String {
-    let general = body["errorMessages"].as_array().into_iter().flatten().chain([&body["message"]]);
+    let general = [&body["errorMessages"], &body["errors"]].into_iter().filter_map(Value::as_array).flatten();
+    let general = general.chain([&body["message"]]);
     let mut all: Vec<String> = general.filter_map(|m| m.as_str().map(str::to_owned)).collect();
     let fields = body["errors"].as_object().into_iter().flatten();
     all.extend(fields.map(|(field, m)| format!("{field}: {}", m.as_str().unwrap_or_default())));

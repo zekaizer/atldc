@@ -15,7 +15,7 @@ use common::{Out, Reply, Server, call, configure, done, failed, home, lab, lab_w
 
 const SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\"/>";
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\xff\r\n";
-const PAGE: &str = "GET /rest/api/content/123?expand=body.storage%2Cversion%2Cspace%2Cancestors%2Cchildren.attachment";
+const PAGE: &str = "GET /rest/api/content/123?expand=body.storage%2Cversion%2Cspace%2Cancestors%2Cmetadata.labels%2Cchildren.attachment";
 
 fn image(name: &str) -> String {
     format!("<p><ac:image ac:alt=\"그림\"><ri:attachment ri:filename=\"{name}\" /></ac:image></p>")
@@ -79,10 +79,27 @@ fn save(name: &str, server: &Server, file: &str) -> Out {
 }
 
 #[test]
+fn a_saved_page_names_the_users_that_it_mentions() {
+    let home = clean("mentions");
+    let link = |key: &str| format!("<ac:link><ri:user ri:userkey=\"{key}\" /></ac:link>");
+    let server = page_with(&format!("<p>{} {}</p>{}", link("k2"), link("k9"), image("a.png")), |path| match path {
+        "/rest/api/user?key=k2" => Some(ok(json!({"type": "known", "username": "lee", "displayName": "Lee"}))),
+        _ => None,
+    });
+    let out = save("mentions", &server, "notes.md");
+    done(&out);
+    assert!(out.stdout.contains("\nMentioned: Lee (lee)\n\nBody (Markdown): saved to notes.md\n"), "{}", out.stdout);
+    let saved = fs::read_to_string(home.join("notes.md")).expect("Markdown");
+    assert_eq!(saved, "[~lee] [~userkey:k9]\n\n![그림](a.png)\n");
+    let asked = server.lines().into_iter().filter(|line| line.contains("/rest/api/user?")).count();
+    assert_eq!(asked, 2);
+}
+
+#[test]
 fn a_page_is_saved_with_its_images() {
     let home = clean("page");
     let body = [image("구조 도.svg"), image("a.png"), image("구조 도.svg"), "<h1>End</h1><hr />".to_owned()].concat();
-    let server = page(&format!("{body}<ac:structured-macro ac:name=\"toc\" />"));
+    let server = page(&format!("{body}<p><u style=\"color: red;\">a</u></p>"));
     let out = save("page", &server, "docs/new/notes.md");
     done(&out);
     let expected = format!(
@@ -92,16 +109,15 @@ fn a_page_is_saved_with_its_images() {
 Id: 123
 Space: DEV (Development)
 Version: 7, 2026-12-25, Kim (kim)
-Body hash: 4fddec4c6f3716b5
+Body hash: a8779f312f82abc0
 
-Body (Markdown; simplified: macro toc; --json has the original, but no write takes it): saved to docs/new/notes.md
+Body (Markdown; simplified: colour; --json has the original, but no write takes it): saved to docs/new/notes.md
 Images: docs/new/a.png, docs/new/구조 도.svg
 ",
         server.url
     );
     assert_eq!(out.stdout, expected);
-    let markdown =
-        "![그림](<구조 도.svg>)\n\n![그림](a.png)\n\n![그림](<구조 도.svg>)\n\n# End\n\n---\n\n[macro toc]\n";
+    let markdown = "![그림](<구조 도.svg>)\n\n![그림](a.png)\n\n![그림](<구조 도.svg>)\n\n# End\n\n---\n\n<u>a</u>\n";
     assert_eq!(fs::read_to_string(home.join("docs/new/notes.md")).expect("Markdown"), markdown);
     assert_eq!(fs::read_to_string(home.join("docs/new/구조 도.svg")).expect("image"), SVG);
     assert_eq!(fs::read(home.join("docs/new/a.png")).expect("image"), PNG);
@@ -121,6 +137,25 @@ Images: docs/new/a.png, docs/new/구조 도.svg
     let sent = run("page", &lab(&server), &args);
     done(&sent);
     assert!(sent.stdout.contains("\nAttachments: 구조-도-"), "{}", sent.stdout);
+}
+
+#[test]
+fn an_old_version_is_saved_with_the_images_of_the_page() {
+    let server = page_with(&image("new.svg"), |path| {
+        let old = json!({
+            "id": "123", "type": "page", "status": "historical", "title": "Notes", "body": {"storage": {"value": image("a.svg")}},
+            "version": {"number": 3, "when": "2026-12-20", "by": {"username": "lee", "displayName": "Lee"}}
+        });
+        path.contains("status=historical&version=3").then(|| ok(old.clone()))
+    });
+    let folder = clean("old-version");
+    let args = ["read", "page", "show", "123", "--version", "3", "--save", "old.md"];
+    let out = run("old-version", &lab(&server), &args);
+    done(&out);
+    assert!(out.stdout.contains("\nVersion: 3, 2026-12-20, Lee (lee)\nNot the present version"), "{}", out.stdout);
+    assert!(!out.stdout.contains("Body hash"), "{}", out.stdout);
+    assert_eq!(files(&folder), ["a.svg", "old.md"]);
+    assert_eq!(fs::read_to_string(folder.join("old.md")).expect("file"), "![그림](a.svg)\n");
 }
 
 #[test]
@@ -386,7 +421,7 @@ fn the_description_of_an_issue_is_saved() {
             "comment": {"total": 2, "comments": [{"id": "1", "body": "first"}, {"id": "2", "body": "second"}]}
         }
     });
-    let server = Server::start(move |path, _| match path {
+    let server = Server::jira(move |path| match path {
         _ if path.starts_with("/rest/api/2/issue/PROJ-1?") => ok(issue.clone()),
         "/secure/attachment/10/a%2Bb.svg" => Reply { body: SVG.into(), ..ok(Value::Null) },
         "/secure/attachment/7/b.png" => Reply { body: PNG.into(), ..ok(Value::Null) },
@@ -415,7 +450,7 @@ Images not saved, as only attached SVG, PNG, JPEG, GIF, WebP and BMP files up to
     assert_eq!(fs::read_to_string(home.join("docs/PROJ-1.md")).expect("Markdown"), markdown);
     assert_eq!(files(&home.join("docs")), ["PROJ-1.md", "a+b.svg", "b.png"]);
     assert_eq!(fs::read(home.join("docs/b.png")).expect("image"), PNG);
-    assert_eq!(server.lines().len(), 3, "{:?}", server.lines());
+    assert_eq!(server.lines().len(), 4, "{:?}", server.lines());
 
     let args = ["preview", "issue", "create", "--project", "PROJ", "--type", "Task", "--title", "N"];
     let sent = run("issue", &lab(&server), &[&args[..], &["--body-file", "docs/PROJ-1.md"]].concat());
@@ -530,12 +565,15 @@ fn an_attachment_that_is_not_what_the_list_says_is_not_saved() {
         assert_eq!(files(&home), [""; 0], "{words:?}");
     }
     let server = attached("a\nb.txt", 6, reply("hello"));
-    let out = save_attachment("other-attachment", &server, "a", "a.txt");
+    let out = save_attachment("other-attachment", &server, "a\nb.txt", "a.txt");
     failed(&out, 1, &["the attachment a b.txt was not saved"]);
     let server = attached("a.txt", 6, reply("hello\n"));
     let out = save_attachment("other-attachment", &server, "no.txt", "a.txt");
     failed(&out, 4, &["page 123 has no attachment \"no.txt\"", "read page attachments"]);
-    assert_eq!(server.lines().len(), 1);
+    // A server can take a blank name for none, and then gives any attachment.
+    let out = save_attachment("other-attachment", &server, "", "a.txt");
+    failed(&out, 4, &["page 123 has no attachment \"\""]);
+    assert_eq!(server.lines().len(), 2);
 }
 
 /// Users allow `atldc read` for good, and anyone who can write in the wiki chooses the content.
@@ -569,7 +607,7 @@ fn commented(description: Value, comments: Value) -> Server {
         "summary": "Build fails", "description": description, "environment": "Linux",
         "attachment": [{"id": "7", "filename": "b.png"}], "comment": {"total": total, "comments": comments}
     }});
-    Server::start(move |path, _| match path {
+    Server::jira(move |path| match path {
         "/secure/attachment/7/b.png" => Reply { body: PNG.into(), ..ok(Value::Null) },
         _ => ok(issue.clone()),
     })
@@ -617,7 +655,7 @@ Images not saved, as only attached SVG, PNG, JPEG, GIF, WebP and BMP files up to
     assert_eq!(read("a.b-comment-5.md"), "Two ![](b.png) ![](attachment:c.png)\n");
     assert_eq!(read("a.b-comment-12.md"), "Three\n");
     assert_eq!(files(&home.join("docs")), ["a.b-comment-12.md", "a.b-comment-5.md", "a.b.md", "b.png"]);
-    assert_eq!(server.lines().len(), 2, "an image is fetched once: {:?}", server.lines());
+    assert_eq!(server.lines().len(), 3, "an image is fetched once: {:?}", server.lines());
 }
 
 #[test]
@@ -650,7 +688,8 @@ fn an_issue_is_saved_with_all_comments_or_not_at_all() {
     fs::write(home.join("docs/a.b-comment-12.md"), "mine").expect("file");
     let server = commented(json!("One !b.png!"), json!([comment("5", "Two"), comment("12", "Three")]));
     failed(&run("comment-taken", &lab(&server), &ALL), 2, &["docs/a.b-comment-12.md exists already"]);
-    assert_eq!(server.lines().len(), 1, "no image is fetched before: {:?}", server.lines());
+    let is_image = |line: &String| line.contains("/secure/");
+    assert!(!server.lines().iter().any(is_image), "no image is fetched before: {:?}", server.lines());
     let server = commented(json!("One"), json!([comment("../../5", "Two")]));
     failed(&run("comment-taken", &lab(&server), &ALL), 1, &["comment without a valid id"]);
     assert_eq!(files(&home.join("docs")), ["a.b-comment-12.md"]);

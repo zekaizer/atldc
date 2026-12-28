@@ -91,12 +91,15 @@ fn is_gone(wiki: &str, place: usize, lost: &str) -> bool {
         ("link to a missing heading", is_link),
         ("link to a long heading", is_link),
     ];
+    // The server shows the name of the user in place of the text.
+    let is_user = is_link && after.contains("|~");
     // A language with one of these signs has no form in Markdown.
     let is_language = is_tag && before.to_ascii_lowercase().contains("{code:") && wiki.contains(['`', '\\', '&']);
     names.iter().any(|(name, fits)| *fits && lost.contains(name))
         || is_replaced("alt")
         || is_replaced("title")
         || is_language
+        || is_user
 }
 
 /// The second time that markup is written and read again gives the Markdown that the first one did.

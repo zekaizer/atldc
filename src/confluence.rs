@@ -1,18 +1,21 @@
-use std::collections::BTreeSet;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use dc_markup::{Converted, Files, Image, Macros, storage_to_markdown};
+use dc_markup::{
+    Body, Converted, Files, Image, Macros, NewMacro, USER_KEY, Users, callout_of, is_user, storage_to_markdown,
+};
 use percent_encoding::percent_decode_str;
 use serde_json::{Value, json};
 use url::Url;
 
 use crate::change::{self, Attachment, Contents, Old};
 use crate::http::{Client, Failure, Request, below};
-use crate::jira::{one_line, quote};
+use crate::jira::{MOST_USERS, cannot_mention, no_mention, one_line, quote};
 use crate::parts::Long;
 use crate::save::{self, Text};
 use crate::servers::Selected;
-use crate::theme;
+use crate::{attachments, theme};
 
 #[derive(Debug, PartialEq)]
 pub enum Page {
@@ -108,7 +111,29 @@ pub fn search_text(client: &Client<'_>, found: &Value, limit: u32) -> String {
 }
 
 pub fn show(client: &Client<'_>, page: &Page) -> Result<Value, Failure> {
-    find(client, page, "body.storage,version,space,ancestors,children.attachment")
+    find(client, page, "body.storage,version,space,ancestors,metadata.labels,children.attachment")
+}
+
+/// The page as it was at the version `number`. An old one has the status `historical`. It comes without a parent, labels
+/// and attachments, as those are of the present page.
+pub fn show_version(client: &Client<'_>, page: &Page, number: u32) -> Result<Value, Failure> {
+    let mut present = show(client, page)?;
+    if present["version"]["number"] == number {
+        return Ok(present);
+    }
+    let mut old = old_version(client, &text(&present["id"]), number)?;
+    // The links in the body need its key.
+    old["space"] = present["space"].take();
+    Ok(old)
+}
+
+/// The page `id` as it was at the version `number`, which is not the present one.
+pub fn old_version(client: &Client<'_>, id: &str, number: u32) -> Result<Value, Failure> {
+    let query = [("status", "historical"), ("version", &number.to_string()), ("expand", "body.storage,version")];
+    client.get(&["rest", "api", "content", id], &query, "id").map_err(|failure| {
+        let note = format!("page {id} has no version {number}; read page history lists those that it has");
+        if failure.status == Some(404) { failure.and(&note) } else { failure }
+    })
 }
 
 fn find(client: &Client<'_>, page: &Page, expand: &str) -> Result<Value, Failure> {
@@ -155,7 +180,29 @@ pub fn attachments(client: &Client<'_>, page: &Page) -> Result<(Value, Vec<Value
     Ok((page, attached))
 }
 
-fn all_attachments(client: &Client<'_>, page: &str) -> Result<Vec<Value>, Failure> {
+/// The page, without its body, and all its versions, the newest first.
+pub fn history(client: &Client<'_>, page: &Page) -> Result<(Value, Vec<Value>), Failure> {
+    let page = find(client, page, "space")?;
+    let versions = versions(client, &text(&page["id"]))?;
+    Ok((page, versions))
+}
+
+/// All versions of the page or attachment `id`, the newest first.
+pub fn versions(client: &Client<'_>, id: &str) -> Result<Vec<Value>, Failure> {
+    // Confluence 7.19 and 9.2 list them only here, and not below /rest/api.
+    client.all(&["rest", "experimental", "content", id, "version"], &[("limit", "100")], "results")
+}
+
+pub fn history_text(client: &Client<'_>, page: &Value, versions: &[Value]) -> Long {
+    let mut out = format!("Versions: {}, the newest first\nVERSION | MODIFIED | NOTE\n", versions.len());
+    for version in versions {
+        let note = version["message"].as_str().filter(|note| !note.is_empty()).unwrap_or("-");
+        out += &format!("{} | {} | {}\n", version["number"], modified(version), one_line(note));
+    }
+    Long { what: "list of versions", head: page_line(client, page), body: out, markdown: false }
+}
+
+pub fn all_attachments(client: &Client<'_>, page: &str) -> Result<Vec<Value>, Failure> {
     let path = ["rest", "api", "content", page, "child", "attachment"];
     client.all(&path, &[("limit", "100"), ("expand", "version")], "results")
 }
@@ -174,16 +221,34 @@ pub fn attachments_text(client: &Client<'_>, page: &Value, attached: &[Value]) -
     Long { what: "list of attachments", head: page_line(client, page), body: out, markdown: false }
 }
 
+/// The attachment `name` of the page. The server finds a name in any case, but only in the Unicode form that it has there.
+/// If the page has none of that, one with another form is the one that is meant.
+pub fn attachment(client: &Client<'_>, page: &str, name: &str) -> Result<Option<Value>, Failure> {
+    let path = ["rest", "api", "content", page, "child", "attachment"];
+    let mut found = client.get(&path, &[("filename", name), ("expand", "version")], "results")?;
+    // A blank name can count as none, and the server then gives any attachment.
+    let any_form = |name: &str| attachments::composed(name).to_lowercase();
+    let is_same = |found: &Value| found["title"].as_str().is_some_and(|title| any_form(title) == any_form(name));
+    let found = found["results"].get_mut(0).map(Value::take).filter(is_same);
+    // ASCII has one form.
+    if found.is_some() || name.is_ascii() {
+        return Ok(found);
+    }
+    Ok(all_attachments(client, page)?.into_iter().find(is_same))
+}
+
+/// As `attachment`, but fails if the page has none of this name.
+pub fn known_attachment(client: &Client<'_>, page: &str, name: &str) -> Result<Value, Failure> {
+    attachment(client, page, name)?.ok_or_else(|| {
+        let message = format!("page {page} has no attachment {name:?}; read page attachments lists what it has");
+        Failure::new(Failure::NOT_FOUND, message)
+    })
+}
+
 /// Writes the attachment `name` of the page to `file` as it is.
 pub fn save_attachment(client: &Client<'_>, page: &Page, name: &str, file: &Path) -> Result<String, Failure> {
     let page = page_id(Some(client), page)?;
-    let path = ["rest", "api", "content", &page, "child", "attachment"];
-    let found = client.get(&path, &[("filename", name), ("expand", "version")], "results")?;
-    let Some(found) = found["results"].get(0) else {
-        let message = format!("page {page} has no attachment {name:?}; read page attachments lists what it has");
-        return Err(Failure::new(Failure::NOT_FOUND, message));
-    };
-    // The server finds a name in any case.
+    let found = known_attachment(client, &page, name)?;
     let name = found["title"].as_str().unwrap_or(name);
     let size = found["extensions"]["fileSize"].as_u64().unwrap_or_default();
     let (url, name) = (attachment_file(client, &page, name), one_line(name));
@@ -214,40 +279,106 @@ pub fn show_comment(client: &Client<'_>, page: &Page, id: &str) -> Result<Value,
     Ok(found)
 }
 
-pub fn show_text(client: &Client<'_>, page: &Value, macros: &Macros) -> Long {
-    long("page", &head(client, page), client, page, macros)
+/// The users that bodies mention by their key. The server is asked for each of them once, and no more after a failure: that
+/// must not hide the body, and the next answer would be the same.
+pub struct Names<'a> {
+    client: Option<&'a Client<'a>>,
+    /// As the server gives them, by key. Null is one that it does not have.
+    users: RefCell<BTreeMap<String, Value>>,
+    pub failure: RefCell<Option<Failure>>,
+    mentioned: RefCell<BTreeSet<String>>,
 }
 
-pub fn comment_text(client: &Client<'_>, comment: &Value, macros: &Macros) -> Long {
-    long("comment", &comment_head(client, comment), client, comment, macros)
+impl<'a> Names<'a> {
+    /// `contents` are pages and comments, which name some users themselves. Without a client the others stay unknown.
+    pub fn new(client: Option<&'a Client<'a>>, contents: &[Value]) -> Self {
+        let users = contents.iter().flat_map(|content| [&content["version"]["by"], &content["history"]["createdBy"]]);
+        let users = users.filter_map(|user| Some((user["userKey"].as_str()?.to_owned(), user.clone()))).collect();
+        Self { client, users: RefCell::new(users), failure: RefCell::default(), mentioned: RefCell::default() }
+    }
+
+    pub fn name(&self, key: &str) -> Option<String> {
+        let known = self.users.borrow().get(key).cloned();
+        let found = match (known, self.client) {
+            (Some(user), _) => user,
+            (None, Some(client)) if self.failure.borrow().is_none() => {
+                let user = match client.get(&["rest", "api", "user"], &[("key", key)], "username") {
+                    Err(failure) if failure.status == Some(404) => Value::Null,
+                    Err(failure) => {
+                        self.failure.replace(Some(failure));
+                        return None;
+                    }
+                    Ok(user) => user,
+                };
+                self.users.borrow_mut().insert(key.to_owned(), user.clone());
+                user
+            }
+            _ => return None,
+        };
+        let name = found["username"].as_str()?;
+        self.mentioned.borrow_mut().insert(user(&found));
+        Some(name.to_owned())
+    }
+
+    /// Who the mentions are of, for the head, and why some have only a key.
+    fn text(&self) -> String {
+        let mentioned = self.mentioned.borrow().iter().cloned().collect::<Vec<_>>().join(", ");
+        let known = if mentioned.is_empty() { String::new() } else { format!("Mentioned: {mentioned}\n") };
+        let unknown = self.failure.borrow().as_ref().map_or(String::new(), |failure| {
+            format!("Mentioned by key, as the server gave no names: {}\n", one_line(&failure.message))
+        });
+        known + &unknown
+    }
 }
 
-fn long(what: &'static str, head: &str, client: &Client<'_>, content: &Value, macros: &Macros) -> Long {
-    let (format, body, markdown) = body(client, content, macros);
-    Long { what, head: format!("{head}\nBody ({format}):\n"), body: body + "\n", markdown }
+pub fn show_text(client: &Client<'_>, page: &Value, macros: &Macros, names: &Names<'_>) -> Long {
+    long("page", &head(client, page), client, page, macros, names)
+}
+
+pub fn comment_text(client: &Client<'_>, comment: &Value, macros: &Macros, names: &Names<'_>) -> Long {
+    long("comment", &comment_head(client, comment), client, comment, macros, names)
+}
+
+fn long(
+    what: &'static str,
+    head: &str,
+    client: &Client<'_>,
+    content: &Value,
+    macros: &Macros,
+    names: &Names<'_>,
+) -> Long {
+    let (format, body, markdown) = body(client, content, macros, names);
+    Long { what, head: format!("{head}{}\nBody ({format}):\n", names.text()), body: body + "\n", markdown }
 }
 
 /// What the text is, the text, and if it is Markdown.
-fn body(client: &Client<'_>, content: &Value, macros: &Macros) -> (String, String, bool) {
-    match markdown(client, content, &|_| None, macros) {
+fn body(client: &Client<'_>, content: &Value, macros: &Macros, names: &Names<'_>) -> (String, String, bool) {
+    match markdown(client, content, &|_| None, macros, &|key| names.name(key)) {
         Ok(markdown) => (save::format(&markdown), markdown.text, true),
         Err(e) => (format!("Confluence storage format; not converted: {e}"), stored(content).to_owned(), false),
     }
 }
 
-pub fn comments_text(client: &Client<'_>, page: &Value, comments: &[Value], macros: &Macros) -> Long {
+pub fn comments_text(
+    client: &Client<'_>,
+    page: &Value,
+    comments: &[Value],
+    macros: &Macros,
+    names: &Names<'_>,
+) -> Long {
     let rule = if comments.is_empty() { "" } else { ", every line of a body starts with >" };
-    let mut out = format!("Comments: {}{rule}\n", comments.len());
+    let mut out = String::new();
     for comment in comments {
-        let (format, body, _) = body(client, comment, macros);
+        let (format, body, _) = body(client, comment, macros, names);
         let (id, hash) = (text(&comment["id"]), crate::body_hash(stored(comment)));
         out += &format!("\n[{id}] {}, body hash {hash} ({format})\n{}\n", origin(comment), quote(&body));
     }
-    Long { what: "list of comments", head: page_line(client, page), body: out, markdown: true }
+    let body = format!("Comments: {}{rule}\n{}{out}", comments.len(), names.text());
+    Long { what: "list of comments", head: page_line(client, page), body, markdown: true }
 }
 
 /// Who made the comment, when, and on what.
-fn origin(comment: &Value) -> String {
+pub fn origin(comment: &Value) -> String {
     let (history, extensions) = (&comment["history"], &comment["extensions"]);
     let mut out = format!("{}, {}", user(&history["createdBy"]), text(&history["createdDate"]));
     if let Some(parent) = comment["ancestors"].as_array().and_then(|all| all.last()) {
@@ -276,17 +407,36 @@ fn comment_link(client: &Client<'_>, page: &str, id: &str) -> Url {
 }
 
 /// Writes the body to `file` and says what `show_text` says of the rest.
-pub fn save(client: &Client<'_>, page: &Value, file: &Path, macros: &Macros) -> Result<String, Failure> {
-    Ok(head(client, page) + &save_body(client, page, &text(&page["id"]), file, macros)?)
+pub fn save(
+    client: &Client<'_>,
+    page: &Value,
+    file: &Path,
+    macros: &Macros,
+    names: &Names<'_>,
+) -> Result<String, Failure> {
+    Ok(head(client, page) + &save_body(client, page, &text(&page["id"]), file, macros, names)?)
 }
 
-pub fn save_comment(client: &Client<'_>, comment: &Value, file: &Path, macros: &Macros) -> Result<String, Failure> {
+pub fn save_comment(
+    client: &Client<'_>,
+    comment: &Value,
+    file: &Path,
+    macros: &Macros,
+    names: &Names<'_>,
+) -> Result<String, Failure> {
     let page = text(&comment["container"]["id"]);
-    Ok(comment_head(client, comment) + &save_body(client, comment, &page, file, macros)?)
+    Ok(comment_head(client, comment) + &save_body(client, comment, &page, file, macros, names)?)
 }
 
 /// The images of `content` are attached to the page `id`.
-fn save_body(client: &Client<'_>, content: &Value, id: &str, file: &Path, macros: &Macros) -> Result<String, Failure> {
+fn save_body(
+    client: &Client<'_>,
+    content: &Value,
+    id: &str,
+    file: &Path,
+    macros: &Macros,
+    names: &Names<'_>,
+) -> Result<String, Failure> {
     let download = |name: &str| {
         // The server answers a request for an attachment that is not there as if the token were wrong.
         if !is_attached(client, id, name)? {
@@ -294,32 +444,37 @@ fn save_body(client: &Client<'_>, content: &Value, id: &str, file: &Path, macros
         }
         client.download(&attachment_file(client, id, name))
     };
-    let convert = Box::new(|image: Files<'_>| markdown(client, content, image, macros));
+    let convert = Box::new(|image: Files<'_>| markdown(client, content, image, macros, &|key| names.name(key)));
     let body = Text { what: "Body".to_owned(), file: file.to_owned(), convert };
-    save::save(file.parent().unwrap_or(Path::new("")), &[body], download)
+    let saved = save::save(file.parent().unwrap_or(Path::new("")), &[body], download)?;
+    Ok(names.text() + &saved)
+}
+
+/// What is in an attachment. `None` is one that is not there or that is too large.
+pub fn attachment_content(client: &Client<'_>, page: &str, name: &str) -> Result<Option<Vec<u8>>, Failure> {
+    if is_attached(client, page, name)? { client.download(&attachment_file(client, page, name)) } else { Ok(None) }
 }
 
 /// Where the file of an attachment is.
-fn attachment_file(client: &Client<'_>, page: &str, name: &str) -> Url {
+pub fn attachment_file(client: &Client<'_>, page: &str, name: &str) -> Url {
     let mut url = client.url(&["download", "attachments", page, name]);
     // Confluence 9.2 else compresses a JPEG again, with another result from time to time.
     url.set_query(Some("download=true"));
     url
 }
 
-fn stored(content: &Value) -> &str {
+pub fn stored(content: &Value) -> &str {
     content["body"]["storage"]["value"].as_str().unwrap_or("")
 }
 
-fn markdown(client: &Client<'_>, content: &Value, image: Files<'_>, macros: &Macros) -> Result<Converted, String> {
-    storage_to_markdown(
-        stored(content),
-        client.base,
-        content["space"]["key"].as_str().unwrap_or(""),
-        image,
-        macros,
-        &theme::MARKUP,
-    )
+fn markdown(
+    client: &Client<'_>,
+    content: &Value,
+    image: Files<'_>,
+    macros: &Macros,
+    users: Users<'_>,
+) -> Result<Converted, String> {
+    storage_to_markdown(stored(content), client.base, space_of(content), image, macros, users, &theme::MARKUP)
 }
 
 /// The title of the page and its URL.
@@ -328,12 +483,32 @@ fn page_line(client: &Client<'_>, page: &Value) -> String {
     format!("{}\n{url} (server {})\n\n", text(&page["title"]), client.server)
 }
 
+pub fn id_and_title(page: &Value) -> String {
+    format!("{} {}", text(&page["id"]), text(&page["title"]))
+}
+
+/// The page that `page` is below.
+pub fn parent(page: &Value) -> Option<String> {
+    let parent = page["ancestors"].as_array()?.last()?;
+    Some(id_and_title(parent))
+}
+
+/// The labels of the page, without those that only this user sees.
+pub fn labels(page: &Value) -> Vec<String> {
+    let all = page["metadata"]["labels"]["results"].as_array().into_iter().flatten();
+    all.filter(|label| label["prefix"] != "my").map(|label| text(&label["name"])).collect()
+}
+
 fn head(client: &Client<'_>, page: &Value) -> String {
     let space = &page["space"];
     let mut out = format!("{}Id: {}\n", page_line(client, page), text(&page["id"]));
     out += &format!("Space: {} ({})\n", text(&space["key"]), text(&space["name"]));
-    if let Some(parent) = page["ancestors"].as_array().and_then(|all| all.last()) {
-        out += &format!("Parent: {} {}\n", text(&parent["id"]), text(&parent["title"]));
+    if let Some(parent) = parent(page) {
+        out += &format!("Parent: {parent}\n");
+    }
+    let labels = labels(page);
+    if !labels.is_empty() {
+        out += &format!("Labels: {}\n", labels.join(", "));
     }
     out += &version(page);
     // The server gives the first of them only.
@@ -348,22 +523,33 @@ fn head(client: &Client<'_>, page: &Value) -> String {
     out
 }
 
+/// An old version has no hash here: a change takes only that of the present body.
 fn version(content: &Value) -> String {
-    let (version, hash) = (&content["version"], crate::body_hash(stored(content)));
-    format!("Version: {}, {}\nBody hash: {hash}\n", version["number"], modified(version))
+    let version = &content["version"];
+    let hash = if content["status"] == "historical" {
+        format!(
+            "Not the present version. page restore {} --version {} brings its body back, with the body hash that read page \
+             show prints without --version",
+            text(&content["id"]),
+            version["number"]
+        )
+    } else {
+        format!("Body hash: {}", crate::body_hash(stored(content)))
+    };
+    format!("Version: {}, {}\n{hash}\n", version["number"], modified(version))
 }
 
 /// When the version was made, and by whom.
-fn modified(version: &Value) -> String {
+pub fn modified(version: &Value) -> String {
     format!("{}, {}", text(&version["when"]), user(&version["by"]))
 }
 
-fn user(user: &Value) -> String {
+pub fn user(user: &Value) -> String {
     format!("{} ({})", text(&user["displayName"]), text(&user["username"]))
 }
 
 /// What a browser shows the page at.
-fn page_link(client: &Client<'_>, id: &str) -> Url {
+pub fn page_link(client: &Client<'_>, id: &str) -> Url {
     let mut url = client.url(&["pages", "viewpage.action"]);
     url.query_pairs_mut().append_pair("pageId", id);
     url
@@ -380,18 +566,23 @@ pub fn page_id(client: Option<&Client<'_>>, page: &Page) -> Result<String, Failu
     }
 }
 
-/// As `page_id`, for the parent of a new page in `space`. The server answers a parent in another space with a 500 that
-/// gives no reason.
+/// As `page_id`, for the parent of a new page in `space`.
 pub fn parent_id(client: Option<&Client<'_>>, page: &Page, space: &str) -> Result<String, Failure> {
     let Some(client) = client else { return page_id(None, page) };
     let found = find(client, page, "space")?;
-    let (id, own) = (text(&found["id"]), text(&found["space"]["key"]));
-    if own.to_lowercase() != space.to_lowercase() {
-        return Err(Failure::refused(format!(
-            "the parent {id} is in space {own}, so the new page cannot be in {space}"
-        )));
+    refuse_other_space(&found, space)?;
+    Ok(text(&found["id"]))
+}
+
+/// Refuses `parent` for a page in `space` if it is in another one. The server answers that with a 500 that gives no
+/// reason.
+pub fn refuse_other_space(parent: &Value, space: &str) -> Result<(), Failure> {
+    let (id, own) = (text(&parent["id"]), text(&parent["space"]["key"]));
+    if own.to_lowercase() == space.to_lowercase() {
+        return Ok(());
     }
-    Ok(id)
+    let message = format!("the parent {id} is in space {own}, and a page in space {space} cannot be below it");
+    Err(Failure::refused(message))
 }
 
 pub fn create(base: &Url, space: &str, title: &str, parent: Option<&str>, body: &str) -> Request {
@@ -402,30 +593,54 @@ pub fn create(base: &Url, space: &str, title: &str, parent: Option<&str>, body: 
     Request::post(below(base, &["rest", "api", "content"]), page)
 }
 
-pub fn comment(base: &Url, page: &str, body: &str) -> Request {
-    let comment = json!({"type": "comment", "container": {"id": page, "type": "page"}, "body": storage(body)});
+/// A comment on the page, or an answer to the one in `answered`, which is on this page too.
+pub fn comment(base: &Url, page: &str, answered: Option<&Value>, body: &str) -> Request {
+    let mut comment = json!({"type": "comment", "container": {"id": page, "type": "page"}, "body": storage(body)});
+    if let Some(answered) = answered {
+        comment["ancestors"] = json!([{"id": answered["id"]}]);
+    }
     Request::post(below(base, &["rest", "api", "content"]), comment)
 }
 
-/// The page as it is, for a change of it.
-pub fn old_page(client: &Client<'_>, page: &Page, macros: &Macros) -> Result<(Value, Old), Failure> {
-    let found = find(client, page, "body.storage,version,space")?;
+/// As `find`, but for a page or a blog post only: a comment has an id too.
+pub fn find_page(client: &Client<'_>, page: &Page, expand: &str) -> Result<Value, Failure> {
+    let found = find(client, page, expand)?;
     let (id, kind) = (text(&found["id"]), text(&found["type"]));
     if !["page", "blogpost"].contains(&kind.as_str()) {
         return Err(Failure::new(Failure::NOT_FOUND, format!("{id} is no page; its type is {kind}")));
     }
+    Ok(found)
+}
+
+/// What a change calls the page.
+pub fn name(page: &Value) -> String {
+    format!("{} {}", text(&page["type"]), id_and_title(page))
+}
+
+/// The id of the page and what a message calls it, for a change that leaves its body alone.
+pub fn named(client: &Client<'_>, page: &Page) -> Result<(String, String), Failure> {
+    let found = find_page(client, page, "space")?;
+    Ok((text(&found["id"]), name(&found)))
+}
+
+/// The page as it is, for a change of it. What is lost and who is new depend on the new text.
+pub fn old_page(client: &Client<'_>, page: &Page) -> Result<(Value, Old), Failure> {
+    let found = find_page(client, page, "body.storage,version,space")?;
     let old = Old {
-        name: format!("{kind} {id} {}", text(&found["title"])),
-        url: page_link(client, &id),
+        name: name(&found),
+        url: page_link(client, &text(&found["id"])),
         body: stored(&found).to_owned(),
         format: change::STORAGE,
-        loss: loss(client, &found, macros),
+        loss: None,
+        removed: None,
+        broken_links: BTreeSet::new(),
+        users: BTreeSet::new(),
     };
     Ok((found, old))
 }
 
 /// As `old_page`, for a comment.
-pub fn old_comment(client: &Client<'_>, page: &Page, id: &str, macros: &Macros) -> Result<(Value, Old), Failure> {
+pub fn old_comment(client: &Client<'_>, page: &Page, id: &str) -> Result<(Value, Old), Failure> {
     let found = show_comment(client, page, id)?;
     let page = text(&found["container"]["id"]);
     let old = Old {
@@ -433,26 +648,29 @@ pub fn old_comment(client: &Client<'_>, page: &Page, id: &str, macros: &Macros) 
         url: comment_link(client, &page, id),
         body: stored(&found).to_owned(),
         format: change::STORAGE,
-        loss: loss(client, &found, macros),
+        loss: None,
+        removed: None,
+        broken_links: BTreeSet::new(),
+        users: BTreeSet::new(),
     };
     Ok((found, old))
 }
 
-/// What Markdown cannot hold of the body.
-fn loss(client: &Client<'_>, content: &Value, macros: &Macros) -> Option<String> {
-    match markdown(client, content, &|_| None, macros) {
-        Ok(markdown) => (!markdown.lost.is_empty()).then(|| markdown.lost.to_string()),
-        Err(e) => Some(format!("all of it, as it is not converted: {e}")),
-    }
+/// The next version of `old`, which is a page or a comment. The server keeps the body and the parent if none is given.
+pub fn next_version(base: &Url, old: &Value) -> Request {
+    let next = old["version"]["number"].as_u64().unwrap_or_default() + 1;
+    let new = json!({"type": old["type"], "title": old["title"], "version": {"number": next}});
+    Request::put(url_of(base, old), new)
 }
 
-/// Replaces the body of `old`, which is a page or a comment. A page keeps its parent if none is given.
-pub fn update(base: &Url, old: &Value, body: &str) -> Request {
-    let next = old["version"]["number"].as_u64().unwrap_or_default() + 1;
-    let new = json!({
-        "type": old["type"], "title": old["title"], "version": {"number": next}, "body": storage(body)
-    });
-    Request::put(url_of(base, old), new)
+/// Replaces the body of `old`, which is a page or a comment. The history of a page shows the note.
+pub fn update(base: &Url, old: &Value, body: &str, note: Option<&str>) -> Request {
+    let mut put = next_version(base, old);
+    put.body["body"] = storage(body);
+    if let Some(note) = note {
+        put.body["version"]["message"] = json!(note);
+    }
+    put
 }
 
 /// What is attached to the page that `content` is or is a comment on, and its body and those of its comments.
@@ -479,22 +697,38 @@ pub fn page_of(content: &Value) -> &str {
     page["id"].as_str().unwrap_or("-")
 }
 
+/// The key of the space that the page or comment is in.
+pub fn space_of(content: &Value) -> &str {
+    content["space"]["key"].as_str().unwrap_or("")
+}
+
 /// Where a change of the page or comment goes.
 pub fn url_of(base: &Url, content: &Value) -> Url {
     page_url(base, &text(&content["id"]))
 }
 
-/// Refuses if the server lacks one of the macros in `used`. It would take a body with it all the same and show a
-/// placeholder, and the next edit of the page in a browser loses the code.
-pub fn refuse_unknown(client: &Client<'_>, server: &Selected<'_>, used: &BTreeSet<String>) -> Result<(), Failure> {
+/// Refuses if the server lacks something that `body` is to have. It would take the body all the same.
+pub fn refuse_unknown(client: &Client<'_>, server: &Selected<'_>, body: &Body) -> Result<(), Failure> {
+    refuse_unknown_blocks(client, server, &body.macros)?;
+    refuse_unknown_macros(client, server.confluence_macros, &body.new_macros)?;
+    refuse_unknown_users(client, &body.users)
+}
+
+/// Whether the server has this macro. In place of one that it does not have, a page shows a placeholder.
+fn has_macro(client: &Client<'_>, name: &str) -> Result<bool, Failure> {
+    let escaped = name.replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;");
+    let empty = format!("<ac:structured-macro ac:name=\"{escaped}\" />");
+    let question = json!({"value": empty, "representation": "storage"});
+    let path = ["rest", "api", "contentbody", "convert", "view"];
+    let shown = client.question(&path, &question, "value").map_err(|failure| failure.and("nothing was sent"))?;
+    // Any other answer comes from the macro, also an error, such as that it needs a body.
+    Ok(shown["value"].as_str().is_none_or(|html| !html.contains("wysiwyg-unknown-macro")))
+}
+
+/// For the macros of code blocks. The next edit of the page in a browser loses the code of one that is not there.
+fn refuse_unknown_blocks(client: &Client<'_>, server: &Selected<'_>, used: &BTreeSet<String>) -> Result<(), Failure> {
     for (language, name) in server.confluence_macros.iter().filter(|(_, name)| used.contains(*name)) {
-        let escaped = name.replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;");
-        let empty = format!("<ac:structured-macro ac:name=\"{escaped}\" />");
-        let question = json!({"value": empty, "representation": "storage"});
-        let path = ["rest", "api", "contentbody", "convert", "view"];
-        let shown = client.question(&path, &question, "value").map_err(|failure| failure.and("nothing was sent"))?;
-        // Any other answer comes from the macro, also an error, such as that it needs a body.
-        if shown["value"].as_str().is_some_and(|html| html.contains("wysiwyg-unknown-macro")) {
+        if !has_macro(client, name)? {
             let config = server.config.display();
             return Err(Failure::refused(format!(
                 "server {} has no macro {name}, which confluence_macros in {config} names for {language} blocks; \
@@ -506,10 +740,142 @@ pub fn refuse_unknown(client: &Client<'_>, server: &Selected<'_>, used: &BTreeSe
     Ok(())
 }
 
-/// Refuses a title that the space has already: only publishing would fail, and leave the draft behind.
-pub fn refuse_taken(client: &Client<'_>, space: &str, title: &str) -> Result<(), Failure> {
+/// Parameters that the Jira macro of Confluence writes itself, but that its description does not name.
+const OF_JIRA: [&str; 4] = ["columns", "columnIds", "maximumIssues", "count"];
+
+/// For the macros of the notation, by what the macro browser of the editor says of each. Atlassian does not document that
+/// for Confluence Data Center. It has nothing for the second name of a macro, so that one only has to be there.
+fn refuse_unknown_macros(client: &Client<'_>, blocks: &Macros, used: &[NewMacro]) -> Result<(), Failure> {
+    let mut forms: BTreeMap<&str, Value> = BTreeMap::new();
+    let mut problems: Vec<String> = Vec::new();
+    for new in used {
+        let name = &*new.shown.name;
+        if !forms.contains_key(name) {
+            let path = ["plugins", "macrobrowser", "browse-macros-details.action"];
+            let mut found = match client.any(&path, &[("id", name)]) {
+                Err(failure) if failure.status == Some(404) => Value::Null,
+                found => found.map_err(|failure| failure.and("nothing was sent"))?,
+            };
+            forms.insert(name, found["details"]["formDetails"].take());
+        }
+        let form = &forms[name];
+        let found = if !form.is_null() {
+            macro_problems(new, form, blocks)
+        } else if new.before.is_none() && !has_macro(client, name)? {
+            vec![format!("server {} has no macro {name}", client.server)]
+        } else {
+            Vec::new()
+        };
+        for problem in found {
+            if !problems.contains(&problem) {
+                problems.push(problem);
+            }
+        }
+    }
+    if problems.is_empty() {
+        return Ok(());
+    }
+    Err(Failure::refused(format!("{}; \\[macro \u{2026}] stays text; nothing was sent", problems.join("; "))))
+}
+
+/// What `form`, the description of a macro, says against the use of it. It calls parameters required that no page needs.
+fn macro_problems(new: &NewMacro, form: &Value, blocks: &Macros) -> Vec<String> {
+    let NewMacro { shown, before } = new;
+    let name = &*shown.name;
+    if before.is_none() && matches!(form["body"]["bodyType"].as_str(), Some("RICH_TEXT" | "PLAIN_TEXT")) {
+        let block = blocks.iter().find(|(_, known)| *known == name);
+        let way = match (callout_of(name), block) {
+            (Some(callout), _) => format!(" (> [!{callout}] makes it)"),
+            (_, Some((language, _))) => format!(" (a {language} code block makes it)"),
+            _ if name == "code" => " (a code block makes it)".to_owned(),
+            _ => String::new(),
+        };
+        return vec![format!("the macro {name} needs a body{way}")];
+    }
+    let known = form["parameters"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let more: &[&str] = if name == "jira" { &OF_JIRA } else { &[] };
+    let problem = |(key, value): &(String, String)| {
+        let is_other_name =
+            |known: &Value| known["aliases"].as_array().is_some_and(|all| all.iter().any(|it| it == key));
+        let Some(parameter) = known.iter().find(|known| known["name"] == **key || is_other_name(known)) else {
+            if more.contains(&&**key) || before.iter().flatten().any(|known| known == key) {
+                return None;
+            }
+            let names = known.iter().map(|known| text(&known["name"])).chain(more.iter().map(|&name| name.to_owned()));
+            let names: Vec<_> = names.filter(|name| !name.is_empty()).collect();
+            let has = if !names.is_empty() {
+                names.join(", ")
+            } else if known.is_empty() {
+                "none".to_owned()
+            } else {
+                "one without a name".to_owned()
+            };
+            return Some(format!("the macro {name} has no parameter {key} (it has {has})"));
+        };
+        let kind = match parameter["type"]["name"].as_str().unwrap_or_default() {
+            "confluence-content" => Some("a page"),
+            "spacekey" => Some("a space"),
+            "username" => Some("a user"),
+            "attachment" | "full_attachment" => Some("an attachment"),
+            "url" => Some("an address"),
+            _ => None,
+        };
+        // The server stores an element for these, and fails with a text in its place.
+        if let Some(kind) = kind {
+            let what = format!("the parameter {key} of the macro {name} is {kind}");
+            return Some(format!("{what}, which [macro \u{2026}] cannot name"));
+        }
+        let values = parameter["enumValues"].as_array()?;
+        let mut parts = if parameter["multiple"] == true { value.split(',').collect() } else { vec![&**value] };
+        parts.retain(|part| !values.iter().any(|value| value == part.trim()));
+        let known = || values.iter().map(text).collect::<Vec<_>>().join(", ");
+        (!parts.is_empty()).then(|| format!("the macro {name} does not take {key}={value} (it takes {})", known()))
+    };
+    shown.parameters.iter().filter_map(problem).collect()
+}
+
+/// Refuses if the server lacks one of the users that a body is to mention: it would take the body and tell nobody. `read`
+/// gives a key where the server does not give the name, so for a key only the answer that nobody has it is a reason.
+fn refuse_unknown_users<'a>(client: &Client<'_>, users: impl IntoIterator<Item = &'a String>) -> Result<(), Failure> {
+    for name in users {
+        if let Some(key) = name.strip_prefix(USER_KEY).filter(|_| is_user(name)) {
+            let found = client.get(&["rest", "api", "user"], &[("key", key)], "username");
+            if found.is_err_and(|failure| failure.status == Some(404)) {
+                let (server, no_mention) = (client.server, no_mention(name));
+                return Err(Failure::refused(format!(
+                    "server {server} has no user with the key {key:?}; {no_mention}; nothing was sent"
+                )));
+            }
+            continue;
+        }
+        let found = client.get(&["rest", "api", "user"], &[("username", name)], "username").map_err(|failure| {
+            if failure.status != Some(404) {
+                return failure.and("nothing was sent");
+            }
+            // These could end the text in the query, and the search does not look at signs.
+            let words = name.replace(['"', '\\'], " ");
+            let query = [("cql", &*format!("user.fullname ~ \"{words}\"")), ("limit", MOST_USERS)];
+            // The refusal holds without those that match, so it does not depend on the search. Atlassian does not
+            // document that one for Confluence Data Center.
+            let found = client.get(&["rest", "api", "search"], &query, "results").unwrap_or_default();
+            let found = found["results"].as_array().into_iter().flatten().map(|found| user(&found["user"]));
+            let found = found.collect::<Vec<_>>().join(", ");
+            let found = if found.is_empty() { found } else { format!("; users that match: {found}") };
+            let (server, no_mention) = (client.server, no_mention(name));
+            Failure::refused(format!("server {server} has no user {name:?}{found}; {no_mention}; nothing was sent"))
+        })?;
+        if !is_user(name) {
+            let (problem, key) = (cannot_mention(name), text(&found["userKey"]));
+            return Err(Failure::refused(format!("{problem}; [~{USER_KEY}{key}] does; nothing was sent")));
+        }
+    }
+    Ok(())
+}
+
+/// Refuses a title that the space has already for another page than `own`.
+pub fn refuse_taken(client: &Client<'_>, space: &str, title: &str, own: &Value) -> Result<(), Failure> {
     let found = client.get(&["rest", "api", "content"], &[("spaceKey", space), ("title", title)], "results")?;
-    match found["results"].get(0) {
+    match found["results"].as_array().and_then(|all| all.iter().find(|page| page["id"] != *own)) {
         None => Ok(()),
         Some(page) => {
             let id = text(&page["id"]);
@@ -578,7 +944,7 @@ pub fn made_text(kind: &str, made: &Value) -> String {
     format!("{kind} {} {}\n{url}", text(&made["id"]), text(&made["title"]))
 }
 
-fn text(value: &Value) -> String {
+pub fn text(value: &Value) -> String {
     one_line(value.as_str().unwrap_or("-"))
 }
 
@@ -590,8 +956,9 @@ mod tests {
     fn a_page_link_of_a_body_can_be_read() {
         let base = Url::parse("https://wiki.example.com/c").expect("URL");
         let link = "<ac:link><ri:page ri:content-title=\"a+b/c? #1%\" /></ac:link>";
-        let text =
-            storage_to_markdown(link, &base, "DEV", &|_| None, &Macros::new(), &theme::MARKUP).expect("Markdown").text;
+        let text = storage_to_markdown(link, &base, "DEV", &|_| None, &Macros::new(), &|_| None, &theme::MARKUP)
+            .expect("Markdown")
+            .text;
         let url = text.split_once("](").and_then(|(_, rest)| rest.strip_suffix(')')).expect("link");
         assert_eq!(page(url, &base).ok(), Some(Page::Titled { space: "DEV".into(), title: "a+b/c? #1%".into() }));
     }

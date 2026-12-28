@@ -1,24 +1,33 @@
+mod attachments;
 mod change;
 mod cli;
 mod confluence;
+mod copy;
+mod fields;
+mod history;
 mod http;
 mod jira;
+mod links;
 mod mermaid;
+mod pages;
 mod parts;
 mod save;
 mod servers;
 mod theme;
 mod token;
+mod worklog;
 
 use std::fmt::Write as _;
 use std::io::{ErrorKind, Write};
 use std::process::ExitCode;
+use std::slice::from_ref;
 
 use clap::Parser;
 use dc_markup::Macros;
 use serde_json::{Value, json};
 
 use cli::{Cli, Grade, Read, ReadIssue, ReadPage};
+use confluence::Names;
 use http::{Client, Failure};
 use parts::Output;
 use servers::Config;
@@ -55,11 +64,13 @@ fn run(cli: Cli) -> Result<Output, Failure> {
 
 fn read(command: &Read, client: &Client<'_>, macros: &Macros, json: bool) -> Result<Output, Failure> {
     let whole = |text| Ok(Output { text, note: None });
+    // JSON has the keys of the users, and not the text that needs their names.
+    let asked = (!json).then_some(client);
     let (response, shown) = match command {
         Read::Issue(ReadIssue::Show { issue, fields, with_comments, cut, .. }) => {
             let key = jira::key(issue)?;
             cut.save.as_deref().map_or(Ok(()), save::check)?;
-            let found = jira::show(client, &key)?;
+            let found = jira::show_with_web_links(client, &key, fields)?;
             jira::refuse_unknown(&found, fields)?;
             let shown = match &cut.save {
                 Some(file) => whole(jira::save(client, &found, fields, file, *with_comments)?),
@@ -77,9 +88,31 @@ fn read(command: &Read, client: &Client<'_>, macros: &Macros, json: bool) -> Res
             };
             (found, shown)
         }
-        Read::Issue(ReadIssue::Search { query, paging, .. }) => {
-            let found = jira::search(client, query, paging.limit)?;
-            let shown = whole(jira::search_text(client, &found, paging.limit));
+        Read::Issue(ReadIssue::Attachments { issue, parts, .. }) => {
+            let found = jira::attached(client, &jira::key(issue)?)?;
+            let shown = parts::choose(&jira::attachments_text(client, &found), parts.part.as_ref());
+            (json!(jira::by_age(&found)), shown)
+        }
+        Read::Issue(ReadIssue::Attachment { issue, name, save, .. }) => {
+            let key = jira::key(issue)?;
+            save::check_original(save)?;
+            (Value::Null, whole(jira::save_attachment(client, &key, name, save)?))
+        }
+        Read::Issue(ReadIssue::History { issue, parts, .. }) => {
+            let found = history::get(client, &jira::key(issue)?)?;
+            let shown = parts::choose(&history::show(client, &found), parts.part.as_ref());
+            (found, shown)
+        }
+        Read::Issue(ReadIssue::Worklog { issue, parts, .. }) => {
+            let key = jira::key(issue)?;
+            let found = worklog::get(client, &key)?;
+            let shown = parts::choose(&worklog::show(client, &key, &found)?, parts.part.as_ref());
+            (found, shown)
+        }
+        Read::Issue(ReadIssue::Search { query, fields, paging, .. }) => {
+            let columns = jira::columns(client, fields)?;
+            let found = jira::search(client, query, paging.limit, &columns)?;
+            let shown = whole(jira::search_text(client, &found, paging.limit, &columns));
             (found, shown)
         }
         Read::Issue(ReadIssue::Fields { project, kind, .. }) => {
@@ -87,15 +120,25 @@ fn read(command: &Read, client: &Client<'_>, macros: &Macros, json: bool) -> Res
             let shown = whole(jira::new_fields_text(client, project, kind, &found));
             (found, shown)
         }
-        Read::Page(ReadPage::Show { page, cut, .. }) => {
+        Read::Page(ReadPage::Show { page, version, cut, .. }) => {
             let page = confluence::page(page, client.base)?;
             cut.save.as_deref().map_or(Ok(()), save::check)?;
-            let found = confluence::show(client, &page)?;
+            let found = match version {
+                Some(number) => confluence::show_version(client, &page, *number)?,
+                None => confluence::show(client, &page)?,
+            };
+            let names = Names::new(asked, from_ref(&found));
             let shown = match &cut.save {
-                Some(file) => whole(confluence::save(client, &found, file, macros)?),
-                None => parts::choose(&confluence::show_text(client, &found, macros), cut.parts.part.as_ref()),
+                Some(file) => whole(confluence::save(client, &found, file, macros, &names)?),
+                None => parts::choose(&confluence::show_text(client, &found, macros, &names), cut.parts.part.as_ref()),
             };
             (found, shown)
+        }
+        Read::Page(ReadPage::History { page, parts, .. }) => {
+            let page = confluence::page(page, client.base)?;
+            let (page, found) = confluence::history(client, &page)?;
+            let shown = parts::choose(&confluence::history_text(client, &page, &found), parts.part.as_ref());
+            (Value::Array(found), shown)
         }
         Read::Page(ReadPage::Attachments { page, parts, .. }) => {
             let page = confluence::page(page, client.base)?;
@@ -111,16 +154,21 @@ fn read(command: &Read, client: &Client<'_>, macros: &Macros, json: bool) -> Res
         Read::Page(ReadPage::Comments { page, parts, .. }) => {
             let page = confluence::page(page, client.base)?;
             let (page, found) = confluence::comments(client, &page)?;
-            let shown = parts::choose(&confluence::comments_text(client, &page, &found, macros), parts.part.as_ref());
+            let names = Names::new(asked, &found);
+            let text = confluence::comments_text(client, &page, &found, macros, &names);
+            let shown = parts::choose(&text, parts.part.as_ref());
             (Value::Array(found), shown)
         }
         Read::Page(ReadPage::Comment { page, comment, cut, .. }) => {
             let page = confluence::page(page, client.base)?;
             cut.save.as_deref().map_or(Ok(()), save::check)?;
             let found = confluence::show_comment(client, &page, comment)?;
+            let names = Names::new(asked, from_ref(&found));
             let shown = match &cut.save {
-                Some(file) => whole(confluence::save_comment(client, &found, file, macros)?),
-                None => parts::choose(&confluence::comment_text(client, &found, macros), cut.parts.part.as_ref()),
+                Some(file) => whole(confluence::save_comment(client, &found, file, macros, &names)?),
+                None => {
+                    parts::choose(&confluence::comment_text(client, &found, macros, &names), cut.parts.part.as_ref())
+                }
             };
             (found, shown)
         }

@@ -82,7 +82,7 @@ fn an_image_of_pixels_is_attached_by_its_content() {
                     .expect("storage format");
             let [image] = &got.images[..] else { panic!("{path}: {} images", got.images.len()) };
             assert!(image.name.starts_with("a-") && image.name.ends_with(&format!(".{ending}")), "{}", image.name);
-            assert_eq!((image.media_type, &image.content[..]), (media_type, content));
+            assert_eq!((&*image.media_type, &image.content[..]), (media_type, content));
             // Only an SVG can have no size of its own.
             let width = match (width, ending) {
                 ("", "svg") => " ac:width=\"300\"",
@@ -178,7 +178,8 @@ fn a_drawing_is_twice_as_large_as_it_is_shown() {
 
             // The page and the file give the block, and the file alone the image in its size.
             let read = |_: &str| Some(File { path: name.clone(), content });
-            let back = storage_to_markdown(&got.text, &base, "DEV", &read, &Macros::new(), theme).expect("Markdown");
+            let back = storage_to_markdown(&got.text, &base, "DEV", &read, &Macros::new(), &|_| None, theme)
+                .expect("Markdown");
             assert_eq!((&*back.text, &*back.lost.to_string()), (block, ""), "{attributes}");
             let image = format!("a ![]({name})");
             let again = markdown_to_storage(&image, &|_| Some(content.clone()), &|_| None, &Macros::new(), theme);
@@ -359,8 +360,9 @@ fn the_stylesheet_of_an_svg_is_lost() {
 /// The Markdown of a body, and the body that this Markdown gives.
 fn again(storage: &str) -> (String, String) {
     let base = Url::parse("https://wiki.example.com").expect("URL");
-    let markdown =
-        storage_to_markdown(storage, &base, "DEV", &|_| None, &Macros::new(), &UNSTYLED).expect(storage).text;
+    let markdown = storage_to_markdown(storage, &base, "DEV", &|_| None, &Macros::new(), &|_| None, &UNSTYLED)
+        .expect(storage)
+        .text;
     let body =
         markdown_to_storage(&markdown, &|_| None, &|_| None, &Macros::new(), &UNSTYLED).expect("storage format").text;
     (markdown, body)
@@ -377,7 +379,8 @@ fn inline_code_has_the_style_of_the_theme() {
         let write =
             |theme| markdown_to_storage(markdown, &|_| None, &|_| None, &Macros::new(), theme).expect("storage format");
         let read = |storage: &str| {
-            let got = storage_to_markdown(storage, &base, "DEV", &|_| None, &Macros::new(), &THEME).expect(storage);
+            let got = storage_to_markdown(storage, &base, "DEV", &|_| None, &Macros::new(), &|_| None, &THEME)
+                .expect(storage);
             (got.text, got.lost.to_string())
         };
         let (plain, themed) = (write(&UNSTYLED), write(&THEME));
@@ -387,6 +390,33 @@ fn inline_code_has_the_style_of_the_theme() {
         assert_eq!(read(&themed.text), read(&plain.text), "{name}: {}", themed.text);
     }
     assert!(styled > 10, "only {styled} codes have a style");
+}
+
+/// Without the colour of normal text the page looks the same.
+#[test]
+fn the_colour_of_normal_text_is_no_loss() {
+    let base = Url::parse("https://wiki.example.com").expect("URL");
+    for (style, lost) in [
+        ("color: var(--ds-text,#333333);", ""),
+        ("Color : VAR( --ds-text , #707070 )", ""),
+        ("color: var(--ds-text)", ""),
+        ("color: rgb(0,0,0);", ""),
+        ("color: black;", ""),
+        ("color: rgb(51, 51, 51);", ""),
+        ("color: #172B4D;", ""),
+        ("color: var(--ds-text-subtle,#44546f);", "colour"),
+        ("color: var(--ds-text-accent-gray,#44546f);", "colour"),
+        ("color: rgb(112,112,112);", "colour"),
+        ("color: rgb(0,0,1);", "colour"),
+        ("background-color: var(--ds-text,#172b4d);", "colour"),
+        ("color: rgb(0,0,0); background-color: rgb(0,0,0);", "colour"),
+        ("color: var(--ds-text,#172b4d); font-size: 9px;", "text size"),
+    ] {
+        let storage = format!("<p>a <span style=\"{style}\">b</span></p>");
+        let got = storage_to_markdown(&storage, &base, "DEV", &|_| None, &Macros::new(), &|_| None, &THEME)
+            .expect("Markdown");
+        assert_eq!((got.text.as_str(), got.lost.to_string().as_str()), ("a b", lost), "{style}");
+    }
 }
 
 #[test]
@@ -401,7 +431,8 @@ fn a_highlight_is_a_style_of_the_theme() {
     ] {
         let got = markdown_to_storage(markdown, &|_| None, &|_| None, &Macros::new(), &THEME).expect("storage format");
         assert_eq!((got.text, got.lost.to_string()), (storage.clone(), String::new()), "{markdown}");
-        let back = storage_to_markdown(&storage, &base, "DEV", &|_| None, &Macros::new(), &THEME).expect("Markdown");
+        let back = storage_to_markdown(&storage, &base, "DEV", &|_| None, &Macros::new(), &|_| None, &THEME)
+            .expect("Markdown");
         assert_eq!((back.text.as_str(), back.lost.to_string().as_str()), (markdown, ""), "{storage}");
     }
 }
@@ -553,7 +584,8 @@ fn a_relative_url_does_not_become_a_file() {
         ("<img src=\"file:///private/plan.svg\" />", "[image file:///private/plan.svg]"),
         ("<img src=\"C:\\private\\plan.svg\" />", "[image C:\\private\\plan.svg]"),
     ] {
-        let read = storage_to_markdown(image, &base, "DEV", &|_| None, &Macros::new(), &UNSTYLED).expect("Markdown");
+        let read = storage_to_markdown(image, &base, "DEV", &|_| None, &Macros::new(), &|_| None, &UNSTYLED)
+            .expect("Markdown");
         assert_eq!(read.text, markdown);
         let written = markdown_to_storage(&read.text, &|_| Some("<svg/>".into()), &|_| None, &Macros::new(), &UNSTYLED)
             .expect("storage format");
@@ -869,7 +901,7 @@ const PLAIN: &[&str] = &[
     "'a'",
     "가_나_다",
     "{a}",
-    "[macro toc]",
+    "[macro a b]",
     "x^2",
     "file.name_a_b.txt",
 ];
@@ -884,6 +916,10 @@ fn text_has_no_backslash_that_it_does_not_need() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+const TOC: &str = "<ac:structured-macro ac:name=\"toc\" />";
+const KIM: &str = "<ac:link><ri:user ri:username=\"kim\" /></ac:link>";
+const LINK: &str = "<a href=\"https://x.y/\">https://x.y/</a>";
+
 /// What gets a backslash, and where.
 #[test]
 fn a_backslash_is_before_what_starts_a_mark() {
@@ -893,7 +929,31 @@ fn a_backslash_is_before_what_starts_a_mark() {
         ("<p>__init__.py</p>", r"\_\_init__.py"),
         ("<p>[a](b)</p>", r"[a\](b)"),
         ("<p>![x](../a.svg)</p>", r"![x\](../a.svg)"),
-        ("<p>[macro toc](b)</p>", r"[macro toc\](b)"),
+        ("<p>[macro toc](b)</p>", r"\[macro toc\](b)"),
+        (
+            "<p>[macro toc] [macro toc](b c) [macro toc: a=b, c=d]</p>",
+            r"\[macro toc] \[macro toc](b c) \[macro toc: a=b, c=d]",
+        ),
+        // Behind a real one, only what would make a link of it.
+        (&format!("<p>{TOC}(b) {TOC}(b c)</p>"), "[macro toc](b) [macro toc](b c)"),
+        (&format!("<p>{TOC}(#b) {TOC}(#b c)</p>"), r"[macro toc]\(#b) [macro toc](#b c)"),
+        (
+            &format!("<p>{TOC}({LINK}) {TOC}({LINK} b) {TOC}(b {LINK})</p>"),
+            r"[macro toc]\(https://x.y/) [macro toc](https://x.y/ b) [macro toc](b https://x.y/)",
+        ),
+        // Without the link of the second one, the first has the end of one.
+        (&format!("<p>{KIM}(#b{KIM}(#c)</p>"), r"[~kim]\(#b[~kim]\(#c)"),
+        (
+            "<p>[macro toc: a] [macro toc: a=`] [macro toc: a=&lt;b&gt;] [macro toc</p>",
+            "[macro toc: a] [macro toc: a=`] [macro toc: a=\\<b>] [macro toc",
+        ),
+        // The backslash in it would make it one.
+        (
+            "<p>[macro toc: a=[macro b][c]] [macro toc: a=[~b]] [macro toc: a=[b](c)]] d</p>",
+            r"[macro toc: a=\[macro b][c]] \[macro toc: a=\[~b]] \[macro toc: a=[b\](c)]] d",
+        ),
+        ("<p>[macro toc: a=<b>b</b>]</p>", r"\[macro toc: a=**b**]"),
+        ("<p>[macro toc: a=<a href=\"https://x.y/\">b</a>]</p>", "[macro toc: a=[b](https://x.y/)]"),
         ("<p># a</p>", r"\# a"),
         ("<p>1. a</p>", r"1\. a"),
         ("<p>2026. 9. 1</p>", r"2026\. 9. 1"),
@@ -1116,7 +1176,8 @@ const ELEMENTS: &[&str] = &[
     "u",
     "ul",
 ];
-const MACROS: &[&str] = &["anchor", "code", "expand", "info", "note", "panel", "tip", "warning"];
+/// `[macro a]` is one of `PIECES`.
+const MACROS: &[&str] = &["a", "anchor", "code", "expand", "info", "note", "panel", "tip", "warning"];
 const PIECES: &[&str] = &[
     "\n",
     "\n\n",
@@ -1213,9 +1274,16 @@ fn no_page_names_a_local_file() {
         "<img src=\"../a.svg\" /><ac:image><ri:url ri:value=\"../a.svg\" /></ac:image>![y](../a.svg)".to_owned(),
     ];
     for body in bodies {
-        let markdown =
-            storage_to_markdown(&format!("<p>{body}</p>"), &base, "DEV", &|_| None, &Macros::new(), &UNSTYLED)
-                .expect("Markdown");
+        let markdown = storage_to_markdown(
+            &format!("<p>{body}</p>"),
+            &base,
+            "DEV",
+            &|_| None,
+            &Macros::new(),
+            &|_| None,
+            &UNSTYLED,
+        )
+        .expect("Markdown");
         let got = markdown_to_storage(
             &markdown.text,
             &|path| panic!("{body} gives {:?}, which has {path}", markdown.text),
@@ -1236,7 +1304,7 @@ fn check(markdown: &str) {
     let Body { text: body, lost, images, .. } = got;
     let base = Url::parse("https://wiki.example.com").expect("URL");
     assert!(
-        storage_to_markdown(&body, &base, "DEV", &|_| None, &Macros::new(), &UNSTYLED).is_ok(),
+        storage_to_markdown(&body, &base, "DEV", &|_| None, &Macros::new(), &|_| None, &UNSTYLED).is_ok(),
         "{markdown:?} gives {body}"
     );
     let images: Vec<_> =
@@ -1259,7 +1327,8 @@ fn check(markdown: &str) {
         let name = tag.trim_start_matches('/').split([' ', '/']).next().unwrap_or_default();
         assert!(ELEMENTS.contains(&name), "{markdown:?} gives <{tag}>");
         if let Some(attributes) = tag.strip_prefix("ac:structured-macro ") {
-            let name = attributes.strip_prefix("ac:name=\"").and_then(|name| name.strip_suffix('"'));
+            let name = attributes.strip_prefix("ac:name=\"").and_then(|name| name.strip_suffix(['"', '/']));
+            let name = name.map(|name| name.trim_end_matches("\" "));
             assert!(name.is_some_and(|name| MACROS.contains(&name)), "{markdown:?} gives <{tag}>");
         }
         rest = after;
@@ -1459,6 +1528,8 @@ fn a_long_page_is_read_in_no_longer_than_its_length() {
         "<br />",
         "<br /><br />",
         "<u>*</u>",
+        "[~a](#b",
+        "<ac:link><ri:user ri:username=\"a\" /></ac:link>(#b)",
         "<strong>*</strong>",
         "<strong>a</strong> ",
         "<em>a</em>",
@@ -1481,7 +1552,8 @@ fn a_long_page_is_read_in_no_longer_than_its_length() {
                 let storage = format!("<p>{}&gt;)</p>", part.repeat(200_000 / part.len()));
                 let time = time(|| {
                     assert!(
-                        storage_to_markdown(&storage, base, "DEV", &|_| None, &Macros::new(), &UNSTYLED).is_ok(),
+                        storage_to_markdown(&storage, base, "DEV", &|_| None, &Macros::new(), &|_| None, &UNSTYLED)
+                            .is_ok(),
                         "{part}"
                     )
                 });

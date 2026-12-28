@@ -37,7 +37,7 @@ else, the source came out as a code block without a language, below the name of 
 5. **Two languages cannot have the same macro**, as `read` could not tell which it is, and none can have
    `code`, which shows the blocks of every language.
 6. **`write` first asks the server for each macro in the body.** If one is missing it sends nothing, no image
-   and no draft either, and ends with the exit code 2.
+   and no draft either, and ends with the exit code 2. ADR 18 asks for more where a macro has parameters.
 7. **`dc-markup` gets the table from its caller** and knows neither an app nor the config.
 
 ## Consequences

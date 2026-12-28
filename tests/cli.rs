@@ -97,7 +97,11 @@ const READS: &[&[&str]] = &[
     &["read", "issue", "show", "PROJ-123", "--fields", "Status,Assignee"],
     &["read", "issue", "comment", "PROJ-123", "10100", "--save", "c.md"],
     &["read", "page", "comments", "123456", "--part", "2"],
+    &["read", "issue", "attachments", "PROJ-123", "--json"],
+    &["read", "issue", "attachment", "PROJ-123", "a b.pdf", "--save", "b.pdf"],
     &["read", "page", "attachments", "123456"],
+    &["read", "page", "history", "123456"],
+    &["read", "page", "show", "123456", "--version", "3", "--save", "old.md"],
     &["read", "page", "attachment", "123456", "a b.pdf", "--save", "b.pdf"],
     &["read", "issue", "show", "PROJ-123", "--save", "c.md", "--with-comments"],
     &["read", "page", "comment", "123456", "778", "--part", "all"],
@@ -106,17 +110,33 @@ const WRITES: &[&[&str]] = &[
     &["issue", "create", "--project", "OPS", "--type", "Bug", "--title", "Login fails", "--body-file", "note.md"],
     &["issue", "create", "--project", "OPS", "--type", "Bug", "--title", "Login fails"],
     &["issue", "create", "--project", "OPS", "--type", "Bug", "--title", "Login fails", "--fields-file", "f.json"],
+    &["issue", "create", "--project", "OPS", "--type", "Sub-task", "--title", "Write tests", "--parent", "OPS-7"],
+    &["issue", "create", "--project", "OPS", "--type", "Bug", "--title", "Login fails", "--set", "Priority=High"],
     &["issue", "comment", "PROJ-123", "--body-file", "-"],
     &["page", "create", "--space", "DEV", "--title", "Notes", "--parent", "123456", "--body-file", "note.md"],
     &["page", "comment", "123456", "--body-file", "note.md"],
+    &["page", "comment", "123456", "--body-file", "note.md", "--reply-to", "778"],
     &["issue", "update", "PROJ-123", "--body-file", "note.md", "--body-hash", "x"],
     &["issue", "update-comment", "PROJ-123", "10100", "--body-file", "note.md", "--body-hash", "x", "--allow-loss"],
     &["page", "update", "123456", "--body-file", "note.md", "--body-hash", "x"],
+    &["page", "update", "123456", "--body-file", "note.md", "--body-hash", "x", "--note", "Ports"],
     &["page", "update-comment", "123456", "778", "--body-file", "note.md", "--body-hash", "x"],
+    &["page", "copy", "123456", "--title", "New", "--space", "DEV", "--parent", "1234", "--allow-loss"],
+    &["page", "rename", "123456", "--title", "New"],
+    &["page", "move", "123456", "--parent", "1234"],
+    &["page", "label", "123456", "--add", "a, b", "--add", "c", "--remove", "d"],
+    &["issue", "attach", "PROJ-123", "note.md", "f.json"],
+    &["page", "attach", "123456", "note.md", "--new-version"],
+    &["issue", "link", "PROJ-123", "is blocked by", "PROJ-7"],
+    &["issue", "unlink", "PROJ-123", "blocks", "PROJ-7"],
+    &["issue", "link-url", "PROJ-123", "https://wiki.example.com/x/1", "--title", "Notes"],
+    &["issue", "unlink-url", "PROJ-123", "https://wiki.example.com/x/1"],
     &["issue", "delete", "PROJ-123", "--body-hash", "x"],
     &["issue", "delete-comment", "PROJ-123", "10100", "--body-hash", "x"],
     &["page", "delete", "123456", "--body-hash", "x"],
     &["page", "delete-comment", "123456", "778", "--body-hash", "x"],
+    &["issue", "delete-attachment", "PROJ-123", "a b.pdf"],
+    &["page", "delete-attachment", "123456", "a b.pdf"],
     &["issue", "delete-unused-images", "PROJ-123"],
     &["page", "delete-unused-images", "123456"],
 ];
@@ -146,8 +166,13 @@ fn refuses_other_shapes() {
         &["write", "page", "comment", "123456", "--body-file", "note.md", "--dry-run"],
         &["write", "page", "comment", "123456"],
         &["write", "page", "update", "123456", "--body-file", "note.md"],
+        &["write", "issue", "attach", "PROJ-123"],
+        &["write", "issue", "attach", "PROJ-123", "note.md", "--new-version"],
+        &["write", "page", "attach", "123456", "--new-version"],
+        &["write", "page", "delete-attachment", "123456"],
         &["write", "page", "delete", "123456"],
         &["write", "page", "delete", "123456", "778", "--body-hash", "x"],
+        &["write", "issue", "link", "PROJ-123", "PROJ-7"],
         &["r", "issue", "show", "PROJ-123"],
         &["read", "issue", "show", "PROJ-123", "--serv", "lab"],
         &["read", "page", "show", "1", "--part", "2", "--json"],
@@ -155,12 +180,29 @@ fn refuses_other_shapes() {
         &["read", "issue", "show", "PROJ-123", "--fields", "Status", "--json"],
         &["read", "page", "comments", "123456", "--save", "c.md"],
         &["read", "page", "attachments", "123456", "--save", "files"],
+        &["read", "issue", "attachments", "PROJ-123", "--save", "files"],
+        &["read", "issue", "attachment", "PROJ-123", "a.pdf"],
+        &["read", "issue", "attachment", "PROJ-123", "a.pdf", "--save", "a.pdf", "--json"],
         &["read", "page", "attachment", "123456", "a.pdf"],
         &["read", "page", "attachment", "123456", "--save", "a.pdf"],
         &["read", "page", "attachment", "123456", "a.pdf", "--save", "a.pdf", "--json"],
         &["read", "issue", "show", "PROJ-123", "--with-comments"],
         &["read", "page", "show", "123456", "--save", "c.md", "--with-comments"],
         &["read", "issue", "comment", "PROJ-123"],
+        &["write", "page", "label", "123456"],
+        &[
+            "write",
+            "page",
+            "update-comment",
+            "123456",
+            "7",
+            "--body-file",
+            "note.md",
+            "--body-hash",
+            "x",
+            "--note",
+            "a",
+        ],
     ];
     for args in cases {
         refused(&atldc("shapes", Some(ONE), args), &["Usage: atldc"]);
@@ -255,6 +297,42 @@ fn a_url_and_another_server_are_refused() {
     reaches(&atldc("clash", Some(TWO), &["read", "page", "show", url, "--server", "lab"]), "lab");
 }
 
+/// The key alone would be an issue of the same name on the other server.
+#[test]
+fn all_issues_of_a_call_are_on_one_server() {
+    let edit = |issues: &[&str]| {
+        atldc("several", Some(TWO), &[&["preview", "issue", "edit"], issues, &["--set", "Priority=High"]].concat())
+    };
+    let (lab, corp) = ("https://jira.lab.example.com/browse/PROJ-1", "https://jira.corp.example.com/browse/PROJ-2");
+    reaches(&edit(&["PROJ-3", lab]), "lab");
+    refused(&edit(&[lab, corp]), &[corp, "is on server corp, not on lab"]);
+    refused(&edit(&[lab, "https://jira.other.example.com/browse/PROJ-2"]), &["no registered Jira server"]);
+    for place in ["--before", "--after"] {
+        let rank = atldc("several", Some(TWO), &["preview", "issue", "rank", lab, place, corp]);
+        refused(&rank, &[corp, "is on server corp, not on lab"]);
+    }
+}
+
+#[test]
+fn a_parent_url_names_the_server_of_a_new_issue() {
+    let parent = "https://jira.lab.example.com/browse/OPS-7";
+    let args =
+        ["preview", "issue", "create", "--project", "OPS", "--type", "Sub-task", "--title", "T", "--parent", parent];
+    reaches(&atldc("issue-parent", Some(TWO), &args), "lab");
+    refused(&atldc("issue-parent", Some(TWO), &[&args[..], &["--server", "corp"]].concat()), &["lab", "corp"]);
+}
+
+#[test]
+fn both_issues_of_a_link_are_on_one_server() {
+    let link =
+        |issue: &str, other: &str| atldc("link", Some(TWO), &["preview", "issue", "link", issue, "blocks", other]);
+    let (lab, corp) = ("https://jira.lab.example.com/browse/PROJ-7", "https://jira.corp.example.com/browse/PROJ-7");
+    reaches(&link("PROJ-123", lab), "lab");
+    reaches(&link(corp, "PROJ-123"), "corp");
+    refused(&link(lab, corp), &["PROJ-7 is on server corp, not on lab"]);
+    refused(&link("PROJ-123", "PROJ-7"), &["--server", "corp", "lab"]);
+}
+
 #[test]
 fn a_parent_url_names_the_server_of_a_new_page() {
     let parent = "https://wiki.lab.example.com/pages/viewpage.action?pageId=123456";
@@ -262,6 +340,21 @@ fn a_parent_url_names_the_server_of_a_new_page() {
         ["write", "page", "create", "--space", "DEV", "--title", "T", "--body-file", "note.md", "--parent", parent];
     reaches(&atldc("parent", Some(TWO), &args), "lab");
     refused(&atldc("parent", Some(TWO), &[&args[..], &["--server", "corp"]].concat()), &["lab", "corp"]);
+}
+
+#[test]
+fn a_page_and_its_new_parent_are_on_one_server() {
+    let url = |server: &str| format!("https://wiki.{server}.example.com/pages/viewpage.action?pageId=5");
+    let corp = url("corp").replace("/pages", "/confluence/pages");
+    for command in [&["move"][..], &["copy", "--title", "New"]] {
+        let below = |page: &str, parent: &str| {
+            atldc("move", Some(TWO), &[&["preview", "page"], command, &[page, "--parent", parent]].concat())
+        };
+        reaches(&below(&url("lab"), "5"), "lab");
+        reaches(&below("5", &url("lab")), "lab");
+        refused(&below(&url("lab"), &corp), &[&format!("{corp} is on server corp, not on lab")]);
+        refused(&below("5", "6"), &["--server"]);
+    }
 }
 
 #[test]
@@ -291,11 +384,14 @@ fn a_server_deletes_only_if_its_config_allows_it() {
         &["issue", "delete-comment", "PROJ-1", "5"],
         &["page", "delete", "1"],
         &["page", "delete-comment", "1", "5"],
+        &["issue", "delete-attachment", "PROJ-1", "a.pdf"],
+        &["page", "delete-attachment", "1", "a.pdf"],
         &["issue", "delete-unused-images", "PROJ-1"],
         &["page", "delete-unused-images", "1"],
     ] {
         let call = |config: &str, grade: &str, server: &str| {
-            let hash: &[&str] = if command[1] == "delete-unused-images" { &[] } else { &["--body-hash", "x"] };
+            let has_body = !["delete-unused-images", "delete-attachment"].contains(&command[1]);
+            let hash: &[&str] = if has_body { &["--body-hash", "x"] } else { &[] };
             let args = [&[grade], command, hash, &["--server", server]].concat();
             atldc("allow-delete", Some(config), &args)
         };
