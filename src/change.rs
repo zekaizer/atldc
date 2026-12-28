@@ -824,7 +824,7 @@ impl Printer<'_> {
         };
         let text = match (answer, self.json) {
             (None, true) => {
-                let images = images.iter().map(|image| match image.media_type {
+                let images = images.iter().map(|image| match &*image.media_type {
                     "image/svg+xml" => json!({"name": image.name, "content": String::from_utf8_lossy(&image.content)}),
                     _ => json!({"name": image.name, "bytes": image.content.len()}),
                 });

@@ -32,7 +32,7 @@ fn read_one(path: &Path) -> Result<Image, Failure> {
         )));
     };
     // The servers choose the kind by the name then.
-    let media_type = "application/octet-stream";
+    let media_type = "application/octet-stream".into();
     Ok(Image { name: name.to_owned(), media_type, content: fs::read(path).map_err(unread)? })
 }
 

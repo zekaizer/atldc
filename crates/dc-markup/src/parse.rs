@@ -1285,7 +1285,7 @@ impl Parser<'_> {
         let images = &mut self.images;
         let name = self.image_names.entry(drawing.hash).or_insert_with(|| {
             let Drawing { name, media_type, content, .. } = drawing;
-            images.push(Image { name: name.clone(), media_type, content: content.clone() });
+            images.push(Image { name: name.clone(), media_type: (*media_type).into(), content: content.clone() });
             drawing.name.clone()
         });
         name.clone()

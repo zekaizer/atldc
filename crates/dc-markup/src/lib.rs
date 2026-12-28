@@ -19,6 +19,7 @@ mod wiki;
 mod wiki_read;
 mod words;
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -85,7 +86,7 @@ pub struct Body {
 pub struct Image {
     pub name: String,
     /// `image/svg+xml`, for example.
-    pub media_type: &'static str,
+    pub media_type: Cow<'static, str>,
     pub content: Vec<u8>,
 }
 

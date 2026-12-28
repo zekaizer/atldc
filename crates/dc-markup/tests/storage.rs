@@ -82,7 +82,7 @@ fn an_image_of_pixels_is_attached_by_its_content() {
                     .expect("storage format");
             let [image] = &got.images[..] else { panic!("{path}: {} images", got.images.len()) };
             assert!(image.name.starts_with("a-") && image.name.ends_with(&format!(".{ending}")), "{}", image.name);
-            assert_eq!((image.media_type, &image.content[..]), (media_type, content));
+            assert_eq!((&*image.media_type, &image.content[..]), (media_type, content));
             // Only an SVG can have no size of its own.
             let width = match (width, ending) {
                 ("", "svg") => " ac:width=\"300\"",
