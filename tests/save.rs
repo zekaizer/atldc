@@ -405,7 +405,7 @@ fn the_description_of_an_issue_is_saved() {
             "comment": {"total": 2, "comments": [{"id": "1", "body": "first"}, {"id": "2", "body": "second"}]}
         }
     });
-    let server = Server::start(move |path, _| match path {
+    let server = Server::jira(move |path| match path {
         _ if path.starts_with("/rest/api/2/issue/PROJ-1?") => ok(issue.clone()),
         "/secure/attachment/10/a%2Bb.svg" => Reply { body: SVG.into(), ..ok(Value::Null) },
         "/secure/attachment/7/b.png" => Reply { body: PNG.into(), ..ok(Value::Null) },
@@ -434,7 +434,7 @@ Images not saved, as only attached SVG, PNG, JPEG, GIF, WebP and BMP files up to
     assert_eq!(fs::read_to_string(home.join("docs/PROJ-1.md")).expect("Markdown"), markdown);
     assert_eq!(files(&home.join("docs")), ["PROJ-1.md", "a+b.svg", "b.png"]);
     assert_eq!(fs::read(home.join("docs/b.png")).expect("image"), PNG);
-    assert_eq!(server.lines().len(), 3, "{:?}", server.lines());
+    assert_eq!(server.lines().len(), 4, "{:?}", server.lines());
 
     let args = ["preview", "issue", "create", "--project", "PROJ", "--type", "Task", "--title", "N"];
     let sent = run("issue", &lab(&server), &[&args[..], &["--body-file", "docs/PROJ-1.md"]].concat());
@@ -591,7 +591,7 @@ fn commented(description: Value, comments: Value) -> Server {
         "summary": "Build fails", "description": description, "environment": "Linux",
         "attachment": [{"id": "7", "filename": "b.png"}], "comment": {"total": total, "comments": comments}
     }});
-    Server::start(move |path, _| match path {
+    Server::jira(move |path| match path {
         "/secure/attachment/7/b.png" => Reply { body: PNG.into(), ..ok(Value::Null) },
         _ => ok(issue.clone()),
     })
@@ -639,7 +639,7 @@ Images not saved, as only attached SVG, PNG, JPEG, GIF, WebP and BMP files up to
     assert_eq!(read("a.b-comment-5.md"), "Two ![](b.png) ![](attachment:c.png)\n");
     assert_eq!(read("a.b-comment-12.md"), "Three\n");
     assert_eq!(files(&home.join("docs")), ["a.b-comment-12.md", "a.b-comment-5.md", "a.b.md", "b.png"]);
-    assert_eq!(server.lines().len(), 2, "an image is fetched once: {:?}", server.lines());
+    assert_eq!(server.lines().len(), 3, "an image is fetched once: {:?}", server.lines());
 }
 
 #[test]
@@ -672,7 +672,8 @@ fn an_issue_is_saved_with_all_comments_or_not_at_all() {
     fs::write(home.join("docs/a.b-comment-12.md"), "mine").expect("file");
     let server = commented(json!("One !b.png!"), json!([comment("5", "Two"), comment("12", "Three")]));
     failed(&run("comment-taken", &lab(&server), &ALL), 2, &["docs/a.b-comment-12.md exists already"]);
-    assert_eq!(server.lines().len(), 1, "no image is fetched before: {:?}", server.lines());
+    let is_image = |line: &String| line.contains("/secure/");
+    assert!(!server.lines().iter().any(is_image), "no image is fetched before: {:?}", server.lines());
     let server = commented(json!("One"), json!([comment("../../5", "Two")]));
     failed(&run("comment-taken", &lab(&server), &ALL), 1, &["comment without a valid id"]);
     assert_eq!(files(&home.join("docs")), ["a.b-comment-12.md"]);

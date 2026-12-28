@@ -83,6 +83,7 @@ impl Bodies {
                 ok(json!({"results": all.collect::<Vec<_>>(), "_links": {}}))
             }
             "GET /rest/api/2/issue/PROJ-1/comment/10100" => ok(comment),
+            "GET /rest/api/2/issue/PROJ-1/remotelink" => ok(json!([])),
             "GET /rest/api/2/issue/PROJ-1" => ok(json!({"key": "PROJ-1", "names": {}, "fields": {
                 "summary": "Login fails", "description": self.issue, "attachment": attached,
                 "comment": {"total": 1, "comments": [comment]}}})),

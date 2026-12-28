@@ -118,6 +118,28 @@ pub fn show(client: &Client<'_>, key: &str) -> Result<Value, Failure> {
     client.get(&["rest", "api", "2", "issue", key], &[("expand", "names,schema,transitions")], "key")
 }
 
+/// The issue `key` with its links to web pages. In Jira these are no field, but `read` shows them as one.
+pub fn show_with_web_links(client: &Client<'_>, key: &str) -> Result<Value, Failure> {
+    let mut issue = show(client, key)?;
+    // An issue that was moved has another key than the one that was asked for.
+    let links = web_links(client, &text(&issue["key"])).or_else(|failure| match failure.status {
+        // The issue is there, so the server has links turned off.
+        Some(403) => Ok(Value::String(failure.message)),
+        _ => Err(failure),
+    })?;
+    issue["names"][WEB_LINKS] = json!("Web Links");
+    issue["fields"][WEB_LINKS] = links;
+    Ok(issue)
+}
+
+/// The name that the REST API has for them.
+const WEB_LINKS: &str = "remotelink";
+
+/// The links of the issue `key` to web pages.
+pub fn web_links(client: &Client<'_>, key: &str) -> Result<Value, Failure> {
+    client.any(&["rest", "api", "2", "issue", key, WEB_LINKS], &[])
+}
+
 /// Shown elsewhere in the text, or of no use in it.
 const APART: [&str; 13] = [
     "summary",
@@ -800,6 +822,11 @@ fn object(value: &Value) -> Option<String> {
         if value[issue].is_object() {
             return Some(format!("{} {}", value["type"][direction].as_str()?, object(&value[issue])?));
         }
+    }
+    if let Some(url) = value["object"]["url"].as_str() {
+        let title = value["object"]["title"].as_str().filter(|title| *title != url);
+        let before: String = [text("relationship"), title].iter().flatten().map(|part| format!("{part} ")).collect();
+        return Some(format!("{before}<{url}>"));
     }
     if let Some(shown) = text("displayName") {
         return Some(text("name").map_or(shown.to_owned(), |name| format!("{shown} ({name})")));

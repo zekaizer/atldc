@@ -217,10 +217,14 @@ fn issue_show_prints_fields_description_and_comments() {
     let mut found = issue();
     found["transitions"] = json!([{"id": "21", "name": "in progress", "to": {"name": "In Progress"}},
                                   {"id": "31", "name": "Close issue", "to": {"name": "Done"}}]);
-    let server = Server::start(move |_, _| ok(found.clone()));
+    let links = json!([
+        {"id": 1, "object": {"url": "https://ci.example.com/job/77", "title": "Build 77"}},
+        {"id": 2, "relationship": "mentioned in", "object": {"url": "https://wiki.example.com/x/1", "title": "Page"}}]);
+    let server = Server::start(move |path, _| ok(if path.ends_with("/remotelink") { &links } else { &found }.clone()));
     let out = run("issue-show", &lab(&server), &["read", "issue", "show", "PROJ-1"]);
     done(&out);
-    assert_eq!(server.lines(), ["GET /rest/api/2/issue/PROJ-1?expand=names%2Cschema%2Ctransitions"]);
+    let lines = ["PROJ-1?expand=names%2Cschema%2Ctransitions", "PROJ-1/remotelink"];
+    assert_eq!(server.lines(), lines.map(|line| format!("GET /rest/api/2/issue/{line}")));
     let expected = format!(
         "PROJ-1 Login fails
 {}/browse/PROJ-1 (server lab)
@@ -237,6 +241,7 @@ Odd: (only in --json)
 Sprint: Sprint 1, a (CLOSED), Sprint 2 (ACTIVE)
 Sub-Tasks: PROJ-5 Write tests (Open), PROJ-6 Tell users (Done)
 Team: Core
+Web Links: Build 77 <https://ci.example.com/job/77>, mentioned in Page <https://wiki.example.com/x/1>
 
 Description (Markdown; simplified: colour; --json has the original, but no write takes it):
 > ## Steps
@@ -265,6 +270,51 @@ Comments: 1, every line of a body starts with >
     assert_eq!(out.stdout, expected);
 }
 
+/// The issue PROJ-1, which has the answer `links` for its links to web pages.
+fn with_web_links(links: impl Fn() -> Reply + Send + 'static) -> Server {
+    Server::start(move |path, _| if path.ends_with("/remotelink") { links() } else { ok(issue()) })
+}
+
+#[test]
+fn links_to_web_pages_are_a_field() {
+    let links = json!([{"id": 1, "object": {"url": "https://ci.example.com/job/77", "title": "Build 77"}}]);
+    let expected = links.clone();
+    let server = with_web_links(move || ok(links.clone()));
+    let show = |server: &Server, options: &[&str]| {
+        run("web-links", &lab(server), &[&["read", "issue", "show", "PROJ-1"], options].concat())
+    };
+    let out = show(&server, &["--fields", "Web Links"]);
+    done(&out);
+    let line = "\nBody hash: ab261b6891894d15\nWeb Links: Build 77 <https://ci.example.com/job/77>\n\n";
+    assert!(out.stdout.contains(line), "{}", out.stdout);
+    let found = common::json_of(&show(&server, &["--json"]));
+    assert_eq!(found["response"]["fields"]["remotelink"], expected);
+
+    let out = show(&with_web_links(|| ok(json!([]))), &[]);
+    done(&out);
+    assert!(!out.stdout.contains("Web Links"), "{}", out.stdout);
+
+    // An issue that was moved has another key in the answer.
+    let server = with_web_links(|| ok(json!([])));
+    done(&run("web-links", &lab(&server), &["read", "issue", "show", "OLD-7"]));
+    assert_eq!(server.lines()[1], "GET /rest/api/2/issue/PROJ-1/remotelink");
+}
+
+/// Jira answers with 403 if an administrator has turned links off.
+#[test]
+fn an_issue_is_shown_without_its_web_links_if_the_server_refuses_them() {
+    let off = json!({"errorMessages": ["Issue linking is currently disabled."], "errors": {}});
+    let server = with_web_links(move || status(403, off.clone()));
+    let out = run("no-web-links", &lab(&server), &["read", "issue", "show", "PROJ-1"]);
+    done(&out);
+    let line = "\nWeb Links: server lab answered 403: Issue linking is currently disabled.\n";
+    assert!(out.stdout.contains(line), "{}", out.stdout);
+
+    let server = with_web_links(|| status(500, json!({"errorMessages": ["Busy"]})));
+    let out = run("no-web-links", &lab(&server), &["read", "issue", "show", "PROJ-1"]);
+    failed(&out, 1, &["server lab answered 500: Busy"]);
+}
+
 #[test]
 fn only_the_named_fields_are_shown() {
     let server = Server::start(|_, _| ok(issue()));
@@ -289,8 +339,7 @@ fn times_are_shown_in_hours_and_minutes() {
                        "aggregatetimespent": "Σ Time Spent", "customfield_1": "Points"});
     let fields = json!({"timespent": 5400, "timeestimate": 0, "timeoriginalestimate": 172_800, "aggregatetimespent": 6,
                         "customfield_1": 5400});
-    let server =
-        Server::start(move |_, _| ok(json!({"key": "PROJ-1", "names": names, "schema": {}, "fields": fields})));
+    let server = Server::jira(move |_| ok(json!({"key": "PROJ-1", "names": names, "schema": {}, "fields": fields})));
     let out = run("times", &lab(&server), &["read", "issue", "show", "PROJ-1"]);
     done(&out);
     let expected =
@@ -300,7 +349,7 @@ fn times_are_shown_in_hours_and_minutes() {
 
 #[test]
 fn an_issue_url_gives_its_key() {
-    let server = Server::start(|_, _| ok(issue()));
+    let server = Server::jira(|_| ok(issue()));
     for path in [
         "/browse/PROJ-1",
         "/browse/PROJ-1?focusedCommentId=5&page=x#comment-5",
@@ -308,11 +357,7 @@ fn an_issue_url_gives_its_key() {
         "/secure/RapidBoard.jspa?rapidView=3&selectedIssue=PROJ-1",
     ] {
         done(&run("issue-url", &lab(&server), &["read", "issue", "show", &format!("{}{path}", server.url)]));
-        assert_eq!(
-            server.lines().last().expect("request"),
-            "GET /rest/api/2/issue/PROJ-1?expand=names%2Cschema%2Ctransitions",
-            "{path}"
-        );
+        assert_eq!(server.lines().last().expect("request"), "GET /rest/api/2/issue/PROJ-1/remotelink", "{path}");
     }
 }
 
@@ -787,7 +832,7 @@ fn a_text_does_not_pass_for_a_comment() {
         let comments =
             json!([{"id": "7", "author": author, "created": "2026-12-25T10:00:00.000+0900", "body": comment}]);
         let fields = json!({"summary": "a", "description": description, "comment": {"comments": comments}});
-        let server = Server::start(move |_, _| ok(json!({"key": "PROJ-1", "fields": fields})));
+        let server = Server::jira(move |_| ok(json!({"key": "PROJ-1", "fields": fields})));
         let out = run("forged", &lab(&server), &["read", "issue", "show", "PROJ-1"]);
         done(&out);
         out.stdout.split_once("\n\n").expect("head").1.to_owned()
@@ -828,7 +873,7 @@ fn a_short_value_is_one_line() {
     });
     let found = json!({"key": "PROJ-1", "names": {"labels": "Labels", "status": "Status", "customfield_1": "Release"}, "fields": fields});
     let issue = found.clone();
-    let server = Server::start(move |path, _| match path.contains("/search") {
+    let server = Server::jira(move |path| match path.contains("/search") {
         true => ok(json!({"total": 1, "issues": [found]})),
         false => ok(issue.clone()),
     });
@@ -1349,7 +1394,8 @@ fn a_rate_limit_is_waited_out_a_few_times() {
     let server =
         Server::start(move |_, before| if before < 2 { busy().header("Retry-After", "0") } else { ok(issue()) });
     done(&run("retry", &lab(&server), &["read", "issue", "show", "PROJ-1"]));
-    assert_eq!(server.lines().len(), 3);
+    // The last one is for the links to web pages.
+    assert_eq!(server.lines().len(), 4);
 
     let server = Server::start(move |_, _| busy().header("Retry-After", "0"));
     failed(&run("retry", &lab(&server), &["read", "issue", "show", "PROJ-1"]), 5, &["rate limit", "server lab"]);
@@ -1390,8 +1436,10 @@ fn each_server_gets_its_own_token() {
     for (name, server, token) in [("lab", &lab, TOKEN), ("corp", &corp, "OtherToken")] {
         done(&run("own-token", &config, &["read", "issue", "show", "PROJ-1", "--server", name]));
         let requests = server.requests.lock().expect("requests");
-        assert_eq!(requests.len(), 1);
-        assert!(requests[0].head.contains(&format!("uthorization: Bearer {token}\r\n")), "{}", requests[0].head);
+        assert!(!requests.is_empty());
+        for request in requests.iter() {
+            assert!(request.head.contains(&format!("uthorization: Bearer {token}\r\n")), "{}", request.head);
+        }
     }
 }
 
