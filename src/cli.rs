@@ -256,8 +256,6 @@ pub enum ChangeIssue {
         /// Issue key or URL
         issue: String,
         #[command(flatten)]
-        body: Body,
-        #[command(flatten)]
         replace: Replace,
         #[command(flatten)]
         common: Common,
@@ -269,8 +267,6 @@ pub enum ChangeIssue {
         /// The id of the comment
         #[arg(value_parser = id)]
         comment: String,
-        #[command(flatten)]
-        body: Body,
         #[command(flatten)]
         replace: Replace,
         #[command(flatten)]
@@ -310,6 +306,8 @@ pub enum ChangeIssue {
 
 #[derive(Args)]
 pub struct Replace {
+    #[command(flatten)]
+    pub body: Body,
     /// The hash that read prints with the body that is to be replaced
     #[arg(long, value_name = "HASH")]
     pub body_hash: String,
@@ -348,8 +346,6 @@ pub enum ChangePage {
         /// Page id or URL
         page: String,
         #[command(flatten)]
-        body: Body,
-        #[command(flatten)]
         replace: Replace,
         #[command(flatten)]
         common: Common,
@@ -361,8 +357,6 @@ pub enum ChangePage {
         /// The id of the comment
         #[arg(value_parser = id)]
         comment: String,
-        #[command(flatten)]
-        body: Body,
         #[command(flatten)]
         replace: Replace,
         #[command(flatten)]

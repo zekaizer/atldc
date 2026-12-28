@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use dc_markup::Image;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
+use serde::Serialize;
 use serde_json::Value;
 use ureq::tls::{PemItem, RootCerts, TlsConfig, parse_pem};
 use ureq::typestate::WithBody;
@@ -57,7 +58,8 @@ impl Failure {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Serialize)]
+#[serde(rename_all = "UPPERCASE")]
 pub enum Method {
     Post,
     Put,
@@ -65,10 +67,12 @@ pub enum Method {
 }
 
 /// A change, as `write` sends it and `preview` shows it.
+#[derive(Serialize)]
 pub struct Request {
     pub method: Method,
     pub url: Url,
     /// Null for a DELETE, which has none.
+    #[serde(skip_serializing_if = "Value::is_null")]
     pub body: Value,
 }
 
@@ -235,13 +239,27 @@ impl<'a> Client<'a> {
         self.change(request, |made| made.is_array() || made["results"].is_array())
     }
 
-    /// `names` says if an answer, which is null if it is empty, names what was changed.
+    /// Asks who the user is before the first change: a server that ignores the token could let anyone write. Nothing is
+    /// asked after a change, as a failure would then hide that it worked. `names` says if an answer, which is null if it is
+    /// empty, names what was changed.
     fn change(
         &self,
         send: impl Fn() -> Result<Response<Body>, ureq::Error>,
         names: fn(&Value) -> bool,
     ) -> Result<Value, Failure> {
-        let response = self.send_change(send)?;
+        if !self.known.get() {
+            self.ask(|| self.fetch(&self.me()))?;
+            self.known.set(true);
+        }
+        let response = self.patiently(|| {
+            send().map_err(|e| {
+                if unconnected(&e) {
+                    return self.unreachable(&e);
+                }
+                let message = format!("no answer from server {} at {}: {e}", self.server, self.base);
+                Failure { unsure: true, ..Failure::new(Failure::OTHER, message) }
+            })
+        })?;
         let status = response.status().as_u16();
         // A 5xx can come from a proxy that did not wait for the server, or from a step after the change.
         let unsure = matches!(status, 200..300 | 500..);
@@ -252,24 +270,6 @@ impl<'a> Client<'a> {
             return Err(Failure { unsure: true, ..Failure::new(Failure::OTHER, message) });
         }
         Ok(made)
-    }
-
-    /// Asks who the user is before the first change: a server that ignores the token could let anyone write. Nothing is
-    /// asked after a change, as a failure would then hide that it worked.
-    fn send_change(&self, send: impl Fn() -> Result<Response<Body>, ureq::Error>) -> Result<Response<Body>, Failure> {
-        if !self.known.get() {
-            self.ask(|| self.fetch(&self.me()))?;
-            self.known.set(true);
-        }
-        self.patiently(|| {
-            send().map_err(|e| {
-                if unconnected(&e) {
-                    return self.unreachable(&e);
-                }
-                let message = format!("no answer from server {} at {}: {e}", self.server, self.base);
-                Failure { unsure: true, ..Failure::new(Failure::OTHER, message) }
-            })
-        })
     }
 
     /// Repeats a request that is answered with 429, which says that the server did not process it. If the answer does not

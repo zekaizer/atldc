@@ -10,7 +10,7 @@ use crate::parts::Long;
 use crate::save;
 
 /// The key in `target`, which is a key or the URL of an issue.
-pub fn key(target: &str) -> Result<String, String> {
+pub fn key(target: &str) -> Result<String, Failure> {
     let found = match Url::parse(target) {
         Ok(url) => {
             let selected = url.query_pairs().find(|(name, _)| name == "selectedIssue").map(|(_, key)| key.into_owned());
@@ -25,7 +25,7 @@ pub fn key(target: &str) -> Result<String, String> {
     };
     found
         .filter(|key| is_key(key))
-        .ok_or_else(|| format!("{target:?} is not an issue key such as PROJ-123, or its URL"))
+        .ok_or_else(|| Failure::refused(format!("{target:?} is not an issue key such as PROJ-123, or its URL")))
 }
 
 fn is_key(text: &str) -> bool {
@@ -50,9 +50,8 @@ pub fn search_text(client: &Client<'_>, found: &Value, limit: u32) -> String {
     }
     for issue in issues {
         let fields = &issue["fields"];
-        let cell = |value| plain(value).unwrap_or_else(|| "-".to_owned());
         let [key, status, assignee, summary] =
-            [&issue["key"], &fields["status"], &fields["assignee"], &fields["summary"]].map(cell);
+            [&issue["key"], &fields["status"], &fields["assignee"], &fields["summary"]].map(or_dash);
         out += &format!("{key} | {status} | {assignee} | {summary}\n");
     }
     out
@@ -171,6 +170,16 @@ pub fn one_line(text: &str) -> String {
 /// The ends of a line and of a paragraph in Unicode. Markdown has them as text, but a reader can take them for a line break.
 const LINE_ENDS: [char; 2] = ['\u{2028}', '\u{2029}'];
 
+/// `plain`, or a dash if there is nothing.
+fn or_dash(value: &Value) -> String {
+    plain(value).unwrap_or_else(|| "-".to_owned())
+}
+
+/// The wiki markup of a comment.
+fn wiki_of(comment: &Value) -> &str {
+    comment["body"].as_str().unwrap_or_default()
+}
+
 fn description(issue: &Value) -> &str {
     issue["fields"]["description"].as_str().unwrap_or_default()
 }
@@ -254,9 +263,9 @@ pub fn show_text(client: &Client<'_>, issue: &Value, only: &[String]) -> Long {
     let (comments, total) = comments(issue);
     out += &format!("\nComments: {total}, every line of a body starts with >\n");
     for comment in comments {
-        let author = plain(&comment["author"]).unwrap_or_else(|| "-".to_owned());
+        let author = or_dash(&comment["author"]);
         let [id, created] = [&comment["id"], &comment["created"]].map(text);
-        let wiki = comment["body"].as_str().unwrap_or_default();
+        let wiki = wiki_of(comment);
         let ((format, body), hash) = (markdown(wiki), crate::body_hash(wiki));
         out += &format!("\n[{id}] {author}, {created}, body hash {hash} ({format})\n{body}\n");
     }
@@ -280,30 +289,29 @@ fn with_attachments(client: &Client<'_>, key: &str) -> Result<Value, Failure> {
 
 fn comment_head(client: &Client<'_>, key: &str, comment: &Value) -> String {
     let [id, created, updated] = [&comment["id"], &comment["created"], &comment["updated"]].map(text);
-    let user = |user: &Value| plain(user).unwrap_or_else(|| "-".to_owned());
     let mut out =
         format!("Comment {id} on {key}\n{} (server {})\n\n", comment_link(client.base, key, &id), client.server);
-    out += &format!("Author: {}, {created}\n", user(&comment["author"]));
+    out += &format!("Author: {}, {created}\n", or_dash(&comment["author"]));
     if updated != created {
-        out += &format!("Updated: {updated}, {}\n", user(&comment["updateAuthor"]));
+        out += &format!("Updated: {updated}, {}\n", or_dash(&comment["updateAuthor"]));
     }
     let visibility = &comment["visibility"];
     if visibility.is_object() {
         out += &format!("Visible to: {} {}\n", text(&visibility["type"]), text(&visibility["value"]));
     }
-    out + &format!("Body hash: {}\n", crate::body_hash(comment["body"].as_str().unwrap_or_default()))
+    out + &format!("Body hash: {}\n", crate::body_hash(wiki_of(comment)))
 }
 
 pub fn comment_text(client: &Client<'_>, key: &str, comment: &Value) -> Result<Long, Failure> {
     let issue = with_attachments(client, key)?;
-    let markdown = wiki_to_markdown(comment["body"].as_str().unwrap_or_default(), &attachment_names(&issue), &|_| None);
+    let markdown = wiki_to_markdown(wiki_of(comment), &attachment_names(&issue), &|_| None);
     let head = format!("{}\nBody ({}):\n", comment_head(client, key, comment), save::format(&markdown));
     Ok(Long { what: "comment", head, body: markdown.text + "\n", markdown: true })
 }
 
 pub fn save_comment(client: &Client<'_>, key: &str, comment: &Value, file: &Path) -> Result<String, Failure> {
     let issue = with_attachments(client, key)?;
-    let saved = save_body(client, &issue, "Body", comment["body"].as_str().unwrap_or_default(), file)?;
+    let saved = save_body(client, &issue, "Body", wiki_of(comment), file)?;
     Ok(comment_head(client, key, comment) + &saved)
 }
 
@@ -366,7 +374,7 @@ pub fn create(
 }
 
 pub fn comment(base: &Url, key: &str, body: &str) -> Request {
-    Request::post(below(base, &["rest", "api", "2", "issue", key, "comment"]), json!({"body": body}))
+    Request::post(below(&issue_url(base, key), &["comment"]), json!({"body": body}))
 }
 
 /// The issue, and its description as it is, for a change of it.
@@ -425,13 +433,13 @@ pub fn issue_url(base: &Url, key: &str) -> Url {
 }
 
 pub fn comment_url(base: &Url, key: &str, id: &str) -> Url {
-    below(base, &["rest", "api", "2", "issue", key, "comment", id])
+    below(&issue_url(base, key), &["comment", id])
 }
 
 /// The issue, and a comment on it as it is, for a change of that.
 pub fn old_comment(client: &Client<'_>, key: &str, id: &str) -> Result<(Value, Old), Failure> {
     let (comment, issue) = (show_comment(client, key, id)?, show(client, key)?);
-    let body = comment["body"].as_str().unwrap_or_default();
+    let body = wiki_of(&comment);
     let old = Old {
         name: format!("comment {id} on {key}"),
         url: comment_link(client.base, key, id),
@@ -458,7 +466,7 @@ pub fn update_comment(base: &Url, key: &str, id: &str, body: &str) -> Request {
 }
 
 pub fn attachments_url(base: &Url, key: &str) -> Url {
-    below(base, &["rest", "api", "2", "issue", key, "attachments"])
+    below(&issue_url(base, key), &["attachments"])
 }
 
 /// The images that the issue does not have. What has the same name has the same content.

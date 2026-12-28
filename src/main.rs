@@ -46,8 +46,9 @@ fn run(cli: Cli) -> Result<Output, Failure> {
         Grade::Read(command) => {
             read(command, &connect().map_err(Failure::refused)?, server.confluence_macros, call.json)
         }
-        Grade::Preview(command) => change::run(command, &server, connect, false, call.json),
-        Grade::Write(command) => change::run(command, &server, connect, true, call.json),
+        Grade::Preview(command) | Grade::Write(command) => {
+            change::run(command, &server, connect, call.writes, call.json)
+        }
     }
 }
 
@@ -55,7 +56,7 @@ fn read(command: &Read, client: &Client<'_>, macros: &Macros, json: bool) -> Res
     let whole = |text| Ok(Output { text, note: None });
     let (response, shown) = match command {
         Read::Issue(ReadIssue::Show { issue, fields, cut, .. }) => {
-            let key = jira::key(issue).map_err(Failure::refused)?;
+            let key = jira::key(issue)?;
             cut.save.as_deref().map_or(Ok(()), save::check)?;
             let found = jira::show(client, &key)?;
             jira::refuse_unknown(&found, fields)?;
@@ -66,7 +67,7 @@ fn read(command: &Read, client: &Client<'_>, macros: &Macros, json: bool) -> Res
             (found, shown)
         }
         Read::Issue(ReadIssue::Comment { issue, comment, cut, .. }) => {
-            let key = jira::key(issue).map_err(Failure::refused)?;
+            let key = jira::key(issue)?;
             cut.save.as_deref().map_or(Ok(()), save::check)?;
             let found = jira::show_comment(client, &key, comment)?;
             let shown = match &cut.save {
@@ -86,7 +87,7 @@ fn read(command: &Read, client: &Client<'_>, macros: &Macros, json: bool) -> Res
             (found, shown)
         }
         Read::Page(ReadPage::Show { page, cut, .. }) => {
-            let page = confluence::page(page, client.base).map_err(Failure::refused)?;
+            let page = confluence::page(page, client.base)?;
             cut.save.as_deref().map_or(Ok(()), save::check)?;
             let found = confluence::show(client, &page)?;
             let shown = match &cut.save {
@@ -96,13 +97,13 @@ fn read(command: &Read, client: &Client<'_>, macros: &Macros, json: bool) -> Res
             (found, shown)
         }
         Read::Page(ReadPage::Comments { page, parts, .. }) => {
-            let page = confluence::page(page, client.base).map_err(Failure::refused)?;
+            let page = confluence::page(page, client.base)?;
             let (page, found) = confluence::comments(client, &page)?;
             let shown = parts::choose(&confluence::comments_text(client, &page, &found, macros), parts.part.as_ref());
             (Value::Array(found), shown)
         }
         Read::Page(ReadPage::Comment { page, comment, cut, .. }) => {
-            let page = confluence::page(page, client.base).map_err(Failure::refused)?;
+            let page = confluence::page(page, client.base)?;
             cut.save.as_deref().map_or(Ok(()), save::check)?;
             let found = confluence::show_comment(client, &page, comment)?;
             let shown = match &cut.save {

@@ -20,12 +20,13 @@ pub enum Page {
 }
 
 /// The page that `target` names: an id, or the URL of a page below `base`.
-pub fn page(target: &str, base: &Url) -> Result<Page, String> {
+pub fn page(target: &str, base: &Url) -> Result<Page, Failure> {
     let found = match Url::parse(target) {
         Ok(url) => from_url(&url, base),
         Err(_) => id(target),
     };
-    found.ok_or_else(|| format!("{target:?} does not give a page id; use the id, or a URL with pageId="))
+    let problem = "does not give a page id; use the id, or a URL with pageId=";
+    found.ok_or_else(|| Failure::refused(format!("{target:?} {problem}")))
 }
 
 fn id(text: &str) -> Option<Page> {
@@ -129,9 +130,14 @@ const COMMENT: &str =
 /// The page, without its body, and all its comments with the replies.
 pub fn comments(client: &Client<'_>, page: &Page) -> Result<(Value, Vec<Value>), Failure> {
     let page = find(client, page, "space")?;
-    let path = ["rest", "api", "content", &text(&page["id"]), "child", "comment"];
-    let comments = client.all(&path, &[("depth", "all"), ("limit", "100"), ("expand", COMMENT)], "results")?;
+    let comments = all_comments(client, &text(&page["id"]), COMMENT)?;
     Ok((page, comments))
+}
+
+/// The comments on the page with the replies.
+fn all_comments(client: &Client<'_>, page: &str, expand: &str) -> Result<Vec<Value>, Failure> {
+    let path = ["rest", "api", "content", page, "child", "comment"];
+    client.all(&path, &[("depth", "all"), ("limit", "100"), ("expand", expand)], "results")
 }
 
 pub fn show_comment(client: &Client<'_>, page: &Page, id: &str) -> Result<Value, Failure> {
@@ -357,14 +363,9 @@ pub fn update(base: &Url, old: &Value, body: &str) -> Request {
 
 /// What is attached to the page, and its body and those of its comments, but the one of `without` that is about to change.
 pub fn contents(client: &Client<'_>, page: &str, without: Option<&str>) -> Result<Contents, Failure> {
-    let body = ("expand", "body.storage");
-    let mut all = client.all(
-        &["rest", "api", "content", page, "child", "comment"],
-        &[("depth", "all"), ("limit", "100"), body],
-        "results",
-    )?;
+    let mut all = all_comments(client, page, "body.storage")?;
     if without != Some(page) {
-        all.push(client.get(&["rest", "api", "content", page], &[body], "id")?);
+        all.push(find(client, &Page::Id(page.to_owned()), "body.storage")?);
     }
     let texts = all.iter().filter(|content| content["id"].as_str() != without).map(stored);
     let texts = texts.collect::<Vec<_>>().join("\n");
@@ -375,6 +376,12 @@ pub fn contents(client: &Client<'_>, page: &str, without: Option<&str>) -> Resul
         Some(Attachment { url: page_url(client.base, attachment["id"].as_str()?), name })
     };
     Ok(Contents { attachments: attached.iter().filter_map(attachment).collect(), texts })
+}
+
+/// The id of the page that `content` is, or of the one that it is a comment on.
+pub fn page_of(content: &Value) -> &str {
+    let page = if content["type"] == "comment" { &content["container"] } else { content };
+    page["id"].as_str().unwrap_or("-")
 }
 
 /// Where a change of the page or comment goes.
@@ -490,7 +497,7 @@ mod tests {
         let link = "<ac:link><ri:page ri:content-title=\"a+b/c? #1%\" /></ac:link>";
         let text = storage_to_markdown(link, &base, "DEV", &|_| None, &Macros::new()).expect("Markdown").text;
         let url = text.split_once("](").and_then(|(_, rest)| rest.strip_suffix(')')).expect("link");
-        assert_eq!(page(url, &base), Ok(Page::Titled { space: "DEV".into(), title: "a+b/c? #1%".into() }));
+        assert_eq!(page(url, &base).ok(), Some(Page::Titled { space: "DEV".into(), title: "a+b/c? #1%".into() }));
     }
 
     #[test]

@@ -54,6 +54,7 @@ pub struct Converted {
 }
 
 /// A body in the format of a server.
+#[derive(Default)]
 pub struct Body {
     pub text: String,
     pub lost: Lost,

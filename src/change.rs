@@ -1,11 +1,10 @@
 //! The commands that `preview` shows and `write` sends. Both get their request here, so the two cannot differ.
 
 use std::borrow::Borrow;
-use std::cell::OnceCell;
-use std::collections::BTreeSet;
+use std::cell::LazyCell;
 use std::path::Path;
 
-use dc_markup::{Body, Draw, Image, Lost, markdown_to_storage, markdown_to_wiki, own_images};
+use dc_markup::{Body, Draw, Image, markdown_to_storage, markdown_to_wiki, own_images};
 use serde_json::{Map, Value, json};
 use url::Url;
 
@@ -65,12 +64,12 @@ impl Contents {
 /// The names of the images that nothing shows any more once `new` is in the place of `old`. `contents` gives what else is
 /// there, and is asked only if there can be such an image.
 fn unshown(old: &str, new: &str, contents: impl Fn() -> Result<Contents, Failure>) -> Result<Vec<String>, Failure> {
-    let gone: BTreeSet<_> = own_images(old).into_iter().filter(|name| !new.contains(name)).collect();
+    let gone: Vec<_> = own_images(old).into_iter().filter(|name| !new.contains(name)).collect();
     if gone.is_empty() {
         return Ok(Vec::new());
     }
-    let unused: BTreeSet<_> = contents()?.unused().into_iter().map(|attachment| attachment.name).collect();
-    Ok(unused.intersection(&gone).cloned().collect())
+    let unused = contents()?.unused();
+    Ok(gone.into_iter().filter(|name| unused.iter().any(|image| image.name == *name)).collect())
 }
 
 const UNCHANGED: &str = "nothing was changed";
@@ -79,20 +78,27 @@ const UNCHANGED: &str = "nothing was changed";
 pub fn run<'a>(
     change: &Change,
     server: &Selected<'a>,
-    connect: impl Fn() -> Result<Client<'a>, String>,
+    connect: impl FnOnce() -> Result<Client<'a>, String>,
     sends: bool,
     json: bool,
 ) -> Result<Output, Failure> {
     let base = server.base;
-    let connection = OnceCell::new();
-    let connected = || match connection.get() {
-        Some(client) => Ok(client),
-        None => connect().map_err(Failure::refused).map(|client| connection.get_or_init(|| client)),
-    };
+    let connection = LazyCell::new(connect);
+    let connected = || connection.as_ref().map_err(|e| Failure::refused(e.clone()));
     let client = if sends { Some(connected()?) } else { None };
     let printer = Printer { server, client, json };
     let to_storage: Convert<'_> =
         &|markdown, file, draw| markdown_to_storage(markdown, file, draw, server.confluence_macros);
+    // Of a page or a comment on one.
+    let replace_content = |(found, old): &(Value, Old), replace: &Replace, body: &Body| {
+        let page = confluence::page_of(found);
+        let contents = || confluence::contents(connected()?, page, found["id"].as_str());
+        printer.replace(old, replace, &confluence::update(base, found, &body.text), body, contents, |client| {
+            confluence::refuse_unknown(client, server, &body.macros)?;
+            let missing = confluence::missing(client, page, &body.images)?;
+            attach_missing(client, &confluence::attachments_url(base, page), &missing)
+        })
+    };
     match change {
         Change::Issue(ChangeIssue::Create { project, kind, title, body_file, fields_file, .. }) => {
             let body = body_file.as_ref().map(|file| read(file, &markdown_to_wiki)).transpose()?;
@@ -102,20 +108,20 @@ pub fn run<'a>(
             let description = body.as_ref().map_or(String::new(), |body| shown("Description", WIKI, body));
             let about =
                 format!("New issue\nProject: {project}\nType: {kind}\nTitle: {title}\n{shown_more}{description}");
-            let (lost, images) = body.map(|body| (body.lost, body.images)).unwrap_or_default();
+            let body = body.unwrap_or_default();
             let send = |client: &Client<'_>| {
-                create_then_attach(client, &post, &images, "issue", "key", jira::attachments_url).map_err(|failure| {
-                    // Jira names each field that is missing or has a value that it does not take.
-                    let note = "atldc read issue fields shows what a new issue needs and which values it takes";
-                    if failure.status == Some(400) { failure.and(note) } else { failure }
-                })
+                create_then_attach(client, &post, &body.images, "issue", "key", jira::attachments_url).map_err(
+                    |failure| {
+                        // Jira names each field that is missing or has a value that it does not take.
+                        let note = "atldc read issue fields shows what a new issue needs and which values it takes";
+                        if failure.status == Some(400) { failure.and(note) } else { failure }
+                    },
+                )
             };
-            printer.finish(&post, &Report::of(&lost, &images), &about, send, |made| {
-                jira::made_issue_text(base, title, made)
-            })
+            printer.finish(&post, &body, &[], &about, send, |made| jira::made_issue_text(base, title, made))
         }
         Change::Issue(ChangeIssue::Comment { issue, body, .. }) => {
-            let key = jira::key(issue).map_err(Failure::refused)?;
+            let key = jira::key(issue)?;
             let body = read(&body.body_file, &markdown_to_wiki)?;
             let post = jira::comment(base, &key, &body.text);
             let about = format!("New comment\nIssue: {key}\n{}", shown("Body", WIKI, &body));
@@ -124,11 +130,11 @@ pub fn run<'a>(
                 create_comment(client, &post, &jira::attachments_url(base, &key), &missing)
             };
             let made = |made: &Value| jira::made_comment_text(base, &key, made);
-            printer.finish(&post, &Report::of(&body.lost, &body.images), &about, send, made)
+            printer.finish(&post, &body, &[], &about, send, made)
         }
-        Change::Issue(ChangeIssue::Update { issue, body, replace, .. }) => {
-            let key = jira::key(issue).map_err(Failure::refused)?;
-            let body = read(&body.body_file, &markdown_to_wiki)?;
+        Change::Issue(ChangeIssue::Update { issue, replace, .. }) => {
+            let key = jira::key(issue)?;
+            let body = read(&replace.body.body_file, &markdown_to_wiki)?;
             let (found, old) = jira::old_issue(connected()?, &key)?;
             let contents = || jira::contents(base, &found, Some(jira::Without::Description));
             let request = jira::update(base, &key, &body.text);
@@ -136,9 +142,9 @@ pub fn run<'a>(
                 attach_missing(client, &jira::attachments_url(base, &key), &jira::missing(client, &key, &body.images)?)
             })
         }
-        Change::Issue(ChangeIssue::UpdateComment { issue, comment, body, replace, .. }) => {
-            let key = jira::key(issue).map_err(Failure::refused)?;
-            let body = read(&body.body_file, &markdown_to_wiki)?;
+        Change::Issue(ChangeIssue::UpdateComment { issue, comment, replace, .. }) => {
+            let key = jira::key(issue)?;
+            let body = read(&replace.body.body_file, &markdown_to_wiki)?;
             let (found, old) = jira::old_comment(connected()?, &key, comment)?;
             let contents = || jira::contents(base, &found, Some(jira::Without::Comment(comment)));
             let request = jira::update_comment(base, &key, comment, &body.text);
@@ -147,26 +153,25 @@ pub fn run<'a>(
             })
         }
         Change::Issue(ChangeIssue::Delete { issue, body_hash, .. }) => {
-            let key = jira::key(issue).map_err(Failure::refused)?;
+            let key = jira::key(issue)?;
             let (found, old) = jira::old_issue(connected()?, &key)?;
             let effect = format!("{FOR_GOOD} {}", jira::goes_with(&found));
             printer.delete(&old, body_hash, jira::issue_url(base, &key), &effect, || Ok(Contents::default()))
         }
         Change::Issue(ChangeIssue::DeleteComment { issue, comment, body_hash, .. }) => {
-            let key = jira::key(issue).map_err(Failure::refused)?;
+            let key = jira::key(issue)?;
             let (found, old) = jira::old_comment(connected()?, &key, comment)?;
             let contents = || jira::contents(base, &found, Some(jira::Without::Comment(comment)));
             printer.delete(&old, body_hash, jira::comment_url(base, &key, comment), FOR_GOOD, contents)
         }
         Change::Issue(ChangeIssue::DeleteUnusedImages { issue, .. }) => {
-            let key = jira::key(issue).map_err(Failure::refused)?;
+            let key = jira::key(issue)?;
             let (found, old) = jira::old_issue(connected()?, &key)?;
             let unused = jira::contents(base, &found, None)?.unused();
             printer.delete_images(&old.name, "Nothing can bring them back.", &unused)
         }
         Change::Page(ChangePage::Create { space, title, parent, body, .. }) => {
-            let parent = parent.as_ref().map(|parent| confluence::page(parent, base)).transpose();
-            let parent = parent.map_err(Failure::refused)?;
+            let parent = parent.as_ref().map(|parent| confluence::page(parent, base)).transpose()?;
             let body = read(&body.body_file, to_storage)?;
             let parent = parent.map(|parent| confluence::parent_id(client, &parent, space)).transpose()?;
             let post = confluence::create(base, space, title, parent.as_deref(), &body.text);
@@ -181,10 +186,10 @@ pub fn run<'a>(
                 create_page(client, &post, &body.images)
             };
             let made = |made: &Value| confluence::made_text("page", made);
-            printer.finish(&post, &Report::of(&body.lost, &body.images), &about, send, made)
+            printer.finish(&post, &body, &[], &about, send, made)
         }
         Change::Page(ChangePage::Comment { page, body, .. }) => {
-            let page = confluence::page(page, base).map_err(Failure::refused)?;
+            let page = confluence::page(page, base)?;
             let body = read(&body.body_file, to_storage)?;
             let page = confluence::page_id(client, &page)?;
             let post = confluence::comment(base, &page, &body.text);
@@ -195,53 +200,38 @@ pub fn run<'a>(
                 create_comment(client, &post, &confluence::attachments_url(base, &page), &missing)
             };
             let made = |made: &Value| confluence::made_text("comment", made);
-            printer.finish(&post, &Report::of(&body.lost, &body.images), &about, send, made)
+            printer.finish(&post, &body, &[], &about, send, made)
         }
-        Change::Page(ChangePage::Update { page, body, replace, .. }) => {
-            let page = confluence::page(page, base).map_err(Failure::refused)?;
-            let body = read(&body.body_file, to_storage)?;
-            let (found, old) = confluence::old_page(connected()?, &page, server.confluence_macros)?;
-            let id = found["id"].as_str().unwrap_or("-");
-            let contents = || confluence::contents(connected()?, id, Some(id));
-            let request = confluence::update(base, &found, &body.text);
-            printer.replace(&old, replace, &request, &body, contents, |client| {
-                confluence::refuse_unknown(client, server, &body.macros)?;
-                let missing = confluence::missing(client, id, &body.images)?;
-                attach_missing(client, &confluence::attachments_url(base, id), &missing)
-            })
+        Change::Page(ChangePage::Update { page, replace, .. }) => {
+            let page = confluence::page(page, base)?;
+            let body = read(&replace.body.body_file, to_storage)?;
+            let old = confluence::old_page(connected()?, &page, server.confluence_macros)?;
+            replace_content(&old, replace, &body)
         }
-        Change::Page(ChangePage::UpdateComment { page, comment, body, replace, .. }) => {
-            let page = confluence::page(page, base).map_err(Failure::refused)?;
-            let body = read(&body.body_file, to_storage)?;
-            let (found, old) = confluence::old_comment(connected()?, &page, comment, server.confluence_macros)?;
-            let id = found["container"]["id"].as_str().unwrap_or("-");
-            let contents = || confluence::contents(connected()?, id, Some(comment));
-            let request = confluence::update(base, &found, &body.text);
-            printer.replace(&old, replace, &request, &body, contents, |client| {
-                confluence::refuse_unknown(client, server, &body.macros)?;
-                let missing = confluence::missing(client, id, &body.images)?;
-                attach_missing(client, &confluence::attachments_url(base, id), &missing)
-            })
+        Change::Page(ChangePage::UpdateComment { page, comment, replace, .. }) => {
+            let page = confluence::page(page, base)?;
+            let body = read(&replace.body.body_file, to_storage)?;
+            let old = confluence::old_comment(connected()?, &page, comment, server.confluence_macros)?;
+            replace_content(&old, replace, &body)
         }
         Change::Page(ChangePage::Delete { page, body_hash, .. }) => {
-            let page = confluence::page(page, base).map_err(Failure::refused)?;
+            let page = confluence::page(page, base)?;
             let (found, old) = confluence::old_page(connected()?, &page, server.confluence_macros)?;
             let space = found["space"]["key"].as_str().unwrap_or("-");
             let effect = format!("It goes to the trash of space {space}, and the pages below it stay.");
             printer.delete(&old, body_hash, confluence::url_of(base, &found), &effect, || Ok(Contents::default()))
         }
         Change::Page(ChangePage::DeleteComment { page, comment, body_hash, .. }) => {
-            let page = confluence::page(page, base).map_err(Failure::refused)?;
+            let page = confluence::page(page, base)?;
             let (found, old) = confluence::old_comment(connected()?, &page, comment, server.confluence_macros)?;
-            let id = found["container"]["id"].as_str().unwrap_or("-");
-            let contents = || confluence::contents(connected()?, id, Some(comment));
+            let contents = || confluence::contents(connected()?, confluence::page_of(&found), Some(comment));
             let effect = format!("{FOR_GOOD} The replies to it stay.");
             printer.delete(&old, body_hash, confluence::url_of(base, &found), &effect, contents)
         }
         Change::Page(ChangePage::DeleteUnusedImages { page, .. }) => {
-            let page = confluence::page(page, base).map_err(Failure::refused)?;
+            let page = confluence::page(page, base)?;
             let (found, old) = confluence::old_page(connected()?, &page, server.confluence_macros)?;
-            let unused = confluence::contents(connected()?, found["id"].as_str().unwrap_or("-"), None)?.unused();
+            let unused = confluence::contents(connected()?, confluence::page_of(&found), None)?.unused();
             let space = found["space"]["key"].as_str().unwrap_or("-");
             let effect = format!(
                 "They go to the trash of space {space}. Old versions of the page and other pages lose them too."
@@ -387,22 +377,6 @@ fn shown(what: &str, format: &str, body: &Body) -> String {
     format!("{images}\n{what} ({format}{note}):\n{}\n", body.text)
 }
 
-/// What a change means beside its body.
-struct Report<'a> {
-    /// What the new body does not have.
-    lost: &'a Lost,
-    /// Those of the new body.
-    images: &'a [Image],
-    /// The images that nothing shows any more.
-    unshown: &'a [String],
-}
-
-impl<'a> Report<'a> {
-    fn of(lost: &'a Lost, images: &'a [Image]) -> Self {
-        Self { lost, images, unshown: &[] }
-    }
-}
-
 fn unshown_text(names: &[String]) -> String {
     if names.is_empty() {
         return String::new();
@@ -445,19 +419,19 @@ impl Printer<'_> {
                 failure.and(&format!("{name} {done}"))
             })
         };
-        let report = Report { lost: &Lost::default(), images: &[], unshown };
-        self.finish(&request, &report, &about, send, |_| name.clone())
+        self.finish(&request, &Body::default(), unshown, &about, send, |_| name.clone())
     }
 
     /// Deletes `unused`, which are images of `name`, one by one.
     fn delete_images(&self, name: &str, effect: &str, unused: &[Attachment]) -> Result<Output, Failure> {
         let Selected { name: server, base, .. } = self.server;
         let names: Vec<_> = unused.iter().map(|image| image.name.as_str()).collect();
-        for (index, image) in unused.iter().enumerate() {
+        let requests: Vec<_> = unused.iter().map(|image| Request::delete(image.url.clone())).collect();
+        for (index, request) in requests.iter().enumerate() {
             let Some(client) = self.client else { break };
-            client.send(&Request::delete(image.url.clone())).map_err(|failure| {
+            client.send(request).map_err(|failure| {
                 let left = &names[index + usize::from(failure.unsure)..];
-                let mut failure = failure.if_unsure(&format!("{} may have been deleted all the same", image.name));
+                let mut failure = failure.if_unsure(&format!("{} may have been deleted all the same", names[index]));
                 for (what, names) in [("deleted", &names[..index]), ("not deleted", left)] {
                     if !names.is_empty() {
                         failure = failure.and(&format!("{what}: {}", names.join(", ")));
@@ -469,11 +443,7 @@ impl Printer<'_> {
         let count = format!("{} unused image{} of {name}", names.len(), if names.len() == 1 { "" } else { "s" });
         let list: String = names.iter().map(|name| format!("{name}\n")).collect();
         let text = match (self.client, self.json) {
-            (None, true) => {
-                let request = |image: &Attachment| json!({"method": "DELETE", "url": image.url});
-                let requests: Vec<_> = unused.iter().map(request).collect();
-                crate::json_line(&json!({"server": server, "requests": requests, "images": names}))
-            }
+            (None, true) => crate::json_line(&json!({"server": server, "requests": requests, "images": names})),
             (Some(_), true) => crate::json_line(&json!({"server": server, "deleted": names})),
             _ if names.is_empty() => format!("No unused images of {name} (server {server})\n"),
             (None, false) => {
@@ -530,21 +500,22 @@ impl Printer<'_> {
                 }
             })
         };
-        let report = Report { lost: &body.lost, images: &body.images, unshown };
-        self.finish(request, &report, &about, send, |_| format!("{name}\n{}", old.url))
+        self.finish(request, body, unshown, &about, send, |_| format!("{name}\n{}", old.url))
     }
 
-    /// `about` is the text of a preview, `send` sends `post` with the images, and `made` gives the text for its answer.
+    /// `about` is the text of a preview, `send` sends `post` with the images of `body`, and `made` gives the text for its
+    /// answer. `unshown` are the images that nothing shows any more.
     fn finish(
         &self,
         post: &Request,
-        report: &Report<'_>,
+        body: &Body,
+        unshown: &[String],
         about: &str,
         send: impl FnOnce(&Client<'_>) -> Result<Value, Failure>,
         made: impl Fn(&Value) -> String,
     ) -> Result<Output, Failure> {
         let Selected { name, base, .. } = self.server;
-        let Report { lost, images, unshown } = report;
+        let Body { lost, images, .. } = body;
         let simplified = (!lost.is_empty()).then(|| lost.to_string());
         let answer = self.client.map(send).transpose()?;
         let is_new = matches!(post.method, Method::Post);
@@ -556,21 +527,12 @@ impl Printer<'_> {
         };
         let text = match (answer, self.json) {
             (None, true) => {
-                let method = match post.method {
-                    Method::Post => "POST",
-                    Method::Put => "PUT",
-                    Method::Delete => "DELETE",
-                };
-                let mut request = json!({"method": method, "url": post.url});
-                if !post.body.is_null() {
-                    request["body"] = post.body.clone();
-                }
                 let images = images.iter().map(|image| match image.media_type {
                     "image/svg+xml" => json!({"name": image.name, "content": String::from_utf8_lossy(&image.content)}),
                     _ => json!({"name": image.name, "bytes": image.content.len()}),
                 });
                 let attachments: Vec<Value> = images.collect();
-                line(json!({"server": name, "request": request, "attachments": attachments, "simplified": simplified}))
+                line(json!({"server": name, "request": post, "attachments": attachments, "simplified": simplified}))
             }
             (None, false) => {
                 // For a change of what exists, the server was asked for it.
