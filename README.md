@@ -112,6 +112,8 @@ To change a page, change the saved file and send it back with the hash that `rea
 atldc write page update 123456 --body-file notes.md --body-hash 32d2e1277b8c18e8
 ```
 
+`--note "..."` says in the history of the page what the change is about.
+
 If somebody has changed the page since, or if it has something that Markdown cannot hold, such as a macro, atldc
 refuses and says so. The same goes for the description of an issue and for comments. `delete` and `delete-comment`
 need the hash too.

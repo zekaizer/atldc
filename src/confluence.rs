@@ -537,10 +537,13 @@ pub fn next_version(base: &Url, old: &Value) -> Request {
     Request::put(url_of(base, old), new)
 }
 
-/// Replaces the body of `old`, which is a page or a comment.
-pub fn update(base: &Url, old: &Value, body: &str) -> Request {
+/// Replaces the body of `old`, which is a page or a comment. The history of a page shows the note.
+pub fn update(base: &Url, old: &Value, body: &str, note: Option<&str>) -> Request {
     let mut put = next_version(base, old);
     put.body["body"] = storage(body);
+    if let Some(note) = note {
+        put.body["version"]["message"] = json!(note);
+    }
     put
 }
 

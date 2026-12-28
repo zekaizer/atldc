@@ -115,6 +115,7 @@ const WRITES: &[&[&str]] = &[
     &["issue", "update", "PROJ-123", "--body-file", "note.md", "--body-hash", "x"],
     &["issue", "update-comment", "PROJ-123", "10100", "--body-file", "note.md", "--body-hash", "x", "--allow-loss"],
     &["page", "update", "123456", "--body-file", "note.md", "--body-hash", "x"],
+    &["page", "update", "123456", "--body-file", "note.md", "--body-hash", "x", "--note", "Ports"],
     &["page", "update-comment", "123456", "778", "--body-file", "note.md", "--body-hash", "x"],
     &["page", "rename", "123456", "--title", "New"],
     &["page", "move", "123456", "--parent", "1234"],
@@ -168,6 +169,19 @@ fn refuses_other_shapes() {
         &["read", "page", "show", "123456", "--save", "c.md", "--with-comments"],
         &["read", "issue", "comment", "PROJ-123"],
         &["write", "page", "label", "123456"],
+        &[
+            "write",
+            "page",
+            "update-comment",
+            "123456",
+            "7",
+            "--body-file",
+            "note.md",
+            "--body-hash",
+            "x",
+            "--note",
+            "a",
+        ],
     ];
     for args in cases {
         refused(&atldc("shapes", Some(ONE), args), &["Usage: atldc"]);

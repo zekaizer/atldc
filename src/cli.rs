@@ -57,8 +57,8 @@ Commands:
                                      Attached by atldc and shown in no text of the issue, for good
   atldc <preview|write> page create --space <KEY> --title <TEXT> [--parent <PAGE>] --body-file <FILE>
   atldc <preview|write> page comment <PAGE> --body-file <FILE> [--reply-to <COMMENT>]
-  atldc <preview|write> page update <PAGE> --body-file <FILE> --body-hash <HASH> [--allow-loss]
-                                     Replace the body
+  atldc <preview|write> page update <PAGE> --body-file <FILE> --body-hash <HASH> [--allow-loss] [--note <TEXT>]
+                                     Replace the body. read page history shows the note
   atldc <preview|write> page update-comment <PAGE> <COMMENT> --body-file <FILE> --body-hash <HASH> [--allow-loss]
   atldc <preview|write> page rename <PAGE> --title <TEXT>
   atldc <preview|write> page move <PAGE> --parent <PAGE>
@@ -450,6 +450,9 @@ pub enum ChangePage {
         page: String,
         #[command(flatten)]
         replace: Replace,
+        /// What the change is about, for the history of the page
+        #[arg(long, value_name = "TEXT")]
+        note: Option<String>,
         #[command(flatten)]
         common: Common,
     },

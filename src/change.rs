@@ -118,10 +118,11 @@ pub fn run<'a>(
         )
     };
     // A page or a comment on it.
-    let replace_content = |(found, old): &(Value, Old), replace: &Replace, body: &Body| {
+    let replace_content = |(found, old): &(Value, Old), replace: &Replace, body: &Body, note: Option<&str>| {
         let page = confluence::page_of(found);
         let contents = || confluence::contents(connected()?, found);
-        printer.replace(old, replace, &confluence::update(base, found, &body.text), body, contents, |client| {
+        let put = confluence::update(base, found, &body.text, note);
+        printer.replace(old, replace, &put, body, contents, |client| {
             confluence::refuse_unknown(client, server, &body.macros)?;
             let missing = confluence::missing(client, page, &body.images)?;
             attach_missing(client, &confluence::attachments_url(base, page), &missing)
@@ -240,17 +241,17 @@ pub fn run<'a>(
             let made = |made: &Value| confluence::made_text("comment", made);
             printer.finish(&post, &body, &[], &about, send, made)
         }
-        Change::Page(ChangePage::Update { page, replace, .. }) => {
+        Change::Page(ChangePage::Update { page, replace, note, .. }) => {
             let page = confluence::page(page, base)?;
             let body = read(&replace.body.body_file, to_storage)?;
             let old = confluence::old_page(connected()?, &page, server.confluence_macros)?;
-            replace_content(&old, replace, &body)
+            replace_content(&old, replace, &body, note.as_deref())
         }
         Change::Page(ChangePage::UpdateComment { page, comment, replace, .. }) => {
             let page = confluence::page(page, base)?;
             let body = read(&replace.body.body_file, to_storage)?;
             let old = confluence::old_comment(connected()?, &page, comment, server.confluence_macros)?;
-            replace_content(&old, replace, &body)
+            replace_content(&old, replace, &body, None)
         }
         Change::Page(ChangePage::Rename { page, title, .. }) => {
             let page = confluence::page(page, base)?;
@@ -569,7 +570,9 @@ impl Printer<'_> {
         };
         let unshown = &unshown(&old.body, &body.text, contents)?;
         let (unshown_text, new) = (unshown_text(unshown), shown("New body", old.format, body));
-        let about = format!("Change of {name}\n{loss}{unshown_text}{new}");
+        let note = request.body["version"]["message"].as_str();
+        let note = note.map_or(String::new(), |note| format!("Note: {}\n", jira::one_line(note)));
+        let about = format!("Change of {name}\n{note}{loss}{unshown_text}{new}");
         let send = |client: &Client<'_>| {
             let note =
                 format!("{name} was not changed; to send it again is safe, as images that are attached are skipped");

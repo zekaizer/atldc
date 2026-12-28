@@ -244,6 +244,18 @@ fn a_preview_of_an_update_shows_the_new_body_and_changes_nothing() {
 }
 
 #[test]
+fn a_new_version_of_a_page_has_the_note() {
+    let server = plain().serve();
+    let hash = plain().hash(&UPDATE_PAGE);
+    let call = |grade| update("note", &server, grade, &UPDATE_PAGE, &hash, &["--note", "Ports\nfixed"]);
+    let out = call("preview");
+    done(&out);
+    assert!(out.stdout.contains("\nChange of page 123 Notes\nNote: Ports fixed\n\nNew body ("), "{}", out.stdout);
+    done(&call("write"));
+    assert_eq!(sent(&server)["version"], json!({"number": 8, "message": "Ports\nfixed"}));
+}
+
+#[test]
 fn the_json_of_a_preview_has_the_request_of_the_write() {
     for command in UPDATES {
         let server = plain().serve();
