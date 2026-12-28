@@ -128,7 +128,8 @@ To change a text, which is a page, a comment or the description of an issue:
 <ISSUE>... is one or more, as in PROJ-1 PROJ-2. All of them are checked before the first one is changed.
 The same id can exist on several servers, as a different issue or page.
 A name or value that the server does not know is refused, with those that it has: fields and their values, statuses,
-sprints, relations of links and users. There is no command to list them.
+sprints, relations of links and users. read issue show also lists the next statuses, and read issue fields what a new
+issue can have. For the others there is no command to list them.
 
 Options:
   --server <NAME>      The server to use. Needed with several servers unless you pass a URL; without it atldc
