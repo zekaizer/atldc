@@ -456,8 +456,8 @@ impl<'a> Writer<'a> {
             Style::Underlined => '+',
             Style::Subscript => '~',
             Style::Superscript => '^',
-            Style::Small => {
-                self.lost.add("<small>");
+            Style::Small | Style::Marked => {
+                self.lost.add(if style == Style::Small { "<small>" } else { "<mark>" });
                 return self.pieces(line, within, pieces);
             }
         };

@@ -117,7 +117,7 @@ impl Shown {
             element.name.clone() + &attributes.collect::<String>()
         };
         match element.name.as_str() {
-            "strong" | "em" | "del" | "u" | "sub" | "sup" | "small" | "code" | "a" | "ac:link" => {
+            "strong" | "em" | "del" | "u" | "sub" | "sup" | "small" | "span" | "code" | "a" | "ac:link" => {
                 // The way back is after the end of a note.
                 if element.attribute("ac:anchor").starts_with("fnref-") {
                     self.end_line();
@@ -249,6 +249,7 @@ const FORMATS: &[(&str, &str)] = &[
     ("sub", "sub"),
     ("sup", "sup"),
     ("small", "small"),
+    ("mark", "mark"),
     ("code", "code"),
     ("samp", "code"),
     ("kbd", "code"),
@@ -306,7 +307,7 @@ fn find(node: &Node, parent: &Element, place: &Place, found: &mut Vec<(char, Pla
     place.in_line |= outer == "a" || place.blocks.last().is_some_and(|block| block == "cell" || block.starts_with('h'));
     // On other elements the reader does not look for a line.
     if matches!(name, "span" | "p" | "div" | "del") {
-        let lines = [("line-through", "del"), ("underline", "u")];
+        let lines = [("line-through", "del"), ("underline", "u"), ("yellow", "mark")];
         let lines = lines.iter().filter(|(line, _)| element.attribute("style").contains(line));
         place.formats.extend(lines.map(|(_, format)| *format));
     }

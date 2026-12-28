@@ -282,7 +282,7 @@ fn inline_code_has_the_style_of_the_theme() {
     let base = Url::parse("https://wiki.example.com").expect("URL");
     let tag = "<code style=\"background-color: var(--ds-background-neutral, #F1F2F4); padding: 2.0px 4.0px;\">";
     let mut styled = 0;
-    for Case { name, markdown, .. } in &cases {
+    for Case { name, markdown, .. } in cases.iter().filter(|case| !case.markdown.contains("<mark>")) {
         let write =
             |theme| markdown_to_storage(markdown, &|_| None, &|_| None, &Macros::new(), theme).expect("storage format");
         let read = |storage: &str| {
@@ -296,6 +296,23 @@ fn inline_code_has_the_style_of_the_theme() {
         assert_eq!(read(&themed.text), read(&plain.text), "{name}: {}", themed.text);
     }
     assert!(styled > 10, "only {styled} codes have a style");
+}
+
+#[test]
+fn a_highlight_is_a_style_of_the_theme() {
+    let yellow = "<span style=\"background-color: var(--ds-background-accent-yellow-subtlest, #FFF7D6);\">";
+    let grey = "<code style=\"background-color: var(--ds-background-neutral, #F1F2F4); padding: 2.0px 4.0px;\">";
+    let base = Url::parse("https://wiki.example.com").expect("URL");
+    for (markdown, storage) in [
+        ("a <mark>b</mark>", format!("<p>a {yellow}b</span></p>")),
+        ("<mark>`a` **b**</mark>c", format!("<p>{yellow}{grey}a</code> <strong>b</strong></span>c</p>")),
+        ("- <mark>a</mark>", format!("<ul><li>{yellow}a</span></li></ul>")),
+    ] {
+        let got = markdown_to_storage(markdown, &|_| None, &|_| None, &Macros::new(), &THEME).expect("storage format");
+        assert_eq!((got.text, got.lost.to_string()), (storage.clone(), String::new()), "{markdown}");
+        let back = storage_to_markdown(&storage, &base, "DEV", &|_| None, &Macros::new(), &THEME).expect("Markdown");
+        assert_eq!((back.text.as_str(), back.lost.to_string().as_str()), (markdown, ""), "{storage}");
+    }
 }
 
 /// The cases of `storage.json` with a part that has no Markdown to give it back, and what it becomes.

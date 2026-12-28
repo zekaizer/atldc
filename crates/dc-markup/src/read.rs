@@ -262,13 +262,6 @@ fn has_code(name: &str) -> bool {
     matches!(name, "code" | "samp" | "kbd" | "tt")
 }
 
-fn styles(element: &Element) -> Vec<Style> {
-    let decoration = property(element, "text-decoration").unwrap_or_default();
-    let lines = [("line-through", Style::Deleted), ("underline", Style::Underlined)];
-    let lines = lines.into_iter().filter(|(line, _)| decoration.split_whitespace().any(|word| word == *line));
-    style(&element.name).into_iter().chain(lines.map(|(_, style)| style)).collect()
-}
-
 fn style(name: &str) -> Option<Style> {
     match name {
         "strong" | "b" => Some(Style::Strong),
@@ -278,6 +271,7 @@ fn style(name: &str) -> Option<Style> {
         "sub" => Some(Style::Subscript),
         "sup" => Some(Style::Superscript),
         "small" => Some(Style::Small),
+        "mark" => Some(Style::Marked),
         _ => None,
     }
 }
@@ -447,7 +441,7 @@ impl Writer<'_, '_> {
             "table" => self.table(parts, element),
             name => {
                 let (around, in_code) = (self.around.len(), self.in_code);
-                self.around.extend(styles(element));
+                self.around.extend(self.styles(element));
                 self.in_code |= has_code(name);
                 self.add(parts, children);
                 self.in_code = in_code;
@@ -487,7 +481,7 @@ impl Writer<'_, '_> {
                     self.block(parts, element);
                 }
                 name => {
-                    let (styles, around, in_code) = (styles(element), self.around.len(), self.in_code);
+                    let (styles, around, in_code) = (self.styles(element), self.around.len(), self.in_code);
                     self.note(element);
                     line.apart();
                     styles.iter().for_each(|style| line.start(*style));
@@ -690,7 +684,7 @@ impl Writer<'_, '_> {
         let align = alignment(cell).or_else(of_paragraphs);
         let around = self.around.len();
         self.around.extend(is_bold.then_some(Style::Strong));
-        self.around.extend(styles(cell));
+        self.around.extend(self.styles(cell));
         let mut line = self.new_line();
         (self.place, self.alignment) = ("a table cell", align);
         self.flat(&mut line, &cell.children);
@@ -910,7 +904,7 @@ impl Writer<'_, '_> {
 
     /// Writes what is in an element with the format that the element gives it.
     fn formatted(&mut self, line: &mut Line, element: &Element) {
-        let (styles, in_code) = (styles(element), self.in_code);
+        let (styles, in_code) = (self.styles(element), self.in_code);
         styles.iter().for_each(|style| line.start(*style));
         self.in_code |= has_code(&element.name);
         self.flat(line, &element.children);
@@ -1200,9 +1194,26 @@ impl Writer<'_, '_> {
         }
     }
 
+    fn styles(&self, element: &Element) -> Vec<Style> {
+        let decoration = property(element, "text-decoration").unwrap_or_default();
+        let lines = [("line-through", Style::Deleted), ("underline", Style::Underlined)];
+        let lines = lines.into_iter().filter(|(line, _)| decoration.split_whitespace().any(|word| word == *line));
+        let marked = self.is_marked(element).then_some(Style::Marked);
+        style(&element.name).into_iter().chain(lines.map(|(_, style)| style)).chain(marked).collect()
+    }
+
+    fn is_marked(&self, element: &Element) -> bool {
+        element.name == "span" && self.theme.confluence.mark.is_on(|name| property(element, name))
+    }
+
     /// Counts what is lost by showing only the content of `element`.
     fn note(&mut self, element: &Element) {
-        let own = has_code(&element.name).then_some(&self.theme.confluence.code);
+        let theme = &self.theme.confluence;
+        let own = match element.name.as_str() {
+            name if has_code(name) => Some(&theme.code),
+            _ if self.is_marked(element) => Some(&theme.mark),
+            _ => None,
+        };
         let has = |name| property(element, name).is_some_and(|value| !own.is_some_and(|own| own.has(name, value)));
         let attribute = |name| element.attribute(name).is_some();
         let has_colour =
@@ -2407,8 +2418,8 @@ mod tests {
     fn what_has_no_markdown_is_counted() {
         check_lost(
             "<p><span style=\"color: red;\">a</span> <span style=\"background:#fff\">b</span> <span style=\"font-size:9px\">c</span> <font color=\"red\">d</font> <code><span style=\"color: red;\">e</span></code> <big>f</big> <mark>g</mark></p>",
-            "a b c d `e` f g",
-            &[("<mark>", 1), ("colour", 4), ("text size", 2)],
+            "a b c d `e` f <mark>g</mark>",
+            &[("colour", 4), ("text size", 2)],
         );
         check_lost(
             "<p>a <span style=\"display:none\">b</span></p><div style=\"color: red; Display: NONE !important\">c</div>",
@@ -2421,6 +2432,10 @@ mod tests {
         check(&code("padding: 2.0px 4.0px;background-color:var(--ds-background-neutral,#F1F2F4);"), "`a`");
         check_lost(&code("background-color: rgb(255,0,0);"), "`a`", &[("colour", 1)]);
         check_lost(&code("background-color: var(--ds-background-neutral,#F1F2F4);color: red"), "`a`", &[("colour", 1)]);
+        let yellow = "background-color:var(--ds-background-accent-yellow-subtlest,#FFF7D6);";
+        check(&format!("<p>a <span style=\"{yellow}\"><b>b</b></span></p>"), "a <mark>**b**</mark>");
+        let more = format!("<p><span style=\"color: red;{yellow}\">a</span><b style=\"{yellow}\">b</b></p>");
+        check_lost(&more, "<mark>a</mark>**b**", &[("colour", 2)]);
         let not_code = "<p><b style=\"background-color:var(--ds-background-neutral,#F1F2F4);\">a</b></p>";
         check_lost(not_code, "**a**", &[("colour", 1)]);
         check_lost(

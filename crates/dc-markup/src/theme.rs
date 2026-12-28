@@ -19,6 +19,8 @@ pub struct Theme {
 pub(crate) struct Confluence {
     /// Of inline code.
     pub code: Css,
+    /// Of `<mark>`, which Confluence has no element for. It is found again by all of these rules.
+    pub mark: Css,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -81,6 +83,11 @@ impl Css {
     /// `rgb(241,242,244)`.
     pub fn has(&self, name: &str, value: &str) -> bool {
         self.0.iter().any(|(known, own)| known == name && stored(own) == stored(value))
+    }
+
+    /// Whether an element has all of the rules. `property` gives the value of one. No element has them if there are none.
+    pub fn is_on<'e>(&self, property: impl Fn(&str) -> Option<&'e str>) -> bool {
+        !self.0.is_empty() && self.0.iter().all(|(name, _)| property(name).is_some_and(|value| self.has(name, value)))
     }
 }
 

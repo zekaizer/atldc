@@ -148,6 +148,7 @@ pub enum Style {
     Subscript,
     Superscript,
     Small,
+    Marked,
 }
 
 /// A length of HTML in whole pixels. `None` is one in other units, or one that is not above zero.

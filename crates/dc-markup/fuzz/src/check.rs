@@ -101,6 +101,7 @@ const ELEMENTS: &[(&str, &[&str])] = &[
     ("ri:attachment", &["ri:filename"]),
     ("ri:url", &["ri:value"]),
     ("small", &[]),
+    ("span", &["style"]),
     ("strong", &[]),
     ("sub", &[]),
     ("sup", &[]),

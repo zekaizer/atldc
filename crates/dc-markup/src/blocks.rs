@@ -291,6 +291,7 @@ mod tests {
                         Style::Subscript,
                         Style::Superscript,
                         Style::Small,
+                        Style::Marked,
                     ];
                     Inline::Styled(STYLES[random.below(STYLES.len())], random.line(levels - 1, in_link))
                 }

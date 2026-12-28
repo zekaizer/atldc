@@ -477,6 +477,7 @@ impl Choices<'_, '_> {
                     "abbr",
                     "q",
                     "span style=\"text-decoration: line-through;\"",
+                    "span style=\"background-color:var(--ds-background-accent-yellow-subtlest,#FFF7D6);\"",
                     "span style=\"color: red; text-decoration: underline line-through\"",
                     "p style=\"text-decoration: underline;\"",
                     "del style=\"text-decoration: line-through;\"",

@@ -16,7 +16,7 @@ use crate::{Body, CodeBlock, Draw, Lost, Macros, Theme};
 /// A code block that `draw` draws is an image that has the code block in it, as `docs/svg-source.md` says. One of a
 /// language in `macros` is that macro, and not drawn.
 ///
-/// `theme` is only about the look: every theme gives the same text.
+/// `theme` is only about the look, but one without a look for `<mark>` loses that.
 pub fn markdown_to_storage(
     markdown: &str,
     file: &dyn Fn(&str) -> Option<Vec<u8>>,
@@ -209,6 +209,10 @@ impl Writer<'_> {
                     self.element(&with_style("code", &self.theme.confluence.code), |w| w.escaped(text));
                 }
                 Inline::Break => self.text += "<br />",
+                Inline::Styled(Style::Marked, line) if self.theme.confluence.mark.text().is_empty() => {
+                    self.lost.add("<mark>");
+                    self.line(line);
+                }
                 Inline::Styled(style, line) => {
                     let tag = match style {
                         Style::Strong => "strong",
@@ -218,6 +222,7 @@ impl Writer<'_> {
                         Style::Subscript => "sub",
                         Style::Superscript => "sup",
                         Style::Small => "small",
+                        Style::Marked => &with_style("span", &self.theme.confluence.mark),
                     };
                     self.element(tag, |w| w.line(line));
                 }

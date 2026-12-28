@@ -539,6 +539,7 @@ fn mark(pieces: &[Piece], start: usize, end: usize, style: Style) -> (&'static s
         Style::Subscript => ("<sub>", "</sub>"),
         Style::Superscript => ("<sup>", "</sup>"),
         Style::Small => ("<small>", "</small>"),
+        Style::Marked => ("<mark>", "</mark>"),
     }
 }
 

@@ -612,6 +612,7 @@ impl Parser<'_> {
             "sub" => Some(Style::Subscript),
             "sup" => Some(Style::Superscript),
             "small" => Some(Style::Small),
+            "mark" => Some(Style::Marked),
             "code" | "kbd" | "samp" | "tt" => None,
             "details" if place != Place::Line => {
                 self.attributes(tag);
