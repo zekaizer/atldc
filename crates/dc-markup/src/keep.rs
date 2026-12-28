@@ -15,7 +15,6 @@ use crate::model::{Align, Block, Cell, Inline, Kind, Macro, Source, Style, Task,
 use crate::origin::Origin;
 use crate::parse::{Parsed, Present, parse_with};
 use crate::read::{Outline, outline};
-use crate::sequence::common;
 use crate::storage::{Writer, status};
 use crate::svg::{Drawing, hash, own_images};
 use crate::words::{Token, changes, line_key, links, tokens};
@@ -654,16 +653,11 @@ impl Editor<'_, '_> {
         new: &[Inline],
         writer: &mut Writer<'_>,
     ) -> Option<Vec<(Range<usize>, String)>> {
-        let pairs = |old: &[Token<'_>], new: &[Token<'_>]| {
-            let keys = |tokens: &[Token<'_>]| tokens.iter().map(|token| format!("{token:?}")).collect::<Vec<_>>();
-            let (old, new) = (keys(old), keys(new));
-            common(old.len(), new.len(), |i, j| old[i] == new[j])
-        };
         // Behind a macro with a body its line has no place for more.
         if origin.line.is_none() && is_macro(old) && !is_macro(new) {
             return None;
         }
-        changes(self.storage, origin, old, new, &pairs, writer)
+        changes(self.storage, origin, old, new, writer)
     }
 
     /// `old` is the block in each form.

@@ -10,6 +10,7 @@ use crate::NewMacro;
 use crate::model::{Inline, Macro, Source, is_name};
 use crate::origin::{Origin, Span};
 use crate::read::{MacroPlaces, ParameterPlace};
+use crate::sequence::common;
 use crate::storage::{Writer, escape};
 
 /// Two are equal if they say the same.
@@ -390,9 +391,6 @@ fn is_in_item(text: &str) -> bool {
     depth > 0
 }
 
-/// The numbers of the tokens that stay, in pairs.
-pub type Common<'a> = &'a dyn Fn(&[Token<'_>], &[Token<'_>]) -> Vec<(usize, usize)>;
-
 /// What takes the place of which pieces of `storage` to make `new` of the line `old`, which is at `origin`. `None` is a
 /// line where another change than one inside of a text is necessary.
 ///
@@ -402,7 +400,6 @@ pub fn changes(
     origin: &Origin,
     old: &[Inline],
     new: &[Inline],
-    common: Common<'_>,
     writer: &mut Writer<'_>,
 ) -> Option<Vec<(Range<usize>, String)>> {
     let (old, new) = (tokens(old), tokens(new));
@@ -456,7 +453,10 @@ pub fn changes(
         let start = found.get(before[i]).and_then(|letter| letter.start);
         start.is_some_and(|start| storage[start..].starts_with("<ac:"))
     };
-    let mut pairs = with_names(common(&old, &new), &old, &new, is_macro);
+    let keys = |tokens: &[Token<'_>]| tokens.iter().map(|token| format!("{token:?}")).collect::<Vec<_>>();
+    let (old_keys, new_keys) = (keys(&old), keys(&new));
+    let pairs = common(old.len(), new.len(), |i, j| old_keys[i] == new_keys[j]);
+    let mut pairs = with_names(pairs, &old, &new, is_macro);
     let mut written = Vec::new();
     for (i, j) in &pairs {
         if let (Token::Macro(was), Token::Macro(is)) = (&old[*i], &new[*j])
