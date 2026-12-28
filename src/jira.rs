@@ -175,16 +175,38 @@ fn head(client: &Client<'_>, issue: &Value) -> String {
     format!("{key} {summary}\n{} (server {})\n\n", client.url(&["browse", &key]), client.server)
 }
 
+/// Fails if `issue` lacks one of the fields in `only`, which has names and ids.
+pub fn refuse_unknown(issue: &Value, only: &[String]) -> Result<(), Failure> {
+    let known = |wanted: &str| {
+        issue["names"].as_object().into_iter().flatten().any(|(id, name)| id == wanted || name == wanted)
+    };
+    let unknown: Vec<_> = only.iter().map(|wanted| wanted.trim()).filter(|wanted| !known(wanted)).collect();
+    if unknown.is_empty() {
+        return Ok(());
+    }
+    let unknown = unknown.iter().map(|wanted| format!("{wanted:?}")).collect::<Vec<_>>().join(", ");
+    Err(Failure::new(Failure::NOT_FOUND, format!("issue {} has no field {unknown}", text(&issue["key"]))))
+}
+
 /// The fields with a short value, a line each, and the names and values of those that hold wiki markup.
-fn fields_text(issue: &Value) -> (String, Vec<(&str, &str)>) {
+///
+/// `only` has the names and ids of the fields to show, also if they are empty. Without any, all are shown that are not empty.
+fn fields_text<'a>(issue: &'a Value, only: &[String]) -> (String, Vec<(&'a str, &'a str)>) {
     let fields = &issue["fields"];
+    let is_chosen = |id: &str, name: &Value| {
+        if !only.is_empty() {
+            let is_apart = ["description", "comment"].contains(&id);
+            return !is_apart && only.iter().any(|wanted| wanted.trim() == id || name == wanted.trim());
+        }
+        let kind = issue["schema"][id]["custom"].as_str();
+        !APART.contains(&id) && !kind.is_some_and(|kind| INTERNAL.contains(&kind))
+    };
     let mut out = String::new();
     let mut names: Vec<(usize, &str, &str)> = issue["names"]
         .as_object()
         .into_iter()
         .flatten()
-        .filter(|(id, _)| !APART.contains(&id.as_str()))
-        .filter(|(id, _)| !issue["schema"][id]["custom"].as_str().is_some_and(|kind| INTERNAL.contains(&kind)))
+        .filter(|(id, name)| is_chosen(id, name))
         .map(|(id, name)| {
             let place = FIRST.iter().position(|first| first == id).unwrap_or(FIRST.len());
             (place, name.as_str().unwrap_or(id), id.as_str())
@@ -193,10 +215,13 @@ fn fields_text(issue: &Value) -> (String, Vec<(&str, &str)>) {
     names.sort_unstable();
     let mut bodies: Vec<_> = wiki(&fields["description"]).map(|wiki| ("Description", wiki)).into_iter().collect();
     for (_, name, id) in names {
-        if id == "environment" || issue["schema"][id]["custom"] == TEXT {
-            bodies.extend(wiki(&fields[id]).map(|wiki| (name, wiki)));
-        } else if let Some(value) = plain(&fields[id]) {
+        let is_wiki = id == "environment" || issue["schema"][id]["custom"] == TEXT;
+        if let Some(wiki) = wiki(&fields[id]).filter(|_| is_wiki) {
+            bodies.push((name, wiki));
+        } else if let Some(value) = plain(&fields[id]).filter(|_| !is_wiki) {
             out += &format!("{name}: {value}\n");
+        } else if !only.is_empty() {
+            out += &format!("{name}: -\n");
         }
     }
     (out, bodies)
@@ -208,8 +233,8 @@ fn comments(issue: &Value) -> (&[Value], u64) {
     (shown, comments["total"].as_u64().unwrap_or(shown.len() as u64))
 }
 
-pub fn show_text(client: &Client<'_>, issue: &Value) -> Long {
-    let (mut out, bodies) = fields_text(issue);
+pub fn show_text(client: &Client<'_>, issue: &Value, only: &[String]) -> Long {
+    let (mut out, bodies) = fields_text(issue, only);
     let names = attachment_names(issue);
     let markdown = |wiki: &str| {
         let markdown = wiki_to_markdown(wiki, &names, &|_| None);
@@ -237,7 +262,7 @@ fn quote(text: &str) -> String {
 }
 
 /// Writes the description to `file` and says what the other fields are.
-pub fn save(client: &Client<'_>, issue: &Value, file: &Path) -> Result<String, Failure> {
+pub fn save(client: &Client<'_>, issue: &Value, only: &[String], file: &Path) -> Result<String, Failure> {
     let key = text(&issue["key"]);
     let Some(wiki) = wiki(&issue["fields"]["description"]) else {
         return Err(Failure::new(Failure::OTHER, format!("issue {key} has no description, so nothing was saved")));
@@ -252,7 +277,7 @@ pub fn save(client: &Client<'_>, issue: &Value, file: &Path) -> Result<String, F
     let names = attachment_names(issue);
     let saved = save::save("Description", file, download, |image| Ok(wiki_to_markdown(wiki, &names, image)))?;
 
-    let (mut out, bodies) = fields_text(issue);
+    let (mut out, bodies) = fields_text(issue, only);
     for (name, _) in &bodies[1..] {
         out += &format!("{name}: not shown with --save\n");
     }

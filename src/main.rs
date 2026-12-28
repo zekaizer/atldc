@@ -54,13 +54,14 @@ fn run(cli: Cli) -> Result<Output, Failure> {
 fn read(command: &Read, client: &Client<'_>, macros: &Macros, json: bool) -> Result<Output, Failure> {
     let whole = |text| Ok(Output { text, note: None });
     let (response, shown) = match command {
-        Read::Issue(ReadIssue::Show { issue, cut, .. }) => {
+        Read::Issue(ReadIssue::Show { issue, fields, cut, .. }) => {
             let key = jira::key(issue).map_err(Failure::refused)?;
             cut.save.as_deref().map_or(Ok(()), save::check)?;
             let found = jira::show(client, &key)?;
+            jira::refuse_unknown(&found, fields)?;
             let shown = match &cut.save {
-                Some(file) => whole(jira::save(client, &found, file)?),
-                None => parts::choose(&jira::show_text(client, &found), cut.part.as_ref()),
+                Some(file) => whole(jira::save(client, &found, fields, file)?),
+                None => parts::choose(&jira::show_text(client, &found, fields), cut.part.as_ref()),
             };
             (found, shown)
         }

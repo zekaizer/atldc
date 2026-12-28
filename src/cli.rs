@@ -17,7 +17,8 @@ Usage: atldc <read|preview|write> <issue|page> <COMMAND> [OPTIONS]
   write    Send the change to the server.
 
 Commands:
-  atldc read issue show <ISSUE>      Fields, and description and comments as Markdown. To copy or change the description,
+  atldc read issue show <ISSUE> [--fields <NAME,...>]
+                                     Fields, and description and comments as Markdown. To copy or change the description,
                                      add --save <FILE.md>
   atldc read issue search <JQL>
   atldc read issue fields --project <KEY> --type <TYPE>
@@ -39,6 +40,8 @@ Options:
   --save <FILE.md>     With show: write the whole body of the page or description of the issue, in Markdown, to a new
                        file instead of printing it, with its attached SVG, PNG, JPEG, GIF, WebP and BMP images beside it.
                        An image that is alone in its paragraph and was drawn from a code block becomes that code block
+  --fields <NAME,...>  Of the fields, show only these, by name or id, also if they are empty. The description and the comments
+                       are shown all the same
   --limit <N>          Most results a search returns, 20 if not given
   --json               Print JSON instead of text, always in full
   --body-file <FILE>   Read the body from FILE, or from stdin with -. It is always Markdown: storage format and wiki markup
@@ -99,6 +102,9 @@ pub enum ReadIssue {
     Show {
         /// Issue key or URL
         issue: String,
+        /// Of the fields, show only these, by name or id, also if they are empty
+        #[arg(long, value_name = "NAME,...", value_delimiter = ',', conflicts_with = "json")]
+        fields: Vec<String>,
         #[command(flatten)]
         cut: Cut,
         #[command(flatten)]

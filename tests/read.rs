@@ -164,6 +164,23 @@ Comments: 1, every line of a body starts with >
 }
 
 #[test]
+fn only_the_named_fields_are_shown() {
+    let server = Server::start(|_, _| ok(issue()));
+    let show =
+        |fields: &str| run("only-fields", &lab(&server), &["read", "issue", "show", "PROJ-1", "--fields", fields]);
+    let out = show("Team,status, Resolution ,customfield_10005,customfield_10007,Comment");
+    done(&out);
+    let (head, rest) = out.stdout.split_once(" (server lab)\n\n").expect("head");
+    assert!(head.starts_with("PROJ-1 Login fails\n"), "{head}");
+    let (fields, rest) = rest.split_once("\nDescription (").expect("description");
+    assert_eq!(fields, "Status: Open\nResolution: -\nTeam: Core\n순위: 0|i0006v:\n");
+    assert!(rest.contains("\nTest plan (Markdown):\n> - [Login]"), "{rest}");
+    assert!(rest.contains("\nComments: 1, ") && !rest.contains("환경"), "{rest}");
+
+    failed(&show("Status,Taem,x"), 4, &["issue PROJ-1 has no field \"Taem\", \"x\""]);
+}
+
+#[test]
 fn an_issue_url_gives_its_key() {
     let server = Server::start(|_, _| ok(issue()));
     for path in [

@@ -94,6 +94,7 @@ const READS: &[&[&str]] = &[
     &["read", "issue", "show", "PROJ-123", "--part", "all"],
     &["read", "page", "search", "space = DEV"],
     &["read", "issue", "fields", "--project", "OPS", "--type", "Bug"],
+    &["read", "issue", "show", "PROJ-123", "--fields", "Status,Assignee"],
 ];
 const WRITES: &[&[&str]] = &[
     &["issue", "create", "--project", "OPS", "--type", "Bug", "--title", "Login fails", "--body-file", "note.md"],
@@ -131,6 +132,7 @@ fn refuses_other_shapes() {
         &["read", "issue", "show", "PROJ-123", "--serv", "lab"],
         &["read", "page", "show", "1", "--part", "2", "--json"],
         &["read", "page", "search", "x", "--part", "2"],
+        &["read", "issue", "show", "PROJ-123", "--fields", "Status", "--json"],
     ];
     for args in cases {
         refused(&atldc("shapes", Some(ONE), args), &["Usage: atldc"]);
