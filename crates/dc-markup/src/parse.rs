@@ -111,8 +111,8 @@ pub fn parse_with(
     let arena = Arena::new();
     let mut options = options();
     let to_user = |link: BrokenLinkReference<'_>| {
-        let label = format!("{}]", link.original.replace(&sign, ""));
-        Some(ResolvedReference::new(format!("{sign}{}", user(mention(&label)?)), ""))
+        let label = link.original.strip_suffix(&sign)?.replace(&sign, "");
+        Some(ResolvedReference::new(format!("{sign}{}", user(&label)), ""))
     };
     options.parse.broken_link_callback = Some(Arc::new(to_user));
     let root = parse_document(&arena, &source, &options);
@@ -187,31 +187,64 @@ fn free_sign(source: &str) -> String {
     "\u{fdd0}".repeat(longest + 1)
 }
 
-/// Puts `sign` between a mention and what the parser would take together with it: the label of another link before or
-/// behind it, and the colon of a definition. A bracket behind a backslash starts none.
+/// Puts `sign` at the end of each mention, and between it and what the parser would take together with it: the label of
+/// another link before or behind it, and the colon of a definition. A bracket behind a backslash starts none.
 ///
 /// The parser takes no label with a bracket in it, so such a bracket gets a backslash behind two signs. `clean` takes it
-/// out. Before a target the label is the text of a link.
+/// out. In the text of a link a mention is text, as the link would be none. It then has the sign behind its `~`.
 fn mark_mentions(source: &str, sign: &str) -> String {
+    let starts = source.match_indices("[~").map(|(at, _)| at).filter(|at| !is_escaped(source, *at));
+    let labels = starts.filter_map(|start| Some((start, mention(&source[start + 1..])?)));
+    let end = |start: usize, label: &str| start + "[]".len() + label.len();
+    // Before a target the label is the text of a link.
+    let labels: Vec<_> = labels.filter(|(start, label)| !source[end(*start, label)..].starts_with('(')).collect();
+    let linked = linked(source, &labels, sign);
     let (mut text, mut done) = (String::new(), 0);
-    for (start, _) in source.match_indices("[~").filter(|(at, _)| !is_escaped(source, *at)) {
-        let Some(label) = mention(&source[start + 1..]) else { continue };
-        let end = start + "[]".len() + label.len();
-        if source[end..].starts_with('(') {
-            continue;
-        }
-        let is_behind_label = done < start && source[..start].ends_with(']');
-        text.extend([&source[done..start], if is_behind_label { sign } else { "" }, "["]);
-        let mut from = 0;
+    for (i, (start, label)) in labels.into_iter().enumerate() {
+        let is_linked = linked.contains(&i);
+        let is_behind_label = !is_linked && done < start && source[..start].ends_with(']');
+        text.extend([&source[done..start], if is_behind_label { sign } else { "" }]);
+        done = end(start, label);
+        let escape = if is_linked { "\\".to_owned() } else { format!("{sign}{sign}\\") };
+        text.extend(if is_linked { ["\\[~", sign] } else { ["[~", ""] });
+        let mut from = "~".len();
         for (at, _) in label.match_indices(['[', ']']).filter(|(at, _)| !is_escaped(label, *at)) {
-            text.extend([&label[from..at], sign, sign, "\\"]);
+            text.extend([&label[from..at], &escape]);
             from = at;
         }
-        text.extend([&label[from..], "]"]);
-        done = end;
-        text += if source[done..].starts_with(['[', ':']) { sign } else { "" };
+        text.extend([&label[from..], if is_linked { "\\" } else { sign }, "]"]);
+        text += if !is_linked && source[done..].starts_with(['[', ':']) { sign } else { "" };
     }
     text + &source[done..]
+}
+
+/// The numbers of those of `labels` that are in the text of a link.
+fn linked(source: &str, labels: &[(usize, &str)], sign: &str) -> HashSet<usize> {
+    if labels.first().is_none_or(|(start, _)| !source[*start..].contains("](") && !source[*start..].contains("][")) {
+        return HashSet::new();
+    }
+    let (mut text, mut done) = (String::new(), 0);
+    for (i, (start, label)) in labels.iter().enumerate() {
+        text.extend([&source[done..*start], sign, &i.to_string(), sign]);
+        done = start + "[]".len() + label.len();
+    }
+    text += &source[done..];
+    let arena = Arena::new();
+    let root = parse_document(&arena, &text, &options());
+    let mut found = HashSet::new();
+    let numbers =
+        |text: &str| text.split(sign).skip(1).step_by(2).filter_map(|number| number.parse().ok()).collect::<Vec<_>>();
+    for node in root.descendants() {
+        let NodeValue::Link(link) = &node.data().value else { continue };
+        // The text of `<https://a.b/[~kim]>` is its address, where a backslash is no escape.
+        let address = numbers(&link.url);
+        for node in node.descendants() {
+            if let NodeValue::Text(text) = &node.data().value {
+                found.extend(numbers(text).into_iter().filter(|number: &usize| !address.contains(number)));
+            }
+        }
+    }
+    found
 }
 
 fn is_escaped(text: &str, at: usize) -> bool {
@@ -1461,6 +1494,8 @@ impl Parser<'_> {
 
     /// `[macro NAME: …]` and `{#name}` are how the reader of page bodies writes a macro and an anchor.
     fn text(&mut self, text: &str, content: &mut Content) {
+        let in_links = text.matches(&format!("[~{}", self.sign)).count();
+        (0..in_links).for_each(|_| self.lost.add("mention in a link"));
         let text = self.clean(text).replace('\n', " ");
         for rest in text.split("[macro ").skip(1) {
             if let Some(end) =

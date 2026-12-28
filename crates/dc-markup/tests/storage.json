@@ -319,8 +319,8 @@
   },
   {
     "name": "no-mentions",
-    "markdown": "[~] [~ kim] [a][~ kim] [~~a~~] [^~a] [~kim](https://a.b) [~kim [a](https://a.b)] \\[~R&D Kim] `[~R&D Kim]` [~kim",
-    "storage": "<p>[~] [~ kim] [a][~ kim] [<del>a</del>] [^~a] <a href=\"https://a.b\">~kim</a> [~kim <a href=\"https://a.b\">a</a>] [~R&amp;D Kim] <code>[~R&amp;D Kim]</code> [~kim</p>",
+    "markdown": "[~] [~ kim] [a][~ kim] [a][ ~kim] [~~a~~] [^~a] [~kim](https://a.b) [~kim [a](https://a.b)] \\[~R&D Kim] `[~R&D Kim]` [~kim",
+    "storage": "<p>[~] [~ kim] [a][~ kim] [a][ ~kim] [<del>a</del>] [^~a] <a href=\"https://a.b\">~kim</a> [~kim <a href=\"https://a.b\">a</a>] [~R&amp;D Kim] <code>[~R&amp;D Kim]</code> [~kim</p>",
     "lost": ""
   },
   {
@@ -331,8 +331,14 @@
   },
   {
     "name": "mention-in-a-link",
-    "markdown": "[a [~kim]](https://a.b)",
-    "storage": "<p>[a <ac:link><ri:user ri:username=\"kim\" /></ac:link>](<a href=\"https://a.b\">https://a.b</a>)</p>",
+    "markdown": "[the plan of [~kim]](https://a.b/plan) [a [~kim]][r] [**[~kim]** by [~lee]](https://a.b) [a [~R&D [x]]](https://a.b) [`[~kim]`](https://a.b) [a [~kim]](b c)\n\n| [a [~kim]](https://a.b) |\n| --- |\n\n[r]: https://a.b",
+    "storage": "<p><a href=\"https://a.b/plan\">the plan of [~kim]</a> <a href=\"https://a.b\">a [~kim]</a> <a href=\"https://a.b\"><strong>[~kim]</strong> by [~lee]</a> <a href=\"https://a.b\">a [~R&amp;D [x]]</a> <a href=\"https://a.b\"><code>[~kim]</code></a> [a <ac:link><ri:user ri:username=\"kim\" /></ac:link>](b c)</p><table><thead><tr><th><a href=\"https://a.b\">a [~kim]</a></th></tr></thead><tbody></tbody></table>",
+    "lost": "mention in a link (6)"
+  },
+  {
+    "name": "mention-in-an-address",
+    "markdown": "<https://x.y/[~a]b> [c](https://x.y)\n\nhttps://x.y/[~a] [c](https://x.y)",
+    "storage": "<p><a href=\"https://x.y/[~a]b\">https://x.y/[~a]b</a> <a href=\"https://x.y\">c</a></p><p><a href=\"https://x.y/[~a]\">https://x.y/[~a]</a> <a href=\"https://x.y\">c</a></p>",
     "lost": ""
   },
   {

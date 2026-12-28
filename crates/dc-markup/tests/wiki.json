@@ -168,6 +168,12 @@
     "lost": "mention Kim Lee [ACME], mention a|b, mention {code}"
   },
   {
+    "name": "mention-in-a-link",
+    "markdown": "[the plan of [~kim]](https://a.b/plan)",
+    "wiki": "[the plan of &#91;~kim&#93;|https://a.b/plan]",
+    "lost": "mention in a link"
+  },
+  {
     "name": "mentions-in-blocks",
     "markdown": "## [~kim]\n\n- [~kim] a\n\n| [~kim] |\n| --- |\n| b |",
     "wiki": "h2. [~kim]\n\n* [~kim] a\n\n|| [~kim] ||\n| b |",
