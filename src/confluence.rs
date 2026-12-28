@@ -214,7 +214,9 @@ pub fn attachments_text(client: &Client<'_>, page: &Value, attached: &[Value]) -
 pub fn attachment(client: &Client<'_>, page: &str, name: &str) -> Result<Option<Value>, Failure> {
     let path = ["rest", "api", "content", page, "child", "attachment"];
     let mut found = client.get(&path, &[("filename", name), ("expand", "version")], "results")?;
-    Ok(found["results"].get_mut(0).map(Value::take))
+    // A blank name can count as none, and the server then gives any attachment.
+    let is_same = |found: &Value| found["title"].as_str().is_some_and(|it| it.to_lowercase() == name.to_lowercase());
+    Ok(found["results"].get_mut(0).map(Value::take).filter(is_same))
 }
 
 /// Writes the attachment `name` of the page to `file` as it is.

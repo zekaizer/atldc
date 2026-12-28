@@ -549,12 +549,15 @@ fn an_attachment_that_is_not_what_the_list_says_is_not_saved() {
         assert_eq!(files(&home), [""; 0], "{words:?}");
     }
     let server = attached("a\nb.txt", 6, reply("hello"));
-    let out = save_attachment("other-attachment", &server, "a", "a.txt");
+    let out = save_attachment("other-attachment", &server, "a\nb.txt", "a.txt");
     failed(&out, 1, &["the attachment a b.txt was not saved"]);
     let server = attached("a.txt", 6, reply("hello\n"));
     let out = save_attachment("other-attachment", &server, "no.txt", "a.txt");
     failed(&out, 4, &["page 123 has no attachment \"no.txt\"", "read page attachments"]);
-    assert_eq!(server.lines().len(), 1);
+    // A server can take a blank name for none, and then gives any attachment.
+    let out = save_attachment("other-attachment", &server, "", "a.txt");
+    failed(&out, 4, &["page 123 has no attachment \"\""]);
+    assert_eq!(server.lines().len(), 2);
 }
 
 /// Users allow `atldc read` for good, and anyone who can write in the wiki chooses the content.
