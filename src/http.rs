@@ -341,8 +341,15 @@ impl<'a> Client<'a> {
         };
         let made = made.map_err(|failure| Failure { unsure, ..failure })?;
         if !names(&made) {
-            let message = format!("the answer of server {} does not name what was changed", self.server);
-            return Err(Failure { unsure: true, ..Failure::new(Failure::OTHER, message) });
+            // With 207 the API of the boards says that it did not rank the issue. An entry has the status and the reasons.
+            let refusal = made["entries"].as_array().into_iter().flatten().find_map(|entry| {
+                let status = u16::try_from(entry["status"].as_u64()?).ok().filter(|status| *status >= 400)?;
+                Some(self.refusal(status, &reasons(entry)))
+            });
+            return Err(refusal.unwrap_or_else(|| {
+                let message = format!("the answer of server {} does not name what was changed", self.server);
+                Failure { unsure: true, ..Failure::new(Failure::OTHER, message) }
+            }));
         }
         Ok(made)
     }
@@ -455,15 +462,19 @@ impl<'a> Client<'a> {
             return Ok(response);
         }
         let body = body(&mut response).map_err(|e| self.broken_off(&e))?;
-        let code = if matches!(status, 403 | 404) { Failure::NOT_FOUND } else { Failure::OTHER };
         let reasons = match serde_json::from_slice(&body) {
             Ok(body) => reasons(&body),
             // The API says in JSON what it does not have.
             Err(_) if status == 404 => format!("; is {} the right URL?", self.base),
             Err(_) => reason(&words(&String::from_utf8_lossy(&body))),
         };
-        let message = format!("server {server} answered {status}{reasons}");
-        Err(Failure { status: Some(status), ..Failure::new(code, message) })
+        Err(self.refusal(status, &reasons))
+    }
+
+    fn refusal(&self, status: u16, reasons: &str) -> Failure {
+        let code = if matches!(status, 403 | 404) { Failure::NOT_FOUND } else { Failure::OTHER };
+        let message = format!("server {} answered {status}{reasons}", self.server);
+        Failure { status: Some(status), ..Failure::new(code, message) }
     }
 }
 
@@ -524,10 +535,11 @@ fn header(response: &Response<Body>, name: &str) -> Option<String> {
     Some(response.headers().get(name)?.to_str().ok()?.to_owned())
 }
 
-/// Jira has `errorMessages` and `errors` by field, Confluence has `message`. An app or a proxy that stands before the API
-/// can have any other form, which is given as it is.
+/// Jira has `errorMessages` and `errors`, by field or as a list, and Confluence has `message`. An app or a proxy that
+/// stands before the API can have any other form, which is given as it is.
 fn reasons(body: &Value) -> String {
-    let general = body["errorMessages"].as_array().into_iter().flatten().chain([&body["message"]]);
+    let general = [&body["errorMessages"], &body["errors"]].into_iter().filter_map(Value::as_array).flatten();
+    let general = general.chain([&body["message"]]);
     let mut all: Vec<String> = general.filter_map(|m| m.as_str().map(str::to_owned)).collect();
     let fields = body["errors"].as_object().into_iter().flatten();
     all.extend(fields.map(|(field, m)| format!("{field}: {}", m.as_str().unwrap_or_default())));

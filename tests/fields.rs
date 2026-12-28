@@ -1071,7 +1071,17 @@ fn a_rank_that_fails_names_the_place_that_was_sent() {
     let (first, second) = (of("PROJ-1", "PROJ-9 Release"), of("PROJ-5", "PROJ-1 Login fails"));
     let left = format!("; not changed: {first}, {second}\n");
     failed(&call("rank-no", || status(400, json!({"errorMessages": ["no"]}))), 1, &["answered 400: no", &left]);
+    // The documentation of the API has an example in this form.
+    let entry = || {
+        let entry = json!({"issueId": 1, "issueKey": "PROJ-1", "status": 403, "errors": ["You may not", "Ask"]});
+        status(207, json!({"entries": [entry]}))
+    };
+    failed(&call("rank-entry", entry), 4, &["error: server lab answered 403: You may not: Ask", &left]);
+    let later = || status(207, json!({"entries": [{"issueKey": "PROJ-1", "status": 503, "errors": ["Try later"]}]}));
+    failed(&call("rank-later", later), 1, &["error: server lab answered 503: Try later", &left]);
     let lost = format!("; this may have been changed all the same: {first}; not changed: {second}\n");
+    let open = || status(207, json!({"entries": [{"issueKey": "PROJ-1", "status": 200}]}));
+    failed(&call("rank-open", open), 1, &["does not name what was changed", &lost]);
     failed(&call("rank-lost", || status(0, json!(null))), 1, &[&lost]);
 }
 
