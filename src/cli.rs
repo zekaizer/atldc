@@ -20,9 +20,9 @@ Usage: atldc <read|preview|write> <issue|page> <COMMAND> [OPTIONS]
   write    Send the change to the server.
 
 Commands:
-  atldc read issue show <ISSUE> [--fields <NAME,...>] [--with-comments]
-                                     Fields, and description and comments as Markdown. To copy or change the description,
-                                     add --save <FILE.md>, and to copy the comments too, also --with-comments
+  atldc read issue show <ISSUE> [--fields <NAME,...>] [--save <FILE.md> [--with-comments]]
+                                     Fields, and description and comments as Markdown. --save copies the description to a
+                                     file, and with --with-comments also each comment
   atldc read issue comment <ISSUE> <COMMENT>
                                      One comment, as Markdown. To copy or change it, add --save <FILE.md>
   atldc read issue attachments <ISSUE>
@@ -35,7 +35,8 @@ Commands:
   atldc read issue search <JQL> [--fields <NAME,...>]
                                      Key, status, assignee and summary. For others name them: --fields status,priority,due
   atldc read issue fields --project <KEY> --type <TYPE>
-                                     The fields that a new issue can have, and which it needs
+                                     The fields that a new issue can have, and which it needs. For a type that the project
+                                     does not have, the types that it has
   atldc read page show <PAGE> [--version <N>]
                                      Version, labels, names of attachments, and body as Markdown. To copy or change a page,
                                      add --save <FILE.md>
@@ -52,7 +53,8 @@ Commands:
   atldc read page search <CQL>       With --json also the version of each page and the pages above it. 'ancestor = 123456'
                                      finds all pages below a page
   atldc <preview|write> issue create --project <KEY> --type <TYPE> --title <TEXT> [--parent <ISSUE>] [--body-file <FILE>] [--set <FIELD=VALUE>]... [--fields-file <FILE.json>]
-                                     With --parent and the type for it, such as Sub-task, a sub-task of that issue
+                                     --set gives it labels, a priority, an epic and so on, as with issue edit. With
+                                     --parent and the type for it, such as Sub-task, it is a sub-task of that issue
   atldc <preview|write> issue comment <ISSUE> --body-file <FILE>
   atldc <preview|write> issue log-work <ISSUE> --time <TIME> [--started <WHEN>] [--body-file <FILE>]
                                      The body is a comment. The remaining estimate gets smaller by the time
@@ -62,8 +64,8 @@ Commands:
   atldc <preview|write> issue transition <ISSUE>... --to <STATUS> [--set <FIELD=VALUE>]...
                                      Move issues to another status. issue show lists those that one can go to
   atldc <preview|write> issue edit <ISSUE>... [--set <FIELD=VALUE>]... [--add <FIELD=VALUE>]... [--remove <FIELD=VALUE>]...
-                                     Change fields other than the description: title, assignee, labels, versions,
-                                     sprint, epic, type, ...
+                                     Change fields other than the description: Summary (its title), Assignee, Priority,
+                                     Labels, Due Date, Sprint, Epic Link, Issue Type, Fix Version/s, Component/s, ...
   atldc <preview|write> issue rank <ISSUE>... (--before <ISSUE> | --after <ISSUE>)
                                      Put issues before or after another one on the boards and in the backlog, in the
                                      order given. issue search shows the present order with 'ORDER BY Rank'
@@ -105,9 +107,16 @@ Commands:
                                      Attached by atldc and shown neither in the page nor in its comments. Old versions
                                      and other pages lose them too
 
+To change a text, which is a page, a comment or the description of an issue:
+  atldc read page show 123456 --save page.md
+                                     Prints the body hash. Now edit page.md
+  atldc write page update 123456 --body-file page.md --body-hash <HASH>
+
 <ISSUE> is an issue key or its URL. <PAGE> is a page id or its URL. <COMMENT> is the id of a comment.
 <ISSUE>... is one or more, as in PROJ-1 PROJ-2. All of them are checked before the first one is changed.
 The same id can exist on several servers, as a different issue or page.
+A name or value that the server does not know is refused, with those that it has: fields and their values, statuses,
+sprints, relations of links and users. There is no command to list them.
 
 Options:
   --server <NAME>      The server to use. Needed with several servers unless you pass a URL; without it atldc
