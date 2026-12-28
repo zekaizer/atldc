@@ -38,13 +38,27 @@ impl FromStr for Entry {
 /// What the REST API takes for a value, and the value as one reads it.
 type Known = (Value, String);
 
+/// The option that an entry was given with.
+#[derive(Clone, Copy, PartialEq)]
+enum Way {
+    Set,
+    Add,
+    Remove,
+}
+
+/// What a field gets.
+enum New {
+    /// These values in place of the present ones. None empties the field.
+    Whole(Vec<Known>),
+    /// Some values more, and some less.
+    Parts { add: Vec<Known>, remove: Vec<Known> },
+}
+
 /// The changes of one field.
 struct Change<'a> {
     id: &'a str,
     field: &'a Value,
-    set: Option<Vec<Known>>,
-    add: Vec<Known>,
-    remove: Vec<Known>,
+    new: New,
     /// What the new value lost in the conversion from Markdown.
     lost: Lost,
 }
@@ -293,36 +307,30 @@ impl Form<'_> {
     /// What `set`, `add` and `remove` mean, by field.
     fn changes(&self, set: &[Entry], add: &[Entry], remove: &[Entry]) -> Result<Vec<Change<'_>>, Failure> {
         let mut changes: Vec<Change<'_>> = Vec::new();
-        let all = set.iter().map(|e| ("--set", e)).chain(add.iter().map(|e| ("--add", e)));
-        for (option, entry) in all.chain(remove.iter().map(|e| ("--remove", e))) {
+        let all = set.iter().map(|e| (Way::Set, e)).chain(add.iter().map(|e| (Way::Add, e)));
+        for (way, entry) in all.chain(remove.iter().map(|e| (Way::Remove, e))) {
             let (id, field) = self.find(&entry.field)?;
             let at = changes.iter().position(|change| change.id == id).unwrap_or(changes.len());
             if at == changes.len() {
-                changes.push(Change {
-                    id,
-                    field,
-                    set: None,
-                    add: Vec::new(),
-                    remove: Vec::new(),
-                    lost: Lost::default(),
-                });
+                let new = New::Parts { add: Vec::new(), remove: Vec::new() };
+                changes.push(Change { id, field, new, lost: Lost::default() });
             }
             let (change, name) = (&mut changes[at], text(&field["name"]));
-            if change.set.is_some() {
+            let New::Parts { add, remove } = &mut change.new else {
                 let advice = "give all its values in one --set, or only --add and --remove";
                 return Err(Failure::refused(format!("{name} is given twice; {advice}")));
-            }
-            if option != "--set" && !takes(field, "add") {
+            };
+            if way != Way::Set && !takes(field, "add") {
                 return Err(Failure::refused(format!("{name} has one value only; use --set")));
             }
-            if option == "--set" && takes(field, "add") && !takes(field, "set") {
+            if way == Way::Set && takes(field, "add") && !takes(field, "set") {
                 return Err(Failure::refused(format!("{name} takes --add and --remove only")));
             }
             let old = &self.issue["fields"][id];
-            let values = match (option, &*entry.value) {
-                ("--set", "") => Vec::new(),
+            let values = match (way, &*entry.value) {
+                (Way::Set, "") => Vec::new(),
                 (_, "") => return Err(takes_no(field, "empty value")),
-                ("--remove", given) => self.present(field, old, given)?,
+                (Way::Remove, given) => self.present(field, old, given)?,
                 (_, "-") => return Err(takes_no(field, "\"-\", which stands for an empty field")),
                 (_, given) if is_text(field) => {
                     let body = markdown_to_wiki(given, &|_| None, &|_| None, &theme::MARKUP);
@@ -338,13 +346,14 @@ impl Form<'_> {
                     .values(field, &name, given)
                     .map_err(|failure| if id == "issuetype" { failure.and(&self.other_types()) } else { failure })?,
             };
-            match option {
-                "--set" => change.set = Some(values),
-                "--add" => change.add.extend(values),
-                _ => change.remove.extend(values),
+            match way {
+                Way::Set => change.new = New::Whole(values),
+                Way::Add => add.extend(values),
+                Way::Remove => remove.extend(values),
             }
         }
-        for Change { field, add, remove, .. } in &changes {
+        for Change { field, new, .. } in &changes {
+            let New::Parts { add, remove } = new else { continue };
             if let Some((_, both)) = add.iter().find(|(_, new)| remove.iter().any(|(_, gone)| gone == new)) {
                 let name = text(&field["name"]);
                 return Err(Failure::refused(format!("{name} is to get {both:?} and to lose it")));
@@ -356,10 +365,10 @@ impl Form<'_> {
     /// What makes `changes` in one request.
     fn fill(&self, changes: Vec<Change<'_>>) -> Filled {
         let (mut fields, mut update, mut lines, mut all_lost) = (Map::new(), Map::new(), Vec::new(), Lost::default());
-        for Change { id, field, set, add, remove, lost } in changes {
+        for Change { id, field, new, lost } in changes {
             let (name, old) = (text(&field["name"]), &self.issue["fields"][id]);
-            let new = match set {
-                Some(values) => {
+            let new = match new {
+                New::Whole(values) => {
                     let mut new = kept(field, old);
                     let more: Vec<_> = values.iter().map(|(_, new)| new).filter(|one| !new.contains(one)).collect();
                     new.extend(more.into_iter().cloned());
@@ -369,7 +378,7 @@ impl Form<'_> {
                     fields.insert(id.to_owned(), value);
                     new
                 }
-                None => {
+                New::Parts { add, remove } => {
                     let new = changed(old, &add, &remove);
                     let add = add.into_iter().map(|(value, _)| json!({"add": value}));
                     let remove = remove.into_iter().map(|(value, _)| json!({"remove": value}));
@@ -595,7 +604,9 @@ impl Form<'_> {
     }
 
     /// The requests for a change of the watchers, one for each.
-    fn watch(&self, Change { id, field, add, remove, .. }: Change<'_>) -> Vec<(String, Request)> {
+    fn watch(&self, Change { id, field, new, .. }: Change<'_>) -> Vec<(String, Request)> {
+        // `changes` refuses `--set` for them, as `edit` gives them no such operation.
+        let New::Parts { add, remove } = new else { return Vec::new() };
         let (name, mut now) = (text(&field["name"]), values_of(&self.issue["fields"][id]));
         let mut steps = Vec::new();
         for (is_new, (user, shown_user)) in
