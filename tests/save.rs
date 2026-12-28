@@ -401,7 +401,7 @@ fn the_description_of_an_issue_is_saved() {
 Body hash: 53d752fa247b8378
 Status: Open
 Environment: not shown with --save
-Comments: 2, not shown with --save
+Comments: 2, not saved without --with-comments
 
 Description (Markdown; simplified: colour; --json has the original, but no write takes it): saved to docs/PROJ-1.md
 Images: docs/a+b.svg, docs/b.png
@@ -560,6 +560,101 @@ fn an_attachment_becomes_no_file_that_a_program_runs() {
     done(&save_attachment("attachment-kinds", &server, "a.sh", "a.sh.bin"));
     assert_eq!(files(&home), ["a.sh.bin", "link.bin", "old.bin"]);
     assert_eq!(fs::read_to_string(home.join("old.bin")).expect("file"), "mine");
+}
+
+/// An issue with the comments in `comments`, and an attached `b.png`.
+fn commented(description: Value, comments: Value) -> Server {
+    let total = comments.as_array().map(Vec::len);
+    let issue = json!({"key": "PROJ-1", "names": {"environment": "Environment"}, "fields": {
+        "summary": "Build fails", "description": description, "environment": "Linux",
+        "attachment": [{"id": "7", "filename": "b.png"}], "comment": {"total": total, "comments": comments}
+    }});
+    Server::start(move |path, _| match path {
+        "/secure/attachment/7/b.png" => Reply { body: PNG.into(), ..ok(Value::Null) },
+        _ => ok(issue.clone()),
+    })
+}
+
+fn comment(id: &str, body: &str) -> Value {
+    json!({"id": id, "author": {"name": "kim", "displayName": "Kim"}, "created": "2026-12-25", "body": body})
+}
+
+const ALL: [&str; 7] = ["read", "issue", "show", "PROJ-1", "--with-comments", "--save", "docs/a.b.md"];
+
+#[test]
+fn an_issue_is_saved_with_its_comments() {
+    let home = clean("with-comments");
+    let server =
+        commented(json!("*One* !b.png!"), json!([comment("5", "Two !b.png! !c.png!"), comment("12", "Three")]));
+    let out = run("with-comments", &lab(&server), &ALL);
+    done(&out);
+    let hash = |body: &str| format!("{:016x}", dc_markup::hash(body.as_bytes()));
+    let expected = format!(
+        "PROJ-1 Build fails
+{}/browse/PROJ-1 (server lab)
+
+Body hash: {}
+Environment: not shown with --save
+Comments: 2
+
+Description (Markdown): saved to docs/a.b.md
+Images: docs/b.png
+
+[5] Kim (kim), 2026-12-25, body hash {} (Markdown): saved to docs/a.b-comment-5.md
+Images: docs/b.png
+Images not saved, as only attached SVG, PNG, JPEG, GIF, WebP and BMP files up to 64 MB with a valid file name can be: c.png
+
+[12] Kim (kim), 2026-12-25, body hash {} (Markdown): saved to docs/a.b-comment-12.md
+",
+        server.url,
+        hash("*One* !b.png!"),
+        hash("Two !b.png! !c.png!"),
+        hash("Three")
+    );
+    assert_eq!(out.stdout, expected);
+    let read = |name: &str| fs::read_to_string(home.join("docs").join(name)).expect("Markdown");
+    assert_eq!(read("a.b.md"), "**One** ![](b.png)\n");
+    assert_eq!(read("a.b-comment-5.md"), "Two ![](b.png) ![](attachment:c.png)\n");
+    assert_eq!(read("a.b-comment-12.md"), "Three\n");
+    assert_eq!(files(&home.join("docs")), ["a.b-comment-12.md", "a.b-comment-5.md", "a.b.md", "b.png"]);
+    assert_eq!(server.lines().len(), 2, "an image is fetched once: {:?}", server.lines());
+}
+
+#[test]
+fn comments_are_saved_without_a_description() {
+    let home = clean("only-comments");
+    let server = commented(Value::Null, json!([comment("5", "Two")]));
+    let out = run("only-comments", &lab(&server), &ALL);
+    done(&out);
+    assert!(out.stdout.contains("\nDescription: -, so docs/a.b.md was not made\nComments: 1\n"), "{}", out.stdout);
+    assert_eq!(files(&home.join("docs")), ["a.b-comment-5.md"]);
+
+    let out = run("only-comments", &lab(&commented(Value::Null, json!([]))), &ALL);
+    failed(&out, 1, &["PROJ-1 has no description and no comments, so nothing was saved"]);
+}
+
+#[test]
+fn comments_that_the_server_did_not_give_are_counted() {
+    clean("some-comments");
+    let fields = json!({"description": "One", "comment": {"total": 3, "comments": [comment("5", "Two")]}});
+    let server = Server::start(move |_, _| ok(json!({"key": "PROJ-1", "fields": fields})));
+    let out = run("some-comments", &lab(&server), &ALL);
+    done(&out);
+    assert!(out.stdout.contains("\nComments: 3, but the server did not give 2 of them\n"), "{}", out.stdout);
+}
+
+#[test]
+fn an_issue_is_saved_with_all_comments_or_not_at_all() {
+    let home = clean("comment-taken");
+    fs::create_dir(home.join("docs")).expect("folder");
+    fs::write(home.join("docs/a.b-comment-12.md"), "mine").expect("file");
+    let server = commented(json!("One !b.png!"), json!([comment("5", "Two"), comment("12", "Three")]));
+    failed(&run("comment-taken", &lab(&server), &ALL), 2, &["docs/a.b-comment-12.md exists already"]);
+    assert_eq!(server.lines().len(), 1, "no image is fetched before: {:?}", server.lines());
+    let server = commented(json!("One"), json!([comment("../../5", "Two")]));
+    failed(&run("comment-taken", &lab(&server), &ALL), 1, &["comment without a valid id"]);
+    assert_eq!(files(&home.join("docs")), ["a.b-comment-12.md"]);
+    assert_eq!(files(&home), ["docs"]);
 }
 
 #[test]

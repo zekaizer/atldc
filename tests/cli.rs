@@ -99,6 +99,7 @@ const READS: &[&[&str]] = &[
     &["read", "page", "comments", "123456", "--part", "2"],
     &["read", "page", "attachments", "123456"],
     &["read", "page", "attachment", "123456", "a b.pdf", "--save", "b.pdf"],
+    &["read", "issue", "show", "PROJ-123", "--save", "c.md", "--with-comments"],
     &["read", "page", "comment", "123456", "778", "--part", "all"],
 ];
 const WRITES: &[&[&str]] = &[
@@ -157,6 +158,8 @@ fn refuses_other_shapes() {
         &["read", "page", "attachment", "123456", "a.pdf"],
         &["read", "page", "attachment", "123456", "--save", "a.pdf"],
         &["read", "page", "attachment", "123456", "a.pdf", "--save", "a.pdf", "--json"],
+        &["read", "issue", "show", "PROJ-123", "--with-comments"],
+        &["read", "page", "show", "123456", "--save", "c.md", "--with-comments"],
         &["read", "issue", "comment", "PROJ-123"],
     ];
     for args in cases {

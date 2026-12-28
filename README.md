@@ -144,6 +144,12 @@ atldc read page attachment 123456 "report 1.pdf" --save report.pdf
 
 A file that a program could run, such as `build.sh`, is saved with `.bin` added to its name only.
 
+This saves the description of an issue, and each comment to a file of its own beside it:
+
+```bash
+atldc read issue show PROJ-1 --save PROJ-1.md --with-comments
+```
+
 A project can need fields that `issue create` has no option for. This lists them, and `--fields-file` takes
 their values as a JSON object:
 

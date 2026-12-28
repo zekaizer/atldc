@@ -17,9 +17,9 @@ Usage: atldc <read|preview|write> <issue|page> <COMMAND> [OPTIONS]
   write    Send the change to the server.
 
 Commands:
-  atldc read issue show <ISSUE> [--fields <NAME,...>]
+  atldc read issue show <ISSUE> [--fields <NAME,...>] [--with-comments]
                                      Fields, and description and comments as Markdown. To copy or change the description,
-                                     add --save <FILE.md>
+                                     add --save <FILE.md>, and to copy the comments too, also --with-comments
   atldc read issue comment <ISSUE> <COMMENT>
                                      One comment, as Markdown. To copy or change it, add --save <FILE.md>
   atldc read issue search <JQL>
@@ -72,6 +72,7 @@ Options:
                        With attachment: write that to the new FILE, which must end in .txt, .md, .log, .csv, .pdf, .doc,
                        .docx, .xls, .xlsx, .ppt, .pptx, .zip, .gz, .tar, .7z or .bin or as an image does. For any other
                        kind add .bin, as in build.sh.bin
+  --with-comments      With --save: also write each comment to a file of its own beside FILE.md
   --fields <NAME,...>  Of the fields, show only these, by name or id, also if they are empty. The description and the
                        comments are shown all the same
   --limit <N>          Most results a search returns, 20 if not given
@@ -142,6 +143,9 @@ pub enum ReadIssue {
         /// Of the fields, show only these, by name or id, also if they are empty
         #[arg(long, value_name = "NAME,...", value_delimiter = ',', conflicts_with = "json")]
         fields: Vec<String>,
+        /// With --save, also write each comment to a file of its own beside it
+        #[arg(long, requires = "save")]
+        with_comments: bool,
         #[command(flatten)]
         cut: Cut,
         #[command(flatten)]

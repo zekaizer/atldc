@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{ErrorKind, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use dc_markup::{Converted, File, Files, has_image_ending, is_image};
 
@@ -52,40 +52,75 @@ pub fn original(
     if make(file, write)? { Ok(()) } else { Err(taken(file)) }
 }
 
-/// Writes the body that `convert` makes to `file`, and says what was written. `what` is the name of the body, `download`
-/// gives an attachment by its name, or `None` if it is too large.
-///
-/// `convert` asks the function that it gets for the file of each image. A failure leaves no file behind.
-pub fn save(
-    what: &str,
-    file: &Path,
-    download: impl Fn(&str) -> Result<Option<Vec<u8>>, Failure>,
-    convert: impl Fn(Files<'_>) -> Result<Converted, String>,
-) -> Result<String, Failure> {
-    let convert = |image: Files<'_>| {
-        convert(image).map_err(|e| failed(format!("cannot convert the body: {e}; --json has the original")))
-    };
-    let names = RefCell::new(BTreeSet::new());
-    convert(&|name| {
-        names.borrow_mut().insert(name.to_owned());
-        None
-    })?;
-    let (mut images, mut left) = (BTreeMap::new(), Vec::new());
-    for name in names.into_inner() {
-        match image(&name, &download)? {
-            Some(content) => drop(images.insert(name, content)),
-            None => left.push(name.replace(char::is_control, " ")),
-        }
-    }
-    let markdown = convert(&|name| images.get(name).map(|content| File { path: name.to_owned(), content }))?;
-    let format = format(&markdown);
-    images.retain(|name, _| markdown.files.contains(name));
-    let blocks: Vec<_> = markdown.as_code.into_iter().collect();
+/// Gives the Markdown of a body. Asks the function that it gets for the file of each image.
+type Convert<'a> = Box<dyn Fn(Files<'_>) -> Result<Converted, String> + 'a>;
 
-    let folder = file.parent().unwrap_or(Path::new(""));
-    let mut all: Vec<_> = images.into_iter().map(|(name, content)| (folder.join(name), content)).collect();
-    let saved: Vec<_> = all.iter().map(|(path, _)| path.display().to_string()).collect();
-    all.push((file.to_owned(), (markdown.text + "\n").into_bytes()));
+/// A body to save.
+pub struct Text<'a> {
+    /// The name of the body.
+    pub what: String,
+    pub file: PathBuf,
+    pub convert: Convert<'a>,
+}
+
+impl Text<'_> {
+    fn markdown(&self, image: Files<'_>) -> Result<Converted, Failure> {
+        (self.convert)(image).map_err(|e| failed(format!("cannot convert the body: {e}; --json has the original")))
+    }
+
+    /// The names of the images that the body shows.
+    fn images(&self) -> Result<BTreeSet<String>, Failure> {
+        let names = RefCell::new(BTreeSet::new());
+        self.markdown(&|name| {
+            names.borrow_mut().insert(name.to_owned());
+            None
+        })?;
+        Ok(names.into_inner())
+    }
+}
+
+/// Writes the texts to their files, which are all in `folder`, and says what was written. `download` gives an attachment by
+/// its name, or `None` if it is too large. A failure leaves no file behind.
+pub fn save(
+    folder: &Path,
+    texts: &[Text<'_>],
+    download: impl Fn(&str) -> Result<Option<Vec<u8>>, Failure>,
+) -> Result<String, Failure> {
+    let mut images = BTreeMap::new();
+    let mut shown = Vec::new();
+    for text in texts {
+        let names = text.images()?;
+        for name in &names {
+            if !images.contains_key(name) {
+                images.insert(name.clone(), image(name, &download)?);
+            }
+        }
+        shown.push(names);
+    }
+    let content = |name: &str| images.get(name).and_then(Option::as_deref);
+
+    let (mut out, mut used, mut files) = (String::new(), BTreeSet::new(), Vec::new());
+    for (text, names) in texts.iter().zip(shown) {
+        let markdown = text.markdown(&|name| Some(File { path: name.to_owned(), content: content(name)? }))?;
+        out += &format!("\n{} ({}): saved to {}\n", text.what, format(&markdown), text.file.display());
+        let saved: Vec<_> = markdown.files.iter().map(|name| folder.join(name).display().to_string()).collect();
+        let blocks: Vec<_> = markdown.as_code.into_iter().collect();
+        let left = names.iter().filter(|name| content(name).is_none());
+        let left: Vec<_> = left.map(|name| name.replace(char::is_control, " ")).collect();
+        let not_saved = "Images not saved, as only attached SVG, PNG, JPEG, GIF, WebP and BMP files up to 64 MB with a \
+                         valid file name can be";
+        let as_blocks = "Images saved as the code blocks that they are drawn from";
+        for (what, names) in [("Images", saved), (as_blocks, blocks), (not_saved, left)] {
+            if !names.is_empty() {
+                out += &format!("{what}: {}\n", names.join(", "));
+            }
+        }
+        used.extend(markdown.files);
+        files.push((text.file.clone(), (markdown.text + "\n").into_bytes()));
+    }
+    let used = images.into_iter().filter(|(name, _)| used.contains(name));
+    let mut all: Vec<_> = used.filter_map(|(name, content)| Some((folder.join(name), content?))).collect();
+    all.extend(files);
     make_folder(folder)?;
     let mut made = Vec::new();
     if let Err(failure) = all.iter().try_for_each(|(path, content)| place(path, content, &mut made)) {
@@ -93,16 +128,6 @@ pub fn save(
             fs::remove_file(path).map_err(|e| failed(format!("cannot remove {}: {e}", path.display())))?;
         }
         return Err(failure);
-    }
-
-    let mut out = format!("\n{what} ({format}): saved to {}\n", file.display());
-    let not_saved = "Images not saved, as only attached SVG, PNG, JPEG, GIF, WebP and BMP files up to 64 MB with a valid \
-                     file name can be";
-    let as_blocks = "Images saved as the code blocks that they are drawn from";
-    for (what, names) in [("Images", saved), (as_blocks, blocks), (not_saved, left)] {
-        if !names.is_empty() {
-            out += &format!("{what}: {}\n", names.join(", "));
-        }
     }
     Ok(out)
 }

@@ -10,7 +10,7 @@ use crate::change::{self, Attachment, Contents, Old};
 use crate::http::{Client, Failure, Request, below};
 use crate::jira::{one_line, quote};
 use crate::parts::Long;
-use crate::save;
+use crate::save::{self, Text};
 use crate::servers::Selected;
 
 #[derive(Debug, PartialEq)]
@@ -293,7 +293,9 @@ fn save_body(client: &Client<'_>, content: &Value, id: &str, file: &Path, macros
         }
         client.download(&attachment_file(client, id, name))
     };
-    save::save("Body", file, download, |image| markdown(client, content, image, macros))
+    let convert = Box::new(|image: Files<'_>| markdown(client, content, image, macros));
+    let body = Text { what: "Body".to_owned(), file: file.to_owned(), convert };
+    save::save(file.parent().unwrap_or(Path::new("")), &[body], download)
 }
 
 /// Where the file of an attachment is.

@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use dc_markup::{Image, wiki_to_markdown};
 use serde_json::{Map, Value, json};
@@ -7,7 +7,7 @@ use url::Url;
 use crate::change::{self, Attachment, Contents, Old};
 use crate::http::{Client, Failure, Request, below};
 use crate::parts::Long;
-use crate::save;
+use crate::save::{self, Text};
 
 /// The key in `target`, which is a key or the URL of an issue.
 pub fn key(target: &str) -> Result<String, Failure> {
@@ -263,13 +263,17 @@ pub fn show_text(client: &Client<'_>, issue: &Value, only: &[String]) -> Long {
     let (comments, total) = comments(issue);
     out += &format!("\nComments: {total}, every line of a body starts with >\n");
     for comment in comments {
-        let author = or_dash(&comment["author"]);
-        let [id, created] = [&comment["id"], &comment["created"]].map(text);
-        let wiki = wiki_of(comment);
-        let ((format, body), hash) = (markdown(wiki), crate::body_hash(wiki));
-        out += &format!("\n[{id}] {author}, {created}, body hash {hash} ({format})\n{body}\n");
+        let (format, body) = markdown(wiki_of(comment));
+        out += &format!("\n{} ({format})\n{body}\n", origin(comment));
     }
     Long { what: "issue", head: head(client, issue), body: out, markdown: true }
+}
+
+/// The id of the comment, who made it and when, and the hash of its body.
+fn origin(comment: &Value) -> String {
+    let [id, created] = [&comment["id"], &comment["created"]].map(text);
+    let hash = crate::body_hash(wiki_of(comment));
+    format!("[{id}] {}, {created}, body hash {hash}", or_dash(&comment["author"]))
 }
 
 /// Without a `>` before its lines, a text could go on with a comment of someone else.
@@ -311,12 +315,19 @@ pub fn comment_text(client: &Client<'_>, key: &str, comment: &Value) -> Result<L
 
 pub fn save_comment(client: &Client<'_>, key: &str, comment: &Value, file: &Path) -> Result<String, Failure> {
     let issue = with_attachments(client, key)?;
-    let saved = save_body(client, &issue, "Body", wiki_of(comment), file)?;
+    let names = attachment_names(&issue);
+    let body = to_save("Body".to_owned(), file.to_owned(), wiki_of(comment), &names);
+    let saved = save_texts(client, &issue, file, &[body])?;
     Ok(comment_head(client, key, comment) + &saved)
 }
 
-/// Writes `wiki`, which is a text of the issue, to `file`.
-fn save_body(client: &Client<'_>, issue: &Value, what: &str, wiki: &str, file: &Path) -> Result<String, Failure> {
+/// A text of the issue to save. `names` are those of its attachments.
+fn to_save<'a>(what: String, file: PathBuf, wiki: &'a str, names: &'a [&'a str]) -> Text<'a> {
+    Text { what, file, convert: Box::new(|image| Ok(wiki_to_markdown(wiki, names, image))) }
+}
+
+/// Writes `texts`, which are texts of the issue, beside `file`.
+fn save_texts(client: &Client<'_>, issue: &Value, file: &Path, texts: &[Text<'_>]) -> Result<String, Failure> {
     let key = text(&issue["key"]);
     let download = |name: &str| {
         // Jira shows the last of the attachments with one name.
@@ -325,24 +336,62 @@ fn save_body(client: &Client<'_>, issue: &Value, what: &str, wiki: &str, file: &
         let none = || Failure::new(Failure::NOT_FOUND, format!("issue {key} has no attachment {name}"));
         client.download(&client.url(&["secure", "attachment", &id.ok_or_else(none)?.to_string(), name]))
     };
-    let names = attachment_names(issue);
-    save::save(what, file, download, |image| Ok(wiki_to_markdown(wiki, &names, image)))
+    save::save(file.parent().unwrap_or(Path::new("")), texts, download)
 }
 
-/// Writes the description to `file` and says what the other fields are.
-pub fn save(client: &Client<'_>, issue: &Value, only: &[String], file: &Path) -> Result<String, Failure> {
+/// Writes the description to `file`, and with `with_comments` each comment to a file beside it, and says what the other
+/// fields are.
+pub fn save(
+    client: &Client<'_>,
+    issue: &Value,
+    only: &[String],
+    file: &Path,
+    with_comments: bool,
+) -> Result<String, Failure> {
     let key = text(&issue["key"]);
-    let Some(wiki) = wiki(&issue["fields"]["description"]) else {
-        return Err(Failure::new(Failure::OTHER, format!("issue {key} has no description, so nothing was saved")));
-    };
-    let saved = save_body(client, issue, "Description", wiki, file)?;
+    let names = attachment_names(issue);
+    let description = wiki(&issue["fields"]["description"]);
+    let mut texts: Vec<_> =
+        description.map(|wiki| to_save("Description".to_owned(), file.to_owned(), wiki, &names)).into_iter().collect();
+    let (comments, total) = comments(issue);
+    for comment in comments.iter().filter(|_| with_comments) {
+        let file = comment_file(file, comment)?;
+        save::check(&file)?;
+        texts.push(to_save(origin(comment), file, wiki_of(comment), &names));
+    }
+    if texts.is_empty() {
+        let comments = if with_comments { " and no comments" } else { "" };
+        let message = format!("issue {key} has no description{comments}, so nothing was saved");
+        return Err(Failure::new(Failure::OTHER, message));
+    }
+    let saved = save_texts(client, issue, file, &texts)?;
 
     let (mut out, bodies) = fields_text(issue, only);
-    for (name, _) in &bodies[1..] {
+    for (name, _) in &bodies[usize::from(description.is_some())..] {
         out += &format!("{name}: not shown with --save\n");
     }
-    out += &format!("Comments: {}, not shown with --save\n", comments(issue).1);
+    if description.is_none() {
+        out += &format!("Description: -, so {} was not made\n", file.display());
+    }
+    let missing = total.saturating_sub(comments.len() as u64);
+    let note = match (with_comments, total) {
+        (_, 0) => String::new(),
+        (false, _) => ", not saved without --with-comments".to_owned(),
+        (true, _) if missing > 0 => format!(", but the server did not give {missing} of them"),
+        (true, _) => String::new(),
+    };
+    out += &format!("Comments: {total}{note}\n");
     Ok(head(client, issue) + &out + &saved)
+}
+
+/// The file for a comment beside `file`, which is that of the description.
+fn comment_file(file: &Path, comment: &Value) -> Result<PathBuf, Failure> {
+    let id = comment["id"].as_str().filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()));
+    let id =
+        id.ok_or_else(|| Failure::new(Failure::OTHER, "the server gave a comment without a valid id".to_owned()))?;
+    let mut name = file.file_stem().unwrap_or_default().to_owned();
+    name.push(format!("-comment-{id}.md"));
+    Ok(file.with_file_name(name))
 }
 
 fn attachments(issue: &Value) -> &[Value] {
