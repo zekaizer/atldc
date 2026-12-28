@@ -43,8 +43,10 @@ pub fn rename(client: &Client<'_>, page: &Page, title: &str) -> Result<Steps, Fa
 
 /// Moves the page, and with it those below, below `parent`. The server answers a place that cannot be with a 500 that
 /// gives no reason.
-pub fn move_below(client: &Client<'_>, page: &Page, parent: &Page) -> Result<Steps, Failure> {
-    let found = confluence::find_page(client, page, "space,version,ancestors")?;
+/// Refuses if the page loses a restriction of who can view it, unless `allow_loss` is set: what others have read cannot be
+/// taken back.
+pub fn move_below(client: &Client<'_>, page: &Page, parent: &Page, allow_loss: bool) -> Result<Steps, Failure> {
+    let found = confluence::find_page(client, page, &format!("space,version,ancestors,{RESTRICTIONS}"))?;
     let parent = confluence::find_page(client, parent, "space,ancestors")?;
     let (name, parent_name) = (confluence::name(&found), confluence::name(&parent));
     refuse_outside_tree(&found)?;
@@ -56,11 +58,51 @@ pub fn move_below(client: &Client<'_>, page: &Page, parent: &Page) -> Result<Ste
         return Err(Failure::refused(format!("{parent_name} is below {name}, so it cannot be its parent")));
     }
     confluence::refuse_other_space(&parent, &text(&found["space"]["key"]))?;
+    let place: Vec<_> = above(&parent).chain([&parent]).collect();
+    let lost = lost_restrictions(above(&found), &place);
+    let lost = lost.map(|lost| format!("{lost}; the new place has no such restriction"));
+    if let Some(lost) = lost.as_ref().filter(|_| !allow_loss) {
+        return Err(Failure::refused(format!(
+            "{lost}; nothing was changed; --allow-loss moves the page all the same, and all who can view the new place \
+             can then view it and the pages below it"
+        )));
+    }
+    let lost = lost.map_or(String::new(), |lost| format!("Lost: {lost}\n"));
     let mut put = confluence::next_version(client.base, &found);
     put.body["ancestors"] = json!([{"id": parent["id"]}]);
     let old = confluence::parent(&found).unwrap_or_else(|| "-".to_owned());
     let new = confluence::id_and_title(&parent);
-    Ok(steps(client, &found, vec![(format!("Parent: {old} -> {new} (the pages below move along)\n"), put)]))
+    let line = format!("Parent: {old} -> {new} (the pages below move along)\n{lost}");
+    Ok(steps(client, &found, vec![(line, put)]))
+}
+
+/// What to ask for with a page for `lost_restrictions`.
+pub const RESTRICTIONS: &str = "restrictions.read.restrictions.user,restrictions.read.restrictions.group,\
+                                ancestors.restrictions.read.restrictions.user,\
+                                ancestors.restrictions.read.restrictions.group";
+
+/// The pages above `page`, the nearest last.
+pub fn above(page: &Value) -> impl Iterator<Item = &Value> {
+    page["ancestors"].as_array().into_iter().flatten()
+}
+
+/// Who alone can view those of the `restricted` pages that are not above the new place too.
+pub fn lost_restrictions<'a>(restricted: impl Iterator<Item = &'a Value>, place: &[&Value]) -> Option<String> {
+    let lost = restricted.filter(|page| !place.iter().any(|above| above["id"] == page["id"]));
+    let lost: Vec<_> = lost.filter_map(restriction).collect();
+    (!lost.is_empty()).then(|| lost.join("; "))
+}
+
+/// Who alone can view the page by a restriction of its own, if it has one.
+fn restriction(page: &Value) -> Option<String> {
+    let name = confluence::id_and_title(page);
+    let readers = |kind: &str| page["restrictions"]["read"]["restrictions"][kind]["results"].as_array();
+    let (Some(users), Some(groups)) = (readers("user"), readers("group")) else {
+        return Some(format!("the server does not say who can view page {name}"));
+    };
+    let groups = groups.iter().map(|group| format!("group {}", text(&group["name"])));
+    let readers: Vec<_> = users.iter().map(confluence::user).chain(groups).collect();
+    (!readers.is_empty()).then(|| format!("only {} can view page {name}", readers.join(", ")))
 }
 
 /// Adds the labels to the page `id`.

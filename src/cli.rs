@@ -101,7 +101,7 @@ Commands:
                                      history shows the note
   atldc <preview|write> page update-comment <PAGE> <COMMENT> --body-file <FILE> --body-hash <HASH> [--allow-loss]
   atldc <preview|write> page rename <PAGE> --title <TEXT>
-  atldc <preview|write> page move <PAGE> --parent <PAGE>
+  atldc <preview|write> page move <PAGE> --parent <PAGE> [--allow-loss]
                                      Below another page of the same space. The pages below it move along
   atldc <preview|write> page label <PAGE> [--add <LABEL>]... [--remove <LABEL>]...
                                      Several labels at once: --add a,b
@@ -157,8 +157,8 @@ Options:
                        server has another hash by now, nothing is changed
   --allow-loss         Replace a body although it has something that Markdown cannot hold, which is then gone. Without
                        this it is refused, with a list of what that is. Of a page or a comment on it, that counts only
-                       in the parts that are replaced. With page copy: copy a page to where more people can view it, as
-                       the copy loses a restriction of the page or of one above it
+                       in the parts that are replaced. With page copy and page move: go on although a restriction of who
+                       can view the page, its own or that of a page above it, does not hold at the new place
   --set <FIELD=VALUE>  Give a field this value, both as issue show prints them: \"Priority=High\", \"Labels=a, b\". A user is
                        given by the user name, or as currentUser(), and a sprint by its name or id. \"Assignee=\" empties the
                        field, and \"Sprint=\" moves the issue to the backlog
@@ -719,6 +719,9 @@ pub enum ChangePage {
         /// Page id or URL of the new parent
         #[arg(long, value_name = "PAGE")]
         parent: String,
+        /// Move the page although it loses a restriction of who can view it
+        #[arg(long)]
+        allow_loss: bool,
         #[command(flatten)]
         common: Common,
     },

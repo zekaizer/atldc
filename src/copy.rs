@@ -39,10 +39,8 @@ pub fn of(
     allow_loss: bool,
 ) -> Result<Copy, Failure> {
     pages::refuse_blank(title)?;
-    let expand = "body.storage,version,space,metadata.labels,\
-                  restrictions.read.restrictions.user,restrictions.read.restrictions.group,\
-                  ancestors.restrictions.read.restrictions.user,ancestors.restrictions.read.restrictions.group";
-    let found = confluence::find_page(client, page, expand)?;
+    let expand = format!("body.storage,version,space,metadata.labels,{}", pages::RESTRICTIONS);
+    let found = confluence::find_page(client, page, &expand)?;
     pages::refuse_outside_tree(&found)?;
     let given = parent.map(|parent| confluence::find_page(client, parent, "space,ancestors")).transpose()?;
     given.as_ref().map_or(Ok(()), pages::refuse_outside_tree)?;
@@ -52,14 +50,13 @@ pub fn of(
     given.as_ref().map_or(Ok(()), |parent| confluence::refuse_other_space(parent, &space))?;
     // The pages above the new one, whose restrictions it has too.
     let place: Vec<&Value> = match &given {
-        Some(parent) => above(parent).chain([parent]).collect(),
-        None => above(&found).filter(|_| space == own).collect(),
+        Some(parent) => pages::above(parent).chain([parent]).collect(),
+        None => pages::above(&found).filter(|_| space == own).collect(),
     };
     let parent = place.last();
     confluence::refuse_taken(client, &space, title, &Value::Null)?;
-    let lost = above(&found).chain([&found]).filter(|page| !place.iter().any(|above| above["id"] == page["id"]));
-    let lost: Vec<_> = lost.filter_map(restriction).collect();
-    let lost = (!lost.is_empty()).then(|| format!("{}; a copy at this place has no such restriction", lost.join("; ")));
+    let lost = pages::lost_restrictions(pages::above(&found).chain([&found]), &place);
+    let lost = lost.map(|lost| format!("{lost}; a copy at this place has no such restriction"));
     if let Some(lost) = lost.as_ref().filter(|_| !allow_loss) {
         return Err(Failure::refused(format!(
             "{lost}; nothing was sent; --allow-loss copies the page all the same, and all who can view the new place \
@@ -94,23 +91,6 @@ pub fn of(
             lost.map_or(String::new(), |lost| format!("; {lost}"))
         ),
     })
-}
-
-/// The pages above `page`, the nearest last.
-fn above(page: &Value) -> impl Iterator<Item = &Value> {
-    page["ancestors"].as_array().into_iter().flatten()
-}
-
-/// Who alone can view the page by a restriction of its own, if it has one.
-fn restriction(page: &Value) -> Option<String> {
-    let name = confluence::id_and_title(page);
-    let readers = |kind: &str| page["restrictions"]["read"]["restrictions"][kind]["results"].as_array();
-    let (Some(users), Some(groups)) = (readers("user"), readers("group")) else {
-        return Some(format!("the server does not say who can view page {name}"));
-    };
-    let groups = groups.iter().map(|group| format!("group {}", text(&group["name"])));
-    let readers: Vec<_> = users.iter().map(confluence::user).chain(groups).collect();
-    (!readers.is_empty()).then(|| format!("only {} can view page {name}", readers.join(", ")))
 }
 
 /// All that is attached to the page. Refuses if a file could not be the same on another page.

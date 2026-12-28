@@ -236,7 +236,8 @@ atldc write page rename 123456 --title "Release notes"
 atldc write page move 123456 --parent 1234
 ```
 
-The pages below a page move along. Confluence takes no parent in another space.
+The pages below a page move along. Confluence takes no parent in another space. If a page above the old place restricts
+who can view the page, the move is refused, as others could then read it. `--allow-loss` moves it all the same.
 
 ```bash
 atldc write page label 123456 --add api,release --remove draft

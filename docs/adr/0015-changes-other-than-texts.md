@@ -109,6 +109,8 @@ Measured with Jira 9.12 and Confluence 7.19 and 9.2:
    refused before anything is sent, with the reason that the server does not give. A label is shown in small letters, as
    the server stores it. A new one with a space, with a sign that Confluence cannot take or with too many characters is
    refused, and a comma separates several, as in the value of a field.
+   A move is refused if a page above restricts who can view the page and is not above the new place, for the reason in
+   point 17, and `--allow-loss` moves it all the same.
 7. **`issue attach` and `page attach` send files as they are.** A page has one file of each name, so another one is
    refused without `--new-version`, which keeps the old one as an earlier version. An issue can have several.
    All files are read before the first is sent. A file that is too large for Jira is refused, and so is a name that

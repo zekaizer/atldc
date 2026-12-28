@@ -383,9 +383,9 @@ pub fn run<'a>(
             let page = confluence::page(page, base)?;
             printer.steps(&[pages::rename(connected()?, &page, title)?])
         }
-        Change::Page(ChangePage::Move { page, parent, .. }) => {
+        Change::Page(ChangePage::Move { page, parent, allow_loss, .. }) => {
             let (page, parent) = (confluence::page(page, base)?, confluence::page(parent, base)?);
-            printer.steps(&[pages::move_below(connected()?, &page, &parent)?])
+            printer.steps(&[pages::move_below(connected()?, &page, &parent, *allow_loss)?])
         }
         Change::Page(ChangePage::Label { page, labels, .. }) => {
             let page = confluence::page(page, base)?;

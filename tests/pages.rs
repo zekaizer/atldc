@@ -10,7 +10,7 @@ use common::{Out, Reply, Server, done, failed, json_of, lab, ok, run, status};
 const GRADES: [&str; 2] = ["preview", "write"];
 
 /// Each page with its space, its title and the pages above it.
-const PAGES: [(&str, &str, &str, &[&str]); 7] = [
+const PAGES: [(&str, &str, &str, &[&str]); 9] = [
     ("10", "DEV", "Home", &[]),
     ("12", "DEV", "Archive", &["10"]),
     ("123", "DEV", "Notes", &["10"]),
@@ -18,19 +18,28 @@ const PAGES: [(&str, &str, &str, &[&str]); 7] = [
     ("20", "OPS", "Team", &[]),
     ("30", "DEV", "Index", &[]),
     ("5", "DEV", "News", &[]),
+    ("40", "DEV", "Staff", &[]),
+    ("41", "DEV", "Plan", &["40"]),
 ];
+
+/// Who can view the page by a restriction of its own.
+fn limits(id: &str) -> Value {
+    let users = if id == "40" { json!([{"username": "lee", "displayName": "Lee"}]) } else { json!([]) };
+    json!({"read": {"restrictions": {"user": {"results": users}, "group": {"results": []}}}})
+}
 
 fn content(id: &str) -> Option<Value> {
     let (_, space, title, above) = PAGES.iter().find(|(known, ..)| *known == id)?;
     let above = above.iter().filter_map(|id| PAGES.iter().find(|(known, ..)| known == id));
-    let above: Vec<_> = above.map(|(id, _, title, _)| json!({"id": id, "type": "page", "title": title})).collect();
+    let page = |id, title| json!({"id": id, "type": "page", "title": title, "restrictions": limits(id)});
+    let above: Vec<_> = above.map(|(id, _, title, _)| page(id, title)).collect();
     let by = json!({"username": "kim", "displayName": "Kim"});
     let label = |prefix: &str, name: &str| json!({"prefix": prefix, "name": name, "id": "1"});
     let labels = [label("global", "old"), label("my", "favourite"), label("global", "web")];
     let labels = if id == "123" { &labels[..] } else { &[] };
     Some(json!({
         "id": id, "type": if id == "5" { "blogpost" } else { "page" }, "status": "current", "title": title,
-        "space": {"key": space, "name": "Development"}, "ancestors": above,
+        "space": {"key": space, "name": "Development"}, "ancestors": above, "restrictions": limits(id),
         "version": {"number": 7, "when": "2026-12-25T02:59:51.436Z", "by": by},
         "metadata": {"labels": {"results": labels, "start": 0, "limit": 200, "size": labels.len()}},
         "body": {"storage": {"value": "<p>Old</p>", "representation": "storage"}}
@@ -138,6 +147,24 @@ fn a_title_that_cannot_be_is_refused() {
     refused("title", &["rename", "123", "--title", " "], 2, &["title", "empty"]);
     refused("title", &["rename", "778", "--title", "x"], 4, &["778 is no page; its type is comment"]);
     refused("title", &["rename", "999", "--title", "x"], 4, &["No content found"]);
+}
+
+/// The page and those below it have the restrictions of the pages above. Others may read them as soon as they are gone.
+#[test]
+fn a_page_leaves_a_restriction_only_if_told_so() {
+    let lost = "only Lee (lee) can view page 40 Staff; the new place has no such restriction";
+    let words = [lost, "nothing was changed; --allow-loss moves the page all the same"];
+    refused("restricted", &["move", "41", "--parent", "12"], 2, &words);
+
+    let put = |parent: &str| json!({"type": "page", "title": "Plan", "ancestors": [{"id": parent}], "version": {"number": 8}});
+    let lines = format!("Parent: 40 Staff -> 12 Archive (the pages below move along)\nLost: {lost}\n");
+    let args = ["move", "41", "--parent", "12", "--allow-loss"];
+    check("restricted", &args, "page 41 Plan", "41", &lines, &[("PUT /rest/api/content/41", put("12"))]);
+
+    // One of the page itself goes along.
+    let put = json!({"type": "page", "title": "Staff", "ancestors": [{"id": "12"}], "version": {"number": 8}});
+    let lines = "Parent: - -> 12 Archive (the pages below move along)\n";
+    check("own", &["move", "40", "--parent", "12"], "page 40 Staff", "40", lines, &[("PUT /rest/api/content/40", put)]);
 }
 
 #[test]
