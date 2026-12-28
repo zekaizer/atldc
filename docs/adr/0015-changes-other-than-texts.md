@@ -104,9 +104,10 @@ Measured with Jira 9.12 and Confluence 7.19 and 9.2:
    gives it the form that the REST API wants. `FIELD=` empties a field, and a call without the `=` is refused.
    A value can be given by its id too, and a name counts before an id. What two values fit, such as the name of one that
    is the id of the other, is refused with both as `NAME (id N)`, and in this form each is taken. `--remove` takes what
-   the issue has, also if the field does not allow it any more. Refused is what the output could not show as it is: the
-   value `-`, which stands for an empty field, an empty value beside a comma or in `--add` and `--remove`, and a value to
-   add and to remove in one call.
+   the issue has, also if the field does not allow it any more. An archived version stays with its issue: Jira 9.12 answers
+   a request to remove one with success and keeps it. So `--remove` refuses it, and the output shows it after a `--set`, as
+   it does a closed sprint. Refused is what the output could not show as it is: the value `-`, which stands for an empty
+   field, an empty value beside a comma or in `--add` and `--remove`, and a value to add and to remove in one call.
    A field with several lines of text takes Markdown. What the text loses in the conversion stands in the line of the
    change as `simplified: …`, and with `--json` also in the requests of a `preview`.
    What JQL calls the fields of Jira itself works too, such as `due`, and so does `cf[10001]`. `Sprint`, `Epic Link` and

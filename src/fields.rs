@@ -337,8 +337,10 @@ impl Form<'_> {
             let (name, old) = (text(&field["name"]), &self.issue["fields"][id]);
             let new = match set {
                 Some(values) => {
-                    let new =
-                        shown(&[closed(field, old), values.iter().map(|(_, new)| new.clone()).collect()].concat());
+                    let mut new = kept(field, old);
+                    let more: Vec<_> = values.iter().map(|(_, new)| new).filter(|one| !new.contains(one)).collect();
+                    new.extend(more.into_iter().cloned());
+                    let new = shown(&new);
                     let mut values = values.into_iter().map(|(value, _)| value);
                     let value = if is_list(field) { values.collect() } else { values.next().unwrap_or_default() };
                     fields.insert(id.to_owned(), value);
@@ -502,14 +504,20 @@ impl Form<'_> {
     /// not allow any more.
     fn present(&self, field: &Value, old: &Value, given: &str) -> Result<Vec<Known>, Failure> {
         let is_user = field["schema"]["items"] == "user";
-        each_value(field, old, given, |part| {
+        let values = each_value(field, old, given, |part| {
             let wanted = if is_user { self.user(part)? } else { (Value::Null, one_line(part)) };
             if values_of(old).contains(&wanted.1) {
                 return Ok(wanted);
             }
             let (name, all) = (text(&field["name"]), or_dash(old));
             Err(Failure::refused(format!("{name} of {} does not have {:?}; it has: {all}", self.place, wanted.1)))
-        })
+        })?;
+        let kept = kept(field, old);
+        if let Some((_, version)) = values.iter().find(|(_, one)| kept.contains(one)) {
+            let (name, reason) = (text(&field["name"]), "as Jira removes no archived version from an issue");
+            return Err(Failure::refused(format!("{name} of {} keeps {version:?}, {reason}", self.place)));
+        }
+        Ok(values)
     }
 
     fn value(&self, field: &Value, name: &str, kind: &str, given: &str) -> Result<Known, Failure> {
@@ -687,10 +695,13 @@ fn sprint_name(sprint: &Value) -> String {
     format!("{} ({})", text(&sprint["name"]).trim(), text(&sprint["state"]).to_uppercase())
 }
 
-/// The closed sprints in `old` if `field` is that of the sprints. They stay with the issue, whatever the new value is.
-fn closed(field: &Value, old: &Value) -> Vec<String> {
-    let all = old.as_array().filter(|_| field["schema"]["custom"] == SPRINT).into_iter().flatten();
-    all.filter_map(plain).filter(|sprint| sprint.ends_with(" (CLOSED)")).collect()
+/// What stays in `old`, the present value of `field`, whatever the new value is: closed sprints and archived versions.
+/// Jira 9.12 answers a request to remove one of these with success.
+fn kept(field: &Value, old: &Value) -> Vec<String> {
+    let is_sprint = field["schema"]["custom"] == SPRINT;
+    let is_kept = |one: &Value, shown: &str| one["archived"] == true || is_sprint && shown.ends_with(" (CLOSED)");
+    let all = old.as_array().into_iter().flatten().filter_map(|one| Some((one, plain(one)?)));
+    all.filter(|(one, shown)| is_kept(one, shown)).map(|(_, shown)| shown).collect()
 }
 
 /// Those of `all` that `given` can mean: by one of their `names`, as written or else in other capitals, and by the id.

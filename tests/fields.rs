@@ -519,8 +519,7 @@ fn what_the_issue_has_can_be_removed() {
     let server = || {
         server_with(|issue| {
             issue["fields"]["labels"] = json!(["beginner,", "web", "New"]);
-            issue["fields"]["fixVersions"] =
-                json!([{"id": "7", "name": "0.9", "archived": true}, {"id": "1", "name": "1.2"}]);
+            issue["fields"]["fixVersions"] = json!([{"id": "7", "name": "0.9"}, {"id": "1", "name": "1.2"}]);
             let reviewers = json!({"name": "Reviewers", "schema": {"type": "array", "items": "user"}, "operations": ["add", "set", "remove"]});
             issue["editmeta"]["fields"]["customfield_13"] = reviewers;
             issue["fields"]["customfield_13"] =
@@ -552,6 +551,31 @@ fn what_the_issue_has_can_be_removed() {
     ] {
         refused_by(&server(), "PROJ-1", name, &["--remove", option], &[words]);
     }
+}
+
+/// Jira 9.12 answers with success and keeps it, whatever the request says.
+#[test]
+fn an_archived_version_stays_with_the_issue() {
+    let server = || {
+        server_with(|issue| {
+            let archived = json!({"id": "3", "name": "2,0", "archived": true});
+            issue["editmeta"]["fields"]["fixVersions"]["allowedValues"][2] = archived.clone();
+            issue["fields"]["fixVersions"] = json!([archived, {"id": "1", "name": "1.2", "archived": false}]);
+        })
+    };
+    for (at, (option, new)) in
+        [("fixVersion=1.3", "2,0, 1.3"), ("fixVersion=", "2,0"), ("fixVersion=1.3, 2,0", "2,0, 1.3")]
+            .into_iter()
+            .enumerate()
+    {
+        let out = edit(&format!("archived-{at}"), &server(), "write", &["--set", option]);
+        done(&out);
+        assert!(out.stdout.ends_with(&format!("\nFix Version/s: 2,0, 1.2 -> {new}\n")), "{}", out.stdout);
+    }
+    let words = "Fix Version/s of issue PROJ-1 keeps \"2,0\", as Jira removes no archived version from an issue\n";
+    refused_by(&server(), "PROJ-1", "archived-remove", &["--remove", "fixVersion=1.2, 2,0"], &[words]);
+    let sent = sent_to(&server(), "archived-other", &["--remove", "fixVersion=1.2"]);
+    assert_eq!(sent, json!({"update": {"fixVersions": [{"remove": {"id": "1"}}]}}));
 }
 
 #[test]
