@@ -194,6 +194,10 @@ atldc write issue edit PROJ-1 --set "Assignee=kim" --set "Due Date=" --add "Labe
 
 `FIELD=` empties a field. If a value is wrong, atldc names those that the field takes.
 
+A sprint is given by its name, as in `--set "Sprint=Sprint 2"`, and `Sprint=` moves the issue to the backlog. Jira has
+no way to move an issue to another project or to give a sub-task another parent from outside a browser. atldc then names
+the page for it.
+
 These change a page but not its body, so they need no hash:
 
 ```bash
@@ -227,8 +231,6 @@ This logs work on an issue, and `read issue worklog` lists what is logged:
 ```bash
 atldc write issue log-work PROJ-1 --time "1h 30m" --started 2026-12-27T09:00+09:00
 ```
-
-A sprint is given by its name, as in `--set "Sprint=Sprint 2"`, and `Sprint=` moves the issue to the backlog.
 
 A project can need fields that `issue create` has no option for. This lists them, and `--fields-file` takes
 their values as a JSON object:

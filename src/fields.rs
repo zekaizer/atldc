@@ -255,6 +255,8 @@ impl Form<'_> {
         } else {
             all.retain(|(id, name)| is_same(id) || name.as_str().is_some_and(is_same));
         }
+        // Only a sub-task has the field `parent`.
+        self.refuse_fixed(all.first().map_or(&wanted.to_lowercase(), |(id, _)| id))?;
         match all[..] {
             [(id, _)] if ELSEWHERE.iter().any(|(other, _)| *other == id) => {
                 let command = ELSEWHERE.iter().find(|(other, _)| *other == id).map_or("", |(_, command)| command);
@@ -267,6 +269,42 @@ impl Form<'_> {
             }
             _ => Err(Failure::refused(format!("{} takes no field {wanted:?}; it takes: {}", self.place, self.names()))),
         }
+    }
+
+    /// Refuses a field that Jira does not change by REST. A new project or parent is answered with a 204 and changes
+    /// nothing. A sub-task has its project, sprint and epic from its parent.
+    fn refuse_fixed(&self, id: &str) -> Result<(), Failure> {
+        let [key, parent] = [&self.issue["key"], &self.issue["fields"]["parent"]["key"]].map(text);
+        let field = &self.fields[id];
+        let is_of_parent = id == "project" || field["schema"]["custom"] == SPRINT || field["schema"]["custom"] == EPIC;
+        let in_browser = |page: &str| {
+            let mut url = self.client.url(&["secure", page]);
+            url.query_pairs_mut().append_pair("id", &text(&self.issue["id"]));
+            url
+        };
+        Err(Failure::refused(match (id, parent.is_empty()) {
+            (_, false) if is_of_parent => {
+                let name = text(&self.issue["names"][id]);
+                format!("{key} is a sub-task and has the {name} of its parent {parent}")
+            }
+            ("project", _) => {
+                let url = in_browser("MoveIssue!default.jspa");
+                let advice = "atldc can make a new issue there with issue create, and connect the two with issue link";
+                format!("Jira moves an issue to another project only in a browser, at {url}; {advice}")
+            }
+            ("parent", true) => {
+                format!("Jira makes an issue a sub-task only in a browser, at {}", in_browser("ConvertIssue.jspa"))
+            }
+            ("parent", false) => {
+                let url = in_browser("MoveSubTaskChooseOperation!default.jspa");
+                format!("Jira gives a sub-task another parent only in a browser, at {url}")
+            }
+            ("issuetype", false) => {
+                let url = in_browser("ConvertSubTask.jspa");
+                format!("{key} is a sub-task, and atldc does not change its type; a browser can, at {url}")
+            }
+            _ => return Ok(()),
+        }))
     }
 
     fn names(&self) -> String {

@@ -45,6 +45,8 @@ Measured with Jira 9.12 and Confluence 7.19 and 9.2:
 - A status is no field. It changes by a transition, and which ones there are depends on the present status.
 - Jira takes `1,5h` for 15 hours of work, and has a setting for what a number without a unit is. It answers a start in
   another form than its own with a 500. An issue has its first 20 work logs only, the list of them has all.
+- Jira answers a new project or a new parent of an issue with 204 and changes neither. No call of its REST API moves an
+  issue to another project.
 - The field for the sprint takes a number, and only if the edit screen of the project has it. The screen lacks it if the
   project was made without a board. The API of the boards takes a sprint for every issue but a sub-task, which it leaves as
   it is with a 204.
@@ -96,7 +98,9 @@ Measured with Jira 9.12 and Confluence 7.19 and 9.2:
 13. **A sprint is given by its name**, which has to be one of the active and future sprints on the boards of the project,
     or by its number. A name that two sprints have is refused. If the edit screen lacks the sprint, the API of the boards
     gets it in a request of its own.
-14. **None of the others needs `allow_delete`.** Every one of these changes can be taken back by the same command, or
+14. **What Jira has only in a browser is refused with the address of the page**: another project, another parent, and
+    another type for a sub-task.
+15. **None of the others needs `allow_delete`.** Every one of these changes can be taken back by the same command, or
     an attached file by the one that deletes it. Logged work is the exception.
 
 ## Consequences

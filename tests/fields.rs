@@ -102,6 +102,16 @@ fn issue_without_sprint() -> Value {
     issue
 }
 
+fn sub_task() -> Value {
+    let mut issue = issue();
+    issue["key"] = json!("PROJ-7");
+    issue["id"] = json!("107");
+    issue["names"]["parent"] = json!("Parent");
+    issue["fields"]["parent"] = json!({"key": "PROJ-1", "fields": {"summary": "Login fails"}});
+    issue["fields"]["issuetype"] = json!({"name": "Sub-task", "subtask": true});
+    issue
+}
+
 /// What the API of the boards says to a question.
 fn agile(line: &str) -> Reply {
     let sprint = |id: u32, state: &str, name: &str, board: u32| json!({"id": id, "state": state, "name": name, "originBoardId": board});
@@ -154,6 +164,7 @@ fn answer(line: &str) -> Reply {
         line if line.starts_with("GET /rest/api/2/user/search?") => ok(json!([])),
         line if line.starts_with("GET /rest/api/2/issue/PROJ-1?") => ok(issue()),
         line if line.starts_with("GET /rest/api/2/issue/PROJ-5?") => ok(issue_without_sprint()),
+        line if line.starts_with("GET /rest/api/2/issue/PROJ-7?") => ok(sub_task()),
         line if line.starts_with("GET /rest/agile/") => agile(line),
         "GET /rest/api/2/issue/PROJ-1/transitions?expand=transitions.fields" => ok(transitions()),
         "POST /rest/api/2/issue/PROJ-1/transitions"
@@ -404,6 +415,23 @@ fn a_sprint_that_is_not_on_the_edit_screen_goes_by_the_board() {
 fn an_epic_has_to_be_one() {
     refused("epic", &["--set", "Epic Link=PROJ-2"], &["Epic Link", "PROJ-2 is no epic"]);
     refused("epic-key", &["--set", "Epic Link=Login"], &["Epic Link takes the key of an epic", "\"Login\""]);
+}
+
+/// Jira takes the parent and the project with a 204 and changes neither, and has no word for most of the rest.
+#[test]
+fn what_jira_does_not_change_by_rest_is_refused() {
+    let page = |page: &str| format!("/secure/{page}");
+    let (moving, converting) = (page("MoveIssue%21default.jspa?id=100"), page("ConvertIssue.jspa?id=100"));
+    refused("project", &["--set", "Project=OTHER"], &["another project", &moving, "issue create"]);
+    refused("parent", &["--set", "parent=PROJ-2"], &["sub-task", &converting]);
+
+    let sub = |name: &str, option: &str, words: &[&str]| refused_of("PROJ-7", name, &["--set", option], words);
+    sub("sub-project", "Project=OTHER", &["PROJ-7 is a sub-task", "its parent PROJ-1"]);
+    sub("sub-parent", "Parent=PROJ-2", &[&page("MoveSubTaskChooseOperation%21default.jspa?id=107")]);
+    sub("sub-type", "Issue Type=Bug", &["PROJ-7 is a sub-task", &page("ConvertSubTask.jspa?id=107")]);
+    sub("sub-sprint", "Sprint=7", &["PROJ-7 is a sub-task", "Sprint of its parent PROJ-1"]);
+    sub("sub-backlog", "Sprint=", &["PROJ-7 is a sub-task", "Sprint of its parent PROJ-1"]);
+    sub("sub-epic", "Epic Link=PROJ-9", &["PROJ-7 is a sub-task", "Epic Link of its parent PROJ-1"]);
 }
 
 #[test]
