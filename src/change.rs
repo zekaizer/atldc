@@ -12,7 +12,7 @@ use crate::cli::{Change, ChangeIssue, ChangePage, Replace};
 use crate::http::{Client, Failure, Method, Request};
 use crate::parts::Output;
 use crate::servers::Selected;
-use crate::{attachments, confluence, fields, jira, mermaid, pages, theme};
+use crate::{attachments, confluence, fields, jira, mermaid, pages, theme, worklog};
 
 /// A body on the server that a command replaces, or deletes with all that has it.
 pub struct Old {
@@ -161,6 +161,24 @@ pub fn run<'a>(
             };
             let made = |made: &Value| jira::made_comment_text(base, &key, made);
             printer.finish(&post, &body, &[], &about, send, made)
+        }
+        Change::Issue(ChangeIssue::LogWork { issue, time, started, body_file, .. }) => {
+            let key = jira::key(issue)?;
+            let body = body_file.as_ref().map(|file| read(file, to_wiki)).transpose()?;
+            let comment = body.as_ref().map_or(String::new(), |body| shown("Comment", WIKI, body));
+            let body = body.unwrap_or_default();
+            // An issue has its first 20 work logs only, so delete-unused-images would delete an image of the others.
+            if !body.images.is_empty() {
+                let message = "the comment of logged work can have no images or diagrams; add them with issue comment";
+                return Err(Failure::refused(message.to_owned()));
+            }
+            let post = worklog::log(base, &key, time, started.as_deref(), &body.text);
+            let started = started.as_deref().unwrap_or("now");
+            // Without an estimate, Jira makes it 0.
+            let estimate = "Remaining Estimate: less this time, but not under 0m";
+            let about = format!("New work log\nIssue: {key}\nTime: {time}\nStarted: {started}\n{estimate}\n{comment}");
+            let send = |client: &Client<'_>| create(client, &post);
+            printer.finish(&post, &body, &[], &about, send, |made| worklog::made_text(base, &key, made))
         }
         Change::Issue(ChangeIssue::Update { issue, replace, .. }) => {
             let key = jira::key(issue)?;

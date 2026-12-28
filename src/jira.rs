@@ -324,21 +324,23 @@ fn comments(issue: &Value) -> (&[Value], u64) {
 pub fn show_text(client: &Client<'_>, issue: &Value, only: &[String]) -> Long {
     let (mut out, bodies) = fields_text(issue, only);
     let names = attachment_names(issue);
-    let markdown = |wiki: &str| {
-        let markdown = wiki_to_markdown(wiki, &names, &|_| None, &theme::MARKUP);
-        (save::format(&markdown), quote(&markdown.text))
-    };
     for (name, wiki) in bodies {
-        let (format, body) = markdown(wiki);
+        let (format, body) = quoted(wiki, &names);
         out += &format!("\n{name} ({format}):\n{body}\n");
     }
     let (comments, total) = comments(issue);
     out += &format!("\nComments: {total}, every line of a body starts with >\n");
     for comment in comments {
-        let (format, body) = markdown(wiki_of(comment));
+        let (format, body) = quoted(wiki_of(comment), &names);
         out += &format!("\n{} ({format})\n{body}\n", origin(comment));
     }
     Long { what: "issue", head: head(client, issue), body: out, markdown: true }
+}
+
+/// What `wiki` is shown in, and `wiki` in it, as a quote. `names` are those of the attachments of the issue.
+pub fn quoted(wiki: &str, names: &[&str]) -> (String, String) {
+    let markdown = wiki_to_markdown(wiki, names, &|_| None, &theme::MARKUP);
+    (save::format(&markdown), quote(&markdown.text))
 }
 
 /// The id of the comment, who made it and when, and the hash of its body.
@@ -541,7 +543,7 @@ fn attachments(issue: &Value) -> &[Value] {
     issue["fields"]["attachment"].as_array().map_or(&[], Vec::as_slice)
 }
 
-fn attachment_names(issue: &Value) -> Vec<&str> {
+pub fn attachment_names(issue: &Value) -> Vec<&str> {
     attachments(issue).iter().filter_map(|attachment| attachment["filename"].as_str()).collect()
 }
 
@@ -705,10 +707,15 @@ const TIMES: [&str; 6] = [
     "aggregatetimespent",
 ];
 
-/// `plain` for the field `id`. A time has no days, as the server decides how many hours one has.
+/// `plain` for the field `id`, which can be a time.
 pub fn field_text(id: &str, value: &Value) -> Option<String> {
-    let seconds = value.as_u64().or_else(|| value.as_str()?.parse().ok()).filter(|_| TIMES.contains(&id));
-    let Some(seconds) = seconds else { return plain(value) };
+    let time = TIMES.contains(&id).then(|| hours(value)).flatten();
+    time.or_else(|| plain(value))
+}
+
+/// A number of seconds in hours and minutes. It has no days, as the server decides how many hours one has.
+pub fn hours(seconds: &Value) -> Option<String> {
+    let seconds = seconds.as_u64().or_else(|| seconds.as_str()?.parse().ok())?;
     let parts = [(seconds / 3600, "h"), (seconds / 60 % 60, "m"), (seconds % 60, "s")];
     let parts: Vec<_> = parts.iter().filter(|(n, _)| *n > 0).map(|(n, unit)| format!("{n}{unit}")).collect();
     Some(if parts.is_empty() { "0m".to_owned() } else { parts.join(" ") })

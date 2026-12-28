@@ -13,6 +13,7 @@ mod save;
 mod servers;
 mod theme;
 mod token;
+mod worklog;
 
 use std::fmt::Write as _;
 use std::io::{ErrorKind, Write};
@@ -94,6 +95,12 @@ fn read(command: &Read, client: &Client<'_>, macros: &Macros, json: bool) -> Res
         Read::Issue(ReadIssue::History { issue, parts, .. }) => {
             let found = history::get(client, &jira::key(issue)?)?;
             let shown = parts::choose(&history::show(client, &found), parts.part.as_ref());
+            (found, shown)
+        }
+        Read::Issue(ReadIssue::Worklog { issue, parts, .. }) => {
+            let key = jira::key(issue)?;
+            let found = worklog::get(client, &key)?;
+            let shown = parts::choose(&worklog::show(client, &key, &found)?, parts.part.as_ref());
             (found, shown)
         }
         Read::Issue(ReadIssue::Search { query, fields, paging, .. }) => {

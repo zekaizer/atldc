@@ -43,6 +43,8 @@ In both, all five calls that were to empty a field left out the `=` of `--set As
 Measured with Jira 9.12 and Confluence 7.19 and 9.2:
 
 - A status is no field. It changes by a transition, and which ones there are depends on the present status.
+- Jira takes `1,5h` for 15 hours of work, and has a setting for what a number without a unit is. It answers a start in
+  another form than its own with a 500. An issue has its first 20 work logs only, the list of them has all.
 - Confluence moves no page to another space by REST, and answers an attempt with a 500 that gives no reason. The same
   goes for a page that is to be below itself.
 - Confluence keeps the body of a page if a change of the title or parent has none.
@@ -84,8 +86,10 @@ Measured with Jira 9.12 and Confluence 7.19 and 9.2:
     as Jira has no trash. In 200 issues of the Apache Software Foundation with attachments, people had added 384 files
     and removed 38. If several files of an issue have the name, the refusal gives their ids. The preview shows
     the size, the author and the date, and no hash is needed.
-12. **None of the others needs `allow_delete`.** Every one of these changes can be taken back by the same command, or
-    an attached file by the one that deletes it.
+12. **`issue log-work` takes a time with units only, and a start with its time zone.** Its comment can have no images.
+    Its `preview` shows what is sent, as that of a comment does. `read issue worklog` lists what is logged.
+13. **None of the others needs `allow_delete`.** Every one of these changes can be taken back by the same command, or
+    an attached file by the one that deletes it. Logged work is the exception.
 
 ## Consequences
 
@@ -96,6 +100,7 @@ Measured with Jira 9.12 and Confluence 7.19 and 9.2:
 - An old version that comes back has lost what Markdown cannot hold. `read` names it.
 - Confluence 7.19 and 9.2 list the versions only in the part of the REST API that they call experimental. Another
   release can do without it.
+- Work that is logged by mistake has to be corrected in the browser. The `preview` shows the time and the start.
 
 ## Alternatives rejected
 
@@ -103,3 +108,5 @@ Measured with Jira 9.12 and Confluence 7.19 and 9.2:
   or a plain text. For `issue create`, `--fields-file` has it.
 - **An option for each field, such as `--assignee`.** Every Jira has its own fields.
 - **A command that lists users.** Who is asked for by a part of the name comes with the refusal.
+- **Images in the comment of logged work.** `delete-unused-images` would take one for unused if the issue does not have
+  that work log.

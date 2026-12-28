@@ -5,6 +5,7 @@ use clap::{Args, Parser, Subcommand};
 use crate::fields::Entry;
 use crate::parts::Part;
 use crate::servers::{Call, Product};
+use crate::worklog;
 
 /// Every command is written out in full. In a trial with a small model, "preview takes the same commands as write"
 /// made it call `atldc preview write page comment`.
@@ -29,6 +30,7 @@ Commands:
                                      Write one of them to a new file, as it is. NAME can also be its id. If several have
                                      the name, it is the newest
   atldc read issue history <ISSUE>   Who changed which field and when, with the old and the new value
+  atldc read issue worklog <ISSUE>   All work that is logged, with its comments as Markdown
   atldc read issue search <JQL> [--fields <NAME,...>]
                                      Key, status, assignee and summary. For others name them: --fields status,priority,due
   atldc read issue fields --project <KEY> --type <TYPE>
@@ -50,6 +52,8 @@ Commands:
                                      finds all pages below a page
   atldc <preview|write> issue create --project <KEY> --type <TYPE> --title <TEXT> [--body-file <FILE>] [--fields-file <FILE.json>]
   atldc <preview|write> issue comment <ISSUE> --body-file <FILE>
+  atldc <preview|write> issue log-work <ISSUE> --time <TIME> [--started <WHEN>] [--body-file <FILE>]
+                                     The body is a comment. The remaining estimate gets smaller by the time
   atldc <preview|write> issue update <ISSUE> --body-file <FILE> --body-hash <HASH> [--allow-loss]
                                      Replace the description
   atldc <preview|write> issue update-comment <ISSUE> <COMMENT> --body-file <FILE> --body-hash <HASH> [--allow-loss]
@@ -120,6 +124,8 @@ Options:
                        given by the user name, or as currentUser(). \"Assignee=\" empties the field
   --add <FIELD=VALUE>, --remove <FIELD=VALUE>
                        Add a value to a field that can have several, such as labels, or remove it. The others stay
+  --time <TIME>        In weeks, days, hours and minutes, each with its unit: \"1h 30m\", \"2d\"
+  --started <WHEN>     When the work began, with the time zone: 2026-12-27T09:00+09:00. Now if not given
   --fields-file <FILE.json>
                        More fields of the new issue, by id, as a JSON object in the form of the REST API:
                        {\"customfield_10001\": {\"value\": \"Core\"}, \"labels\": [\"a\"]}
@@ -221,6 +227,15 @@ pub enum ReadIssue {
     },
     /// Who changed which field and when, with the old and the new value
     History {
+        /// Issue key or URL
+        issue: String,
+        #[command(flatten)]
+        parts: Paged,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// All work that is logged, with its comments as Markdown
+    Worklog {
         /// Issue key or URL
         issue: String,
         #[command(flatten)]
@@ -362,6 +377,22 @@ pub enum ChangeIssue {
         issue: String,
         #[command(flatten)]
         body: Body,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Log work on an issue. The remaining estimate gets smaller by the time
+    LogWork {
+        /// Issue key or URL
+        issue: String,
+        /// In weeks, days, hours and minutes, each with its unit: "1h 30m"
+        #[arg(long, value_name = "TIME", value_parser = worklog::time)]
+        time: String,
+        /// When the work began, with the time zone: 2026-12-27T09:00+09:00. Now if not given
+        #[arg(long, value_name = "WHEN", value_parser = worklog::moment)]
+        started: Option<String>,
+        /// A comment from FILE, or from stdin with -
+        #[arg(long, value_name = "FILE")]
+        body_file: Option<PathBuf>,
         #[command(flatten)]
         common: Common,
     },
@@ -711,7 +742,8 @@ impl Read {
                 | ReadIssue::Comment { issue, common, .. }
                 | ReadIssue::Attachments { issue, common, .. }
                 | ReadIssue::Attachment { issue, common, .. }
-                | ReadIssue::History { issue, common, .. },
+                | ReadIssue::History { issue, common, .. }
+                | ReadIssue::Worklog { issue, common, .. },
             ) => (Product::Jira, Some(issue), common),
             Read::Issue(ReadIssue::Search { common, .. } | ReadIssue::Fields { common, .. }) => {
                 (Product::Jira, None, common)
@@ -736,6 +768,7 @@ impl Change {
             Change::Issue(ChangeIssue::Create { common, .. }) => (false, (Product::Jira, None, common)),
             Change::Issue(
                 ChangeIssue::Comment { issue, common, .. }
+                | ChangeIssue::LogWork { issue, common, .. }
                 | ChangeIssue::Update { issue, common, .. }
                 | ChangeIssue::Transition { issue, common, .. }
                 | ChangeIssue::Edit { issue, common, .. }
@@ -788,7 +821,7 @@ mod tests {
     fn help_lists_every_command_with_its_options() {
         let mut all = Vec::new();
         leaves(&Cli::command(), "atldc", &mut all);
-        assert_eq!(all.len(), 60);
+        assert_eq!(all.len(), 63);
         for (path, command) in all {
             let shown = path
                 .replace("atldc preview ", "atldc <preview|write> ")
