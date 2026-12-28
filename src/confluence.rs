@@ -108,7 +108,7 @@ pub fn search_text(client: &Client<'_>, found: &Value, limit: u32) -> String {
 }
 
 pub fn show(client: &Client<'_>, page: &Page) -> Result<Value, Failure> {
-    find(client, page, "body.storage,version,space,ancestors,children.attachment")
+    find(client, page, "body.storage,version,space,ancestors,metadata.labels,children.attachment")
 }
 
 fn find(client: &Client<'_>, page: &Page, expand: &str) -> Result<Value, Failure> {
@@ -338,12 +338,22 @@ pub fn parent(page: &Value) -> Option<String> {
     Some(id_and_title(parent))
 }
 
+/// The labels of the page, without those that only this user sees.
+pub fn labels(page: &Value) -> Vec<String> {
+    let all = page["metadata"]["labels"]["results"].as_array().into_iter().flatten();
+    all.filter(|label| label["prefix"] != "my").map(|label| text(&label["name"])).collect()
+}
+
 fn head(client: &Client<'_>, page: &Value) -> String {
     let space = &page["space"];
     let mut out = format!("{}Id: {}\n", page_line(client, page), text(&page["id"]));
     out += &format!("Space: {} ({})\n", text(&space["key"]), text(&space["name"]));
     if let Some(parent) = parent(page) {
         out += &format!("Parent: {parent}\n");
+    }
+    let labels = labels(page);
+    if !labels.is_empty() {
+        out += &format!("Labels: {}\n", labels.join(", "));
     }
     out += &version(page);
     // The server gives the first of them only.

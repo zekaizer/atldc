@@ -15,7 +15,7 @@ use common::{Out, Reply, Server, call, configure, done, failed, home, lab, lab_w
 
 const SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\"/>";
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\xff\r\n";
-const PAGE: &str = "GET /rest/api/content/123?expand=body.storage%2Cversion%2Cspace%2Cancestors%2Cchildren.attachment";
+const PAGE: &str = "GET /rest/api/content/123?expand=body.storage%2Cversion%2Cspace%2Cancestors%2Cmetadata.labels%2Cchildren.attachment";
 
 fn image(name: &str) -> String {
     format!("<p><ac:image ac:alt=\"그림\"><ri:attachment ri:filename=\"{name}\" /></ac:image></p>")

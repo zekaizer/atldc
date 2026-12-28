@@ -1,10 +1,13 @@
 //! What a page has besides its body: its title, its place and its labels.
 
+use std::collections::BTreeSet;
+
 use serde_json::{Value, json};
 
 use crate::change::Steps;
+use crate::cli::Labels;
 use crate::confluence::{self, Page, text};
-use crate::http::{Client, Failure, Request};
+use crate::http::{Client, Failure, Request, below};
 use crate::jira::one_line;
 
 fn steps(client: &Client<'_>, page: &Value, steps: Vec<(String, Request)>) -> Steps {
@@ -48,4 +51,36 @@ pub fn move_below(client: &Client<'_>, page: &Page, parent: &Page) -> Result<Ste
     let old = confluence::parent(&found).unwrap_or_else(|| "-".to_owned());
     let new = confluence::id_and_title(&parent);
     Ok(steps(client, &found, vec![(format!("Parent: {old} -> {new} (the pages below move along)\n"), put)]))
+}
+
+/// Adds the labels with one request, and removes them with one for each.
+pub fn label(client: &Client<'_>, page: &Page, labels: &Labels) -> Result<Steps, Failure> {
+    let found = confluence::find_page(client, page, "metadata.labels")?;
+    let (add, remove): (BTreeSet<_>, BTreeSet<_>) = (labels.add.iter().collect(), labels.remove.iter().collect());
+    let shown = |labels: &[String]| if labels.is_empty() { "-".to_owned() } else { labels.join(", ") };
+    let mut now = confluence::labels(&found);
+    if let Some(both) = add.intersection(&remove).next() {
+        return Err(Failure::refused(format!("the label {both} is given with both --add and --remove")));
+    }
+    if let Some(missing) = remove.iter().find(|label| !now.contains(label)) {
+        let name = confluence::name(&found);
+        return Err(Failure::refused(format!("{name} has no label {missing}; it has: {}", shown(&now))));
+    }
+    let url = below(client.base, &["rest", "api", "content", &text(&found["id"]), "label"]);
+    let mut changes = Vec::new();
+    if !add.is_empty() {
+        let old = shown(&now);
+        let global = add.iter().map(|label| json!({"prefix": "global", "name": label})).collect();
+        now.extend(add.into_iter().filter(|label| !now.contains(label)).cloned().collect::<Vec<_>>());
+        let post = Request::act(url.clone(), global, |made| made["results"].is_array());
+        changes.push((format!("Labels: {old} -> {}\n", shown(&now)), post));
+    }
+    for label in remove {
+        let old = shown(&now);
+        now.retain(|known| known != label);
+        let mut url = url.clone();
+        url.query_pairs_mut().append_pair("name", label);
+        changes.push((format!("Labels: {old} -> {}\n", shown(&now)), Request::delete(url)));
+    }
+    Ok(steps(client, &found, changes))
 }

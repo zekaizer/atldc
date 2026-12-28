@@ -174,6 +174,10 @@ atldc write page move 123456 --parent 1234
 
 The pages below a page move along. Confluence takes no parent in another space.
 
+```bash
+atldc write page label 123456 --add api,release --remove draft
+```
+
 A project can need fields that `issue create` has no option for. This lists them, and `--fields-file` takes
 their values as a JSON object:
 

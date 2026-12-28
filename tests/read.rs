@@ -303,7 +303,7 @@ ID | TYPE | SPACE | MODIFIED | TITLE
     );
 }
 
-const PAGE_QUERY: &str = "expand=body.storage%2Cversion%2Cspace%2Cancestors%2Cchildren.attachment";
+const PAGE_QUERY: &str = "expand=body.storage%2Cversion%2Cspace%2Cancestors%2Cmetadata.labels%2Cchildren.attachment";
 
 #[test]
 fn page_show_prints_the_version_and_the_body_as_markdown() {
@@ -327,6 +327,21 @@ Hello :tick:
         server.url
     );
     assert_eq!(out.stdout, expected);
+}
+
+#[test]
+fn page_show_names_the_labels() {
+    let server = Server::start(|_, _| {
+        let mut page = page("123");
+        let label = |prefix: &str, name: &str| json!({"prefix": prefix, "name": name});
+        // The user has marked the page as a favourite, which nobody else sees.
+        let all = [label("global", "api"), label("my", "favourite"), label("global", "분류\nx")];
+        page["metadata"] = json!({"labels": {"results": all}});
+        ok(page)
+    });
+    let out = run("page-labels", &lab(&server), &["read", "page", "show", "123"]);
+    done(&out);
+    assert!(out.stdout.contains("\nParent: 11 Releases\nLabels: api, 분류 x\nVersion: 7"), "{}", out.stdout);
 }
 
 fn attachment(name: &str, kind: &str, bytes: u64) -> Value {

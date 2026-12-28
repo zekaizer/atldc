@@ -26,8 +26,8 @@ Commands:
   atldc read issue search <JQL>
   atldc read issue fields --project <KEY> --type <TYPE>
                                      The fields that a new issue can have, and which it needs
-  atldc read page show <PAGE>        Version, names of attachments, and body as Markdown. To copy or change a page, add
-                                     --save <FILE.md>
+  atldc read page show <PAGE>        Version, labels, names of attachments, and body as Markdown. To copy or change a page,
+                                     add --save <FILE.md>
   atldc read page attachments <PAGE>
                                      All files that are attached to a page
   atldc read page attachment <PAGE> <NAME> --save <FILE>
@@ -59,6 +59,8 @@ Commands:
   atldc <preview|write> page rename <PAGE> --title <TEXT>
   atldc <preview|write> page move <PAGE> --parent <PAGE>
                                      Below another page of the same space. The pages below it move along
+  atldc <preview|write> page label <PAGE> [--add <LABEL>]... [--remove <LABEL>]...
+                                     Several labels at once: --add a,b
   atldc <preview|write> page delete <PAGE> --body-hash <HASH>
                                      To the trash of its space
   atldc <preview|write> page delete-comment <PAGE> <COMMENT> --body-hash <HASH>
@@ -463,6 +465,15 @@ pub enum ChangePage {
         #[command(flatten)]
         common: Common,
     },
+    /// Add labels to a page or remove them
+    Label {
+        /// Page id or URL
+        page: String,
+        #[command(flatten)]
+        labels: Labels,
+        #[command(flatten)]
+        common: Common,
+    },
     /// Move a page to the trash of its space
     Delete {
         /// Page id or URL
@@ -493,6 +504,17 @@ pub enum ChangePage {
         #[command(flatten)]
         common: Common,
     },
+}
+
+#[derive(Args)]
+#[group(required = true, multiple = true)]
+pub struct Labels {
+    /// Add this label, or several with a comma between them
+    #[arg(long, value_name = "LABEL", value_delimiter = ',', value_parser = label)]
+    pub add: Vec<String>,
+    /// Remove this label, or several with a comma between them
+    #[arg(long, value_name = "LABEL", value_delimiter = ',', value_parser = label)]
+    pub remove: Vec<String>,
 }
 
 #[derive(Args)]
@@ -538,6 +560,15 @@ pub struct Body {
 fn id(text: &str) -> Result<String, &'static str> {
     let is_id = !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
     if is_id { Ok(text.to_owned()) } else { Err("give the id of a comment, which is a number") }
+}
+
+/// The label as Confluence stores it: it makes capitals small, and several labels of one with white space.
+fn label(text: &str) -> Result<String, &'static str> {
+    let label = text.trim();
+    if label.is_empty() || label.contains(char::is_whitespace) {
+        return Err("a label has no space in it; several need a comma between them");
+    }
+    Ok(label.to_lowercase())
 }
 
 impl Cli {
@@ -605,6 +636,7 @@ impl Change {
                 | ChangePage::Update { page, common, .. }
                 | ChangePage::Rename { page, common, .. }
                 | ChangePage::Move { page, common, .. }
+                | ChangePage::Label { page, common, .. }
                 | ChangePage::UpdateComment { page, common, .. },
             ) => (false, (Product::Confluence, Some(page), common)),
             Change::Page(
@@ -634,7 +666,7 @@ mod tests {
     fn help_lists_every_command_with_its_options() {
         let mut all = Vec::new();
         leaves(&Cli::command(), "atldc", &mut all);
-        assert_eq!(all.len(), 46);
+        assert_eq!(all.len(), 48);
         for (path, command) in all {
             let shown = path
                 .replace("atldc preview ", "atldc <preview|write> ")

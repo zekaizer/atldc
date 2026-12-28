@@ -25,10 +25,14 @@ fn content(id: &str) -> Option<Value> {
     let above = above.iter().filter_map(|id| PAGES.iter().find(|(known, ..)| known == id));
     let above: Vec<_> = above.map(|(id, _, title, _)| json!({"id": id, "type": "page", "title": title})).collect();
     let by = json!({"username": "kim", "displayName": "Kim"});
+    let label = |prefix: &str, name: &str| json!({"prefix": prefix, "name": name, "id": "1"});
+    let labels = [label("global", "old"), label("my", "favourite"), label("global", "web")];
+    let labels = if id == "123" { &labels[..] } else { &[] };
     Some(json!({
         "id": id, "type": if id == "5" { "blogpost" } else { "page" }, "status": "current", "title": title,
         "space": {"key": space, "name": "Development"}, "ancestors": above,
         "version": {"number": 7, "when": "2026-12-25T02:59:51.436Z", "by": by},
+        "metadata": {"labels": {"results": labels, "start": 0, "limit": 200, "size": labels.len()}},
         "body": {"storage": {"value": "<p>Old</p>", "representation": "storage"}}
     }))
 }
@@ -47,6 +51,8 @@ fn answer(line: &str) -> Reply {
             });
             ok(json!({"results": found.filter_map(|(id, ..)| content(id)).collect::<Vec<_>>(), "size": 1}))
         }
+        "POST /rest/api/content/123/label" => ok(json!({"results": [], "size": 0})),
+        "DELETE /rest/api/content/123/label" => Reply { body: vec![], ..status(204, Value::Null) },
         _ => match path.split_once("/rest/api/content/") {
             Some(("GET " | "PUT ", id)) => content(id).map_or_else(missing, ok),
             _ => missing(),
@@ -167,6 +173,64 @@ fn a_place_that_a_page_cannot_have_is_refused() {
     ] {
         refused("place", &move_to(id, parent), code, words);
     }
+}
+
+#[test]
+fn a_page_gets_labels_and_loses_others() {
+    let post = |names: &[&str]| {
+        let all = names.iter().map(|name| json!({"prefix": "global", "name": name}));
+        ("POST /rest/api/content/123/label", Value::Array(all.collect()))
+    };
+    let delete = |line| (line, Value::Null);
+    let web = "DELETE /rest/api/content/123/label?name=web";
+    for (options, lines, expected) in [
+        (&["--add", "New"][..], "Labels: old, web -> old, web, new\n", vec![post(&["new"])]),
+        (&["--add", "b, a,c", "--add", "B"], "Labels: old, web -> old, web, a, b, c\n", vec![post(&["a", "b", "c"])]),
+        // As with the labels of an issue, one that is there already does no harm.
+        (&["--add", "web"], "Labels: old, web -> old, web\n", vec![post(&["web"])]),
+        (&["--remove", "WEB"], "Labels: old, web -> old\n", vec![delete(web)]),
+        (
+            &["--remove", "web,old", "--remove", "web"],
+            "Labels: old, web -> web\nLabels: web -> -\n",
+            vec![delete("DELETE /rest/api/content/123/label?name=old"), delete(web)],
+        ),
+        (
+            &["--remove", "web", "--add", "분류"],
+            "Labels: old, web -> old, web, 분류\nLabels: old, web, 분류 -> old, 분류\n",
+            vec![post(&["분류"]), delete(web)],
+        ),
+    ] {
+        check("label", &[&["label", "123"], options].concat(), "page 123 Notes", "123", lines, &expected);
+    }
+}
+
+#[test]
+fn a_label_that_cannot_be_is_refused() {
+    for (options, words) in [
+        (&["--add", "two words"][..], &["two words", "no space"][..]),
+        (&["--add", "a,"], &["--add"]),
+        (&["--remove", ""], &["--remove"]),
+        (&["--remove", "nope", "--add", "x"], &["page 123 Notes has no label nope; it has: old, web\n"]),
+        (&["--remove", "favourite"], &["has no label favourite"]),
+        (&["--add", "web", "--remove", "Web"], &["web", "--add and --remove"]),
+    ] {
+        refused("no-label", &[&["label", "123"], options].concat(), 2, words);
+    }
+    refused("no-label", &["label", "124", "--remove", "web"], 2, &["has no label web; it has: -"]);
+    refused("no-label", &["label", "778", "--add", "web"], 4, &["778 is no page; its type is comment"]);
+}
+
+#[test]
+fn a_label_that_is_left_is_named() {
+    let args = ["label", "123", "--add", "new", "--remove", "web"];
+    let server = server_but("DELETE ", || status(404, json!({"message": "No label found : web"})));
+    let words = [
+        "No label found",
+        "; changed: Labels: old, web -> old, web, new; not changed: Labels: old, web, new -> old, new",
+    ];
+    failed(&call("label-left", &server, "write", &args), 4, &words);
+    let server = server_but("POST ", || ok(json!({"message": "Blocked"})));
+    failed(&call("label-left", &server, "write", &args), 1, &["does not name", "may have been changed all the same"]);
 }
 
 #[test]
