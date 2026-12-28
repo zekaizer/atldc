@@ -8,7 +8,7 @@ use std::mem;
 
 use crate::model::{Block, Cell, Inline, Kind, Source, Style, Target, lines, plain};
 use crate::parse::parse;
-use crate::{Body, Draw, Image, Lost};
+use crate::{Body, Draw, Image, Lost, wiki_read};
 
 /// A Jira description or comment in wiki markup. An error is Markdown that is nested too deep.
 ///
@@ -30,6 +30,11 @@ fn write(blocks: Vec<Block>, lost: Lost, mut images: Vec<Image>) -> Body {
     writer.end_line();
     // The title of a panel has only the text of an image.
     images.retain(|image| writer.attachments.contains(&image.name));
+    if writer.tasks > 0 {
+        for _ in wiki_read::tasks(&writer.text)..writer.tasks {
+            writer.lost.add("checkbox");
+        }
+    }
     Body { text: writer.text, lost: writer.lost, images, macros: BTreeSet::new() }
 }
 
@@ -96,6 +101,8 @@ struct Writer {
     panel: bool,
     /// How many headings are written.
     heading: usize,
+    /// How many tasks are written. Jira has none: a sign stands before the text, and `wiki_to_markdown` knows most of them.
+    tasks: usize,
     headings: Headings,
 }
 
@@ -162,9 +169,7 @@ impl Writer {
                 self.list(if ordered { '#' } else { '*' }, items.into_iter().map(|item| (String::new(), item)));
             }
             Block::Tasks(tasks) => {
-                for _ in &tasks {
-                    self.lost.add("checkbox");
-                }
+                self.tasks += tasks.len();
                 let sign = |done| if done { "☑ " } else { "☐ " }.to_owned();
                 self.list('*', tasks.into_iter().map(|task| (sign(task.done), task.body)));
             }

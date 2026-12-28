@@ -645,7 +645,25 @@
     "name": "list-tasks",
     "markdown": "- [ ] 할 일\n- [x] 끝",
     "wiki": "* ☐ 할 일\n* ☑ 끝",
-    "lost": "checkbox (2)"
+    "lost": ""
+  },
+  {
+    "name": "list-tasks-mixed",
+    "markdown": "- a\n- [ ] b\n- [x] c\n- d",
+    "wiki": "* a\n\n* ☐ b\n* ☑ c\n\n* d",
+    "lost": ""
+  },
+  {
+    "name": "list-tasks-mixed-nested",
+    "markdown": "- a\n  - b\n  - [ ] c",
+    "wiki": "* a\n** b\n** ☐ c",
+    "lost": "checkbox"
+  },
+  {
+    "name": "list-tasks-ordered",
+    "markdown": "1. [ ] a",
+    "wiki": "# ☐ a",
+    "lost": "checkbox"
   },
   {
     "name": "quote-block",

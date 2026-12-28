@@ -6,7 +6,7 @@ mod common;
 
 use std::time::Duration;
 
-use dc_markup::markdown_to_wiki;
+use dc_markup::{markdown_to_wiki, wiki_to_markdown};
 use serde::Deserialize;
 
 use common::time;
@@ -34,6 +34,23 @@ fn every_form_has_its_wiki_markup() {
         }
     }
     assert!(wrong.is_empty(), "{wrong}");
+}
+
+#[test]
+fn a_checkbox_that_is_not_lost_comes_back() {
+    for (markdown, back) in [
+        ("- [ ] a\n- [x] b", "- [ ] a\n- [x] b"),
+        ("- a\n- [ ] b\n- [x] c\n- d", "- a\n\n* [ ] b\n* [x] c\n\n- d"),
+        ("- a\n  - [ ] b\n- [x] **c**\n  - d", "- a\n  - [ ] b\n\n* [x] **c**\n  - d"),
+        ("> - [ ] a\n> - b", "> - [ ] a\n>\n> * b"),
+    ] {
+        let wiki = markdown_to_wiki(markdown, &|_| None, &|_| None).expect("wiki markup");
+        assert_eq!(wiki.lost.to_string(), "", "{markdown}");
+        assert_eq!(wiki_to_markdown(&wiki.text, &[], &|_| None).text, back, "{}", wiki.text);
+    }
+    // A sign without a text is no checkbox, so its list has none.
+    let wiki = markdown_to_wiki("- [ ] a\n- [x]\n  ```\n  b\n  ```", &|_| None, &|_| None).expect("wiki markup");
+    assert_eq!(wiki.lost.to_string(), "checkbox (2)", "{}", wiki.text);
 }
 
 #[test]

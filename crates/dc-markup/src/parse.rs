@@ -740,7 +740,7 @@ impl Parser<'_> {
             },
             NodeValue::BlockQuote => Block::Quote(self.blocks(node, Place::Loose)),
             NodeValue::Callout(callout) => self.callout(node, callout),
-            NodeValue::List(list) => self.list(node, list),
+            NodeValue::List(list) => return content.blocks.extend(self.list(node, list)),
             NodeValue::Table(table) => self.table(node, table),
             NodeValue::ThematicBreak(_) => Block::Rule,
             NodeValue::LinkReferenceDefinition(definition) => {
@@ -862,26 +862,25 @@ impl Parser<'_> {
         Block::Callout { kind, title, body }
     }
 
-    fn list(&mut self, node: Node<'_>, list: &NodeList) -> Block {
+    /// The servers have lists of tasks and lists of other items, but none of both. Each run of one kind is a list of its own.
+    fn list(&mut self, node: Node<'_>, list: &NodeList) -> Vec<Block> {
         let ordered = list.list_type == ListType::Ordered;
         if ordered && list.start != 1 {
             self.lost.add("list start number");
         }
-        let mut done = Vec::new();
-        let mut items = Vec::new();
+        let is_task = |item: Node<'_>| matches!(item.data().value, NodeValue::TaskItem(_));
+        let mut lists = Vec::new();
         for item in node.children() {
-            done.push(match &item.data().value {
+            let done = match &item.data().value {
                 NodeValue::TaskItem(task) => Some(task.symbol.is_some()),
                 _ => None,
-            });
-            items.push(self.blocks(item, if list.tight { Place::Tight } else { Place::Loose }));
-        }
-        if !ordered && done.iter().all(Option::is_some) {
-            let task = |(body, done): (_, Option<bool>)| Task { done: done == Some(true), body };
-            return Block::Tasks(items.into_iter().zip(done).map(task).collect());
-        }
-        for (body, done) in items.iter_mut().zip(done) {
-            if let Some(done) = done {
+            };
+            // A list with one paragraph has no place for the blank line that makes it loose.
+            let mut around = item.previous_sibling().into_iter().chain(item.next_sibling());
+            let is_alone = !ordered && around.all(|other| is_task(other) != done.is_some());
+            let tight = list.tight || is_alone && item.children().count() == 1;
+            let mut body = self.blocks(item, if tight { Place::Tight } else { Place::Loose });
+            if let Some(done) = done.filter(|_| ordered) {
                 self.lost.add("checkbox");
                 let sign = Inline::Text(if done { "☑ " } else { "☐ " }.to_owned());
                 match body.first_mut() {
@@ -889,8 +888,14 @@ impl Parser<'_> {
                     _ => body.insert(0, Block::Plain(vec![sign])),
                 }
             }
+            match (done.filter(|_| !ordered), lists.last_mut()) {
+                (Some(done), Some(Block::Tasks(tasks))) => tasks.push(Task { done, body }),
+                (Some(done), _) => lists.push(Block::Tasks(vec![Task { done, body }])),
+                (None, Some(Block::List { items, .. })) => items.push(body),
+                (None, _) => lists.push(Block::List { ordered, items: vec![body] }),
+            }
         }
-        Block::List { ordered, items }
+        lists
     }
 
     fn table(&mut self, node: Node<'_>, table: &NodeTable) -> Block {
