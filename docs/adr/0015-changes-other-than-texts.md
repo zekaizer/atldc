@@ -67,6 +67,9 @@ Measured with Jira 9.12 and Confluence 7.19 and 9.2:
   goes for a page that is to be below itself.
 - Confluence keeps the body of a page if a change of the title or parent has none.
 - Confluence makes two labels of one with a space, and makes capitals small.
+- Confluence 9.2 answers a new label with one of `. : ; ! ? & # * ^ @ ( ) [ ] < >` in it, with a `~` in front or with
+  more than 255 characters with a 500 that gives no reason. It takes all other ASCII signs, such as `/` and `+`, but
+  makes two labels of one with a comma.
 - Both choose the type of an attached file by its name if the request says `application/octet-stream`. Jira then shows
   an image with a preview. A name without an ending gets `text/html` in Jira, which serves it as a download.
 - Jira says how large a file may be. It answers one that is a byte larger with a 404, and closes the connection while a
@@ -95,7 +98,8 @@ Measured with Jira 9.12 and Confluence 7.19 and 9.2:
 6. **`page rename`, `page move` and `page label`** change the title, the parent and the labels, and never the body.
    They need no hash, as no text is lost. A title that the space has already and a place that a page cannot have are
    refused before anything is sent, with the reason that the server does not give. A label is shown in small letters, as
-   the server stores it. One with a space is refused, and a comma separates several, as in the value of a field.
+   the server stores it. A new one with a space, with a sign that Confluence cannot take or with too many characters is
+   refused, and a comma separates several, as in the value of a field.
 7. **`issue attach` and `page attach` send files as they are.** A page has one file of each name, so another one is
    refused without `--new-version`, which keeps the old one as an earlier version. An issue can have several.
    All files are read before the first is sent. A file that is too large for Jira is refused, and so is a name that

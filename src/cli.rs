@@ -762,7 +762,7 @@ pub enum ChangePage {
 #[group(required = true, multiple = true)]
 pub struct Labels {
     /// Add this label, or several with a comma between them
-    #[arg(long, value_name = "LABEL", value_delimiter = ',', value_parser = label)]
+    #[arg(long, value_name = "LABEL", value_delimiter = ',', value_parser = new_label)]
     pub add: Vec<String>,
     /// Remove this label, or several with a comma between them
     #[arg(long, value_name = "LABEL", value_delimiter = ',', value_parser = label)]
@@ -821,6 +821,21 @@ fn label(text: &str) -> Result<String, &'static str> {
         return Err("a label has no space in it; several need a comma between them");
     }
     Ok(label.to_lowercase())
+}
+
+/// As `label`, for one that a page is to get. Confluence 9.2 answers any other with a 500 that gives no reason. One to
+/// remove is only compared with those that the page has.
+fn new_label(text: &str) -> Result<String, &'static str> {
+    let label = label(text)?;
+    if label.starts_with('~') || label.contains(|c| ".:;!?&#*^@()[]<>".contains(c)) {
+        return Err("a label cannot have one of . : ; ! ? & # * ^ @ ( ) [ ] < > in it or start with ~; \
+                    - and _ are possible");
+    }
+    // The server counts as Java does, which takes most emoji for two characters.
+    if label.encode_utf16().count() > 255 {
+        return Err("a label has at most 255 characters");
+    }
+    Ok(label)
 }
 
 fn web_url(text: &str) -> Result<Url, &'static str> {

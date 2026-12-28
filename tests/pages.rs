@@ -202,6 +202,12 @@ fn a_page_gets_labels_and_loses_others() {
     ] {
         check("label", &[&["label", "123"], options].concat(), "page 123 Notes", "123", lines, &expected);
     }
+    let odd = "a~\"$%'+-/=\\_`{|}😀";
+    let long = "x".repeat(255);
+    for label in [odd, &long] {
+        let lines = format!("Labels: old, web -> old, web, {label}\n");
+        check("label", &["label", "123", "--add", label], "page 123 Notes", "123", &lines, &[post(&[label])]);
+    }
 }
 
 #[test]
@@ -215,6 +221,17 @@ fn a_label_that_cannot_be_is_refused() {
         (&["--add", "web", "--remove", "Web"], &["web", "--add and --remove"]),
     ] {
         refused("no-label", &[&["label", "123"], options].concat(), 2, words);
+    }
+    for label in [".", ":", ";", "!", "?", "&", "#", "*", "^", "@", "(", ")", "[", "]", "<", ">"] {
+        let label = format!("v1{label}2");
+        let words = [&*format!("'{label}'"), "cannot have one of . : ; ! ? & # * ^ @ ( ) [ ] < > in it"];
+        refused("no-label", &["label", "123", "--add", &format!("web,{label}")], 2, &words);
+        // A page may have it from somewhere else.
+        refused("no-label", &["label", "123", "--remove", &label], 2, &[&format!("has no label {label}; it has: old")]);
+    }
+    refused("no-label", &["label", "123", "--add", "~kim"], 2, &["'~kim'", "or start with ~"]);
+    for long in ["x".repeat(256), "😀".repeat(128)] {
+        refused("no-label", &["label", "123", "--add", &long], 2, &["at most 255 characters"]);
     }
     refused("no-label", &["label", "124", "--remove", "web"], 2, &["has no label web; it has: -"]);
     refused("no-label", &["label", "778", "--add", "web"], 4, &["778 is no page; its type is comment"]);
