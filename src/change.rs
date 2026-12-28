@@ -668,26 +668,21 @@ impl Printer<'_> {
         }
         let lines = |one: &Steps| one.steps.iter().map(|(lines, _)| lines.as_str()).collect::<String>();
         if self.json {
-            let changes = |one: &Steps| lines(one).lines().map(str::to_owned).collect::<Vec<_>>();
-            let requests = |one: &Steps| json!(one.steps.iter().map(|(_, request)| request).collect::<Vec<_>>());
             let mut answers = answers.into_iter();
-            let mut answers = |one: &Steps| answers.by_ref().take(one.steps.len()).collect::<Vec<_>>();
-            let is_sent = self.client.is_some();
-            let out = match all {
-                [one] if is_sent => json!({"server": server, "changed": changes(one), "responses": answers(one)}),
-                [one] => json!({"server": server, "requests": requests(one)}),
-                _ => {
-                    let each = all.iter().map(|one| {
-                        let (name, url, changes) = (&one.name, &one.url, changes(one));
-                        if is_sent {
-                            json!({"name": name, "url": url, "changed": changes, "responses": answers(one)})
-                        } else {
-                            json!({"name": name, "url": url, "changes": changes, "requests": requests(one)})
-                        }
-                    });
-                    json!({"server": server, "issues": each.collect::<Vec<_>>()})
+            let each = all.iter().map(|one| {
+                let (name, url, changes) = (&one.name, &one.url, lines(one));
+                let changes: Vec<_> = changes.lines().collect();
+                if self.client.is_some() {
+                    let answers: Vec<_> = answers.by_ref().take(one.steps.len()).collect();
+                    json!({"name": name, "url": url, "changed": changes, "responses": answers})
+                } else {
+                    let requests: Vec<_> = one.steps.iter().map(|(_, request)| request).collect();
+                    json!({"name": name, "url": url, "changes": changes, "requests": requests})
                 }
-            };
+            });
+            let mut each: Vec<_> = each.collect();
+            let mut out = if all.len() == 1 { each.remove(0) } else { json!({"issues": each}) };
+            out["server"] = json!(server);
             return Ok(Output { text: crate::json_line(&out), note: None });
         }
         let each = all.iter().map(|one| match self.client {

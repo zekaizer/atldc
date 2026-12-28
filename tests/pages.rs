@@ -283,7 +283,11 @@ fn json_has_the_requests_and_the_answers() {
     let args = ["rename", "123", "--title", "New", "--json"];
     let body = json!({"type": "page", "title": "New", "version": {"number": 8}});
     let url = format!("{}/rest/api/content/123", server.url);
-    let expected = json!({"server": "lab", "requests": [{"method": "PUT", "url": url, "body": body}]});
+    let browse = format!("{}/pages/viewpage.action?pageId=123", server.url);
+    let expected = json!({
+        "server": "lab", "name": "page 123 Notes", "url": browse, "changes": ["Title: Notes -> New"],
+        "requests": [{"method": "PUT", "url": url, "body": body}]
+    });
     assert_eq!(json_of(&call("json", &server, "preview", &args)), expected);
     let written = json_of(&call("json", &server, "write", &args));
     assert_eq!(written["changed"], json!(["Title: Notes -> New"]));

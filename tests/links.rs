@@ -164,9 +164,11 @@ fn a_link_that_is_there_is_no_change() {
             );
             assert_eq!(out.stdout, expected);
             let found = json_of(&call(&format!("there-{at}"), &server, &[&args[..], &["--json"]].concat()));
+            let name = format!("issue PROJ-1 Login fails, which has this link already: {relation} PROJ-3 Fix (Open)");
+            let url = format!("{}/browse/PROJ-1", server.url);
             let expected = match grade {
-                "preview" => json!({"server": "lab", "requests": []}),
-                _ => json!({"server": "lab", "changed": [], "responses": []}),
+                "preview" => json!({"server": "lab", "name": name, "url": url, "changes": [], "requests": []}),
+                _ => json!({"server": "lab", "name": name, "url": url, "changed": [], "responses": []}),
             };
             assert_eq!(found, expected);
             assert_eq!(changes(&server), []);

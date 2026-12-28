@@ -321,9 +321,12 @@ fn json_has_the_requests_and_the_answers() {
     let options = ["--set", "Priority=High", "--json"];
     let body = json!({"fields": {"priority": {"id": "1"}}});
     let url = format!("{}/rest/api/2/issue/PROJ-1", server.url);
-    let expected = json!({"server": "lab", "requests": [{"method": "PUT", "url": url, "body": body}]});
+    let (name, browse) = ("issue PROJ-1 Login fails", format!("{}/browse/PROJ-1", server.url));
+    let changes = ["Priority: Low -> High"];
+    let requests = [json!({"method": "PUT", "url": url, "body": body})];
+    let expected = json!({"server": "lab", "name": name, "url": browse, "changes": changes, "requests": requests});
     assert_eq!(json_of(&edit("json", &server, "preview", &options)), expected);
-    let expected = json!({"server": "lab", "changed": ["Priority: Low -> High"], "responses": [null]});
+    let expected = json!({"server": "lab", "name": name, "url": browse, "changed": changes, "responses": [null]});
     assert_eq!(json_of(&edit("json", &server, "write", &options)), expected);
 }
 

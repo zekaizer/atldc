@@ -246,11 +246,15 @@ fn json_names_the_files_with_their_size() {
     let server = taking(|_, _| None);
     let url = format!("{}{TO_ISSUE}", server.url);
     let request = json!({"method": "POST", "url": url, "file": {"name": "a.pdf", "bytes": 12}});
-    let preview = json_of(&attach("attach-json", &server, "preview", "issue", &["a.pdf", "--json"]));
-    assert_eq!(preview, json!({"server": "lab", "requests": [request]}));
-    let written = json_of(&attach("attach-json", &server, "write", "issue", &["a.pdf", "--json"]));
+    let (name, browse) = ("issue PROJ-1 Login fails", format!("{}/browse/PROJ-1", server.url));
     let changed = ["Attachment a.pdf: - -> 12 bytes"];
-    assert_eq!(written, json!({"server": "lab", "changed": changed, "responses": [[{"id": "200"}]]}));
+    let preview = json_of(&attach("attach-json", &server, "preview", "issue", &["a.pdf", "--json"]));
+    let expected = json!({"server": "lab", "name": name, "url": browse, "changes": changed, "requests": [request]});
+    assert_eq!(preview, expected);
+    let written = json_of(&attach("attach-json", &server, "write", "issue", &["a.pdf", "--json"]));
+    let responses = json!([[{"id": "200"}]]);
+    let expected = json!({"server": "lab", "name": name, "url": browse, "changed": changed, "responses": responses});
+    assert_eq!(written, expected);
 }
 
 #[test]
