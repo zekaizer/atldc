@@ -119,7 +119,7 @@ pub fn search_text(client: &Client<'_>, found: &Value, limit: u32, columns: &[Co
     out
 }
 
-pub fn show(client: &Client<'_>, key: &str) -> Result<Value, Failure> {
+fn show(client: &Client<'_>, key: &str) -> Result<Value, Failure> {
     client.get(&["rest", "api", "2", "issue", key], &[("expand", "names,schema,transitions")], "key")
 }
 

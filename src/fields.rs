@@ -149,7 +149,7 @@ struct Sprints {
 pub struct Boards(RefCell<BTreeMap<String, Rc<Sprints>>>);
 
 /// What a request says to change fields.
-pub struct Filled {
+struct Filled {
     fields: Map<String, Value>,
     update: Map<String, Value>,
     /// The id of each field, and its change as a line.
@@ -303,18 +303,18 @@ fn project_of(issue: &Value) -> String {
 }
 
 /// The fields that a request can change.
-pub struct Form<'a> {
-    pub client: &'a Client<'a>,
-    pub boards: &'a Boards,
-    pub project: &'a str,
+struct Form<'a> {
+    client: &'a Client<'a>,
+    boards: &'a Boards,
+    project: &'a str,
     /// What takes them, such as `issue PROJ-1`.
-    pub place: String,
+    place: String,
     /// As it is, with the names of its fields. Null for a new one.
-    pub issue: &'a Value,
+    issue: &'a Value,
     /// By id, in the form of `editmeta`.
-    pub fields: &'a Value,
+    fields: &'a Value,
     /// The fields that the command has an option for, by id.
-    pub options: &'a [(&'a str, &'a str)],
+    options: &'a [(&'a str, &'a str)],
 }
 
 impl Form<'_> {
