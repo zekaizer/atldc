@@ -26,7 +26,8 @@ pub fn run(change: &Change, server: &Selected<'_>, client: Option<&Client<'_>>, 
             let description = body.as_ref().map_or(String::new(), |body| shown("Description", WIKI, body));
             let about = format!("New issue\nProject: {project}\nType: {kind}\nTitle: {title}\n{description}");
             let (lost, images) = body.map(|body| (body.lost, body.images)).unwrap_or_default();
-            let send = |client: &Client<'_>| create_issue(client, &post, &images);
+            let send =
+                |client: &Client<'_>| create_then_attach(client, &post, &images, "issue", "key", jira::attachments_url);
             printer.finish(&post, &lost, &images, &about, send, |made| jira::made_issue_text(base, title, made))
         }
         Change::Issue(ChangeIssue::Comment { issue, body, .. }) => {
@@ -121,14 +122,24 @@ fn create_page(client: &Client<'_>, post: &Post, images: &[Image]) -> Result<Val
     })
 }
 
-fn create_issue(client: &Client<'_>, post: &Post, images: &[Image]) -> Result<Value, Failure> {
+/// For a `kind` that can have images only once it is there. The answer names it in `field`, and `attachments` gives the URL
+/// for the images of what has this name.
+fn create_then_attach(
+    client: &Client<'_>,
+    post: &Post,
+    images: &[Image],
+    kind: &str,
+    field: &str,
+    attachments: fn(&Url, &str) -> Url,
+) -> Result<Value, Failure> {
     let made = create(client, post).map_err(|failure| {
         if images.is_empty() { failure } else { failure.if_unsure("its images are not attached") }
     })?;
-    let key = made["key"].as_str().unwrap_or("-");
-    let note =
-        format!("issue {key} was created, so do not create it again: look at its attachments and add what is missing");
-    attach(client, &jira::attachments_url(client.base, key), images).map_err(|failure| failure.and(&note))?;
+    let name = made[field].as_str().unwrap_or("-");
+    let note = format!(
+        "{kind} {name} was created, so do not create it again: look at its attachments and add what is missing"
+    );
+    attach(client, &attachments(client.base, name), images).map_err(|failure| failure.and(&note))?;
     Ok(made)
 }
 
