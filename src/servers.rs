@@ -24,8 +24,8 @@ impl fmt::Display for Product {
 /// What decides the server of a call.
 pub struct Call {
     pub product: Product,
-    /// The issue or page the call names, as typed: an id or a URL.
-    pub target: Option<String>,
+    /// The issues or pages the call names, as typed: an id or a URL.
+    pub targets: Vec<String>,
     pub server: Option<String>,
     pub writes: bool,
     /// Set for a write that deletes.
@@ -149,7 +149,7 @@ impl Config {
             }
         }
         // No key or id has a colon, and `https:/host` is a URL as well.
-        if let Some(url) = call.target.as_deref().filter(|t| t.contains(':')) {
+        for url in call.targets.iter().filter(|target| target.contains(':')) {
             let parsed = Url::parse(url).map_err(|e| format!("{url}: {e}"))?;
             let owners = self.owners(product, &parsed);
             if owners.is_empty() {

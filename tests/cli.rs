@@ -114,6 +114,7 @@ const WRITES: &[&[&str]] = &[
     &["page", "update", "123456", "--body-file", "note.md", "--body-hash", "x"],
     &["page", "update-comment", "123456", "778", "--body-file", "note.md", "--body-hash", "x"],
     &["page", "rename", "123456", "--title", "New"],
+    &["page", "move", "123456", "--parent", "1234"],
     &["issue", "delete", "PROJ-123", "--body-hash", "x"],
     &["issue", "delete-comment", "PROJ-123", "10100", "--body-hash", "x"],
     &["page", "delete", "123456", "--body-hash", "x"],
@@ -263,6 +264,18 @@ fn a_parent_url_names_the_server_of_a_new_page() {
         ["write", "page", "create", "--space", "DEV", "--title", "T", "--body-file", "note.md", "--parent", parent];
     reaches(&atldc("parent", Some(TWO), &args), "lab");
     refused(&atldc("parent", Some(TWO), &[&args[..], &["--server", "corp"]].concat()), &["lab", "corp"]);
+}
+
+#[test]
+fn a_page_and_its_new_parent_are_on_one_server() {
+    let url = |server: &str| format!("https://wiki.{server}.example.com/pages/viewpage.action?pageId=5");
+    let moved =
+        |page: &str, parent: &str| atldc("move", Some(TWO), &["preview", "page", "move", page, "--parent", parent]);
+    reaches(&moved(&url("lab"), "5"), "lab");
+    reaches(&moved("5", &url("lab")), "lab");
+    let corp = url("corp").replace("/pages", "/confluence/pages");
+    refused(&moved(&url("lab"), &corp), &[&format!("{corp} is on server corp, not on lab")]);
+    refused(&moved("5", "6"), &["--server"]);
 }
 
 #[test]

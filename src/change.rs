@@ -248,6 +248,10 @@ pub fn run<'a>(
             let page = confluence::page(page, base)?;
             printer.steps(&pages::rename(connected()?, &page, title)?)
         }
+        Change::Page(ChangePage::Move { page, parent, .. }) => {
+            let (page, parent) = (confluence::page(page, base)?, confluence::page(parent, base)?);
+            printer.steps(&pages::move_below(connected()?, &page, &parent)?)
+        }
         Change::Page(ChangePage::Delete { page, body_hash, .. }) => {
             let page = confluence::page(page, base)?;
             let (found, old) = confluence::old_page(connected()?, &page, server.confluence_macros)?;

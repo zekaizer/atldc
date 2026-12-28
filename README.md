@@ -168,6 +168,12 @@ These change a page but not its body, so they need no hash:
 atldc write page rename 123456 --title "Release notes"
 ```
 
+```bash
+atldc write page move 123456 --parent 1234
+```
+
+The pages below a page move along. Confluence takes no parent in another space.
+
 A project can need fields that `issue create` has no option for. This lists them, and `--fields-file` takes
 their values as a JSON object:
 

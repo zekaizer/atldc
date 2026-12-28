@@ -10,12 +10,13 @@ use common::{Out, Reply, Server, done, failed, json_of, lab, ok, run, status};
 const GRADES: [&str; 2] = ["preview", "write"];
 
 /// Each page with its space, its title and the pages above it.
-const PAGES: [(&str, &str, &str, &[&str]); 6] = [
+const PAGES: [(&str, &str, &str, &[&str]); 7] = [
     ("10", "DEV", "Home", &[]),
     ("12", "DEV", "Archive", &["10"]),
     ("123", "DEV", "Notes", &["10"]),
     ("124", "DEV", "Details", &["10", "123"]),
     ("20", "OPS", "Team", &[]),
+    ("30", "DEV", "Index", &[]),
     ("5", "DEV", "News", &[]),
 ];
 
@@ -131,6 +132,41 @@ fn a_title_that_cannot_be_is_refused() {
     refused("title", &["rename", "123", "--title", " "], 2, &["title", "empty"]);
     refused("title", &["rename", "778", "--title", "x"], 4, &["778 is no page; its type is comment"]);
     refused("title", &["rename", "999", "--title", "x"], 4, &["No content found"]);
+}
+
+#[test]
+fn a_page_moves_below_another() {
+    let put = |id: &str, title: &str, parent: &str| {
+        let body = json!({"type": "page", "title": title, "version": {"number": 8}, "ancestors": [{"id": parent}]});
+        (format!("PUT /rest/api/content/{id}"), body)
+    };
+    for (id, title, parent, line) in [
+        ("123", "Notes", "12", "Parent: 10 Home -> 12 Archive (the pages below move along)\n"),
+        ("124", "Details", "10", "Parent: 123 Notes -> 10 Home (the pages below move along)\n"),
+        ("10", "Home", "30", "Parent: - -> 30 Index (the pages below move along)\n"),
+    ] {
+        let (put, body) = put(id, title, parent);
+        let args = ["move", id, "--parent", parent];
+        check("move", &args, &format!("page {id} {title}"), id, line, &[(&put, body)]);
+    }
+}
+
+#[test]
+fn a_place_that_a_page_cannot_have_is_refused() {
+    let move_to = |id, parent| ["move", id, "--parent", parent];
+    for (id, parent, code, words) in [
+        ("123", "123", 2, &["page 123 Notes cannot be below itself"][..]),
+        ("123", "124", 2, &["page 124 Details is below page 123 Notes"]),
+        ("10", "124", 2, &["page 124 Details is below page 10 Home"]),
+        ("123", "20", 2, &["20 is in space OPS", "a page in space DEV cannot be below it"]),
+        ("5", "10", 2, &["blogpost 5 News", "no place"]),
+        ("123", "5", 2, &["blogpost 5 News", "no place"]),
+        ("123", "778", 4, &["778 is no page; its type is comment"]),
+        ("123", "999", 4, &["No content found"]),
+        ("123", "Home", 2, &["page id"]),
+    ] {
+        refused("place", &move_to(id, parent), code, words);
+    }
 }
 
 #[test]

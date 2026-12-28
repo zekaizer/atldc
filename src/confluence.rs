@@ -328,12 +328,22 @@ fn page_line(client: &Client<'_>, page: &Value) -> String {
     format!("{}\n{url} (server {})\n\n", text(&page["title"]), client.server)
 }
 
+pub fn id_and_title(page: &Value) -> String {
+    format!("{} {}", text(&page["id"]), text(&page["title"]))
+}
+
+/// The page that `page` is below.
+pub fn parent(page: &Value) -> Option<String> {
+    let parent = page["ancestors"].as_array()?.last()?;
+    Some(id_and_title(parent))
+}
+
 fn head(client: &Client<'_>, page: &Value) -> String {
     let space = &page["space"];
     let mut out = format!("{}Id: {}\n", page_line(client, page), text(&page["id"]));
     out += &format!("Space: {} ({})\n", text(&space["key"]), text(&space["name"]));
-    if let Some(parent) = page["ancestors"].as_array().and_then(|all| all.last()) {
-        out += &format!("Parent: {} {}\n", text(&parent["id"]), text(&parent["title"]));
+    if let Some(parent) = parent(page) {
+        out += &format!("Parent: {parent}\n");
     }
     out += &version(page);
     // The server gives the first of them only.
@@ -380,18 +390,23 @@ pub fn page_id(client: Option<&Client<'_>>, page: &Page) -> Result<String, Failu
     }
 }
 
-/// As `page_id`, for the parent of a new page in `space`. The server answers a parent in another space with a 500 that
-/// gives no reason.
+/// As `page_id`, for the parent of a new page in `space`.
 pub fn parent_id(client: Option<&Client<'_>>, page: &Page, space: &str) -> Result<String, Failure> {
     let Some(client) = client else { return page_id(None, page) };
     let found = find(client, page, "space")?;
-    let (id, own) = (text(&found["id"]), text(&found["space"]["key"]));
-    if own.to_lowercase() != space.to_lowercase() {
-        return Err(Failure::refused(format!(
-            "the parent {id} is in space {own}, so the new page cannot be in {space}"
-        )));
+    refuse_other_space(&found, space)?;
+    Ok(text(&found["id"]))
+}
+
+/// Refuses `parent` for a page in `space` if it is in another one. The server answers that with a 500 that gives no
+/// reason.
+pub fn refuse_other_space(parent: &Value, space: &str) -> Result<(), Failure> {
+    let (id, own) = (text(&parent["id"]), text(&parent["space"]["key"]));
+    if own.to_lowercase() == space.to_lowercase() {
+        return Ok(());
     }
-    Ok(id)
+    let message = format!("the parent {id} is in space {own}, and a page in space {space} cannot be below it");
+    Err(Failure::refused(message))
 }
 
 pub fn create(base: &Url, space: &str, title: &str, parent: Option<&str>, body: &str) -> Request {
@@ -419,7 +434,7 @@ pub fn find_page(client: &Client<'_>, page: &Page, expand: &str) -> Result<Value
 
 /// What a change calls the page.
 pub fn name(page: &Value) -> String {
-    format!("{} {} {}", text(&page["type"]), text(&page["id"]), text(&page["title"]))
+    format!("{} {}", text(&page["type"]), id_and_title(page))
 }
 
 /// The page as it is, for a change of it.

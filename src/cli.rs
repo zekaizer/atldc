@@ -57,6 +57,8 @@ Commands:
                                      Replace the body
   atldc <preview|write> page update-comment <PAGE> <COMMENT> --body-file <FILE> --body-hash <HASH> [--allow-loss]
   atldc <preview|write> page rename <PAGE> --title <TEXT>
+  atldc <preview|write> page move <PAGE> --parent <PAGE>
+                                     Below another page of the same space. The pages below it move along
   atldc <preview|write> page delete <PAGE> --body-hash <HASH>
                                      To the trash of its space
   atldc <preview|write> page delete-comment <PAGE> <COMMENT> --body-hash <HASH>
@@ -451,6 +453,16 @@ pub enum ChangePage {
         #[command(flatten)]
         common: Common,
     },
+    /// Move a page, with those below it, below another page of its space
+    Move {
+        /// Page id or URL
+        page: String,
+        /// Page id or URL of the new parent
+        #[arg(long, value_name = "PAGE")]
+        parent: String,
+        #[command(flatten)]
+        common: Common,
+    },
     /// Move a page to the trash of its space
     Delete {
         /// Page id or URL
@@ -535,7 +547,13 @@ impl Cli {
             Grade::Preview(change) => (false, (false, change.parts().1)),
             Grade::Write(change) => (true, change.parts()),
         };
-        Call { product, target: target.cloned(), server: common.server.clone(), writes, deletes, json: common.json }
+        let parent = match &self.grade {
+            Grade::Preview(Change::Page(ChangePage::Move { parent, .. }))
+            | Grade::Write(Change::Page(ChangePage::Move { parent, .. })) => Some(parent),
+            _ => None,
+        };
+        let targets = target.into_iter().chain(parent).cloned().collect();
+        Call { product, targets, server: common.server.clone(), writes, deletes, json: common.json }
     }
 }
 
@@ -586,6 +604,7 @@ impl Change {
                 ChangePage::Comment { page, common, .. }
                 | ChangePage::Update { page, common, .. }
                 | ChangePage::Rename { page, common, .. }
+                | ChangePage::Move { page, common, .. }
                 | ChangePage::UpdateComment { page, common, .. },
             ) => (false, (Product::Confluence, Some(page), common)),
             Change::Page(
@@ -615,7 +634,7 @@ mod tests {
     fn help_lists_every_command_with_its_options() {
         let mut all = Vec::new();
         leaves(&Cli::command(), "atldc", &mut all);
-        assert_eq!(all.len(), 44);
+        assert_eq!(all.len(), 46);
         for (path, command) in all {
             let shown = path
                 .replace("atldc preview ", "atldc <preview|write> ")

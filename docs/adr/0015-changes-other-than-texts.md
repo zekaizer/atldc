@@ -61,7 +61,8 @@ Measured with Jira 9.12 and Confluence 7.19 and 9.2:
 5. **A value that the server does not know is refused with those that it has**: fields, options, statuses, relations and
    users. There are no commands that only list them.
 6. **`page rename`, `page move` and `page label`** change the title, the parent and the labels, and never the body.
-   They need no hash, as no text is lost.
+   They need no hash, as no text is lost. A title that the space has already and a place that a page cannot have are
+   refused before anything is sent, with the reason that the server does not give.
 7. **`issue attach` and `page attach` send files as they are.** A page has one file of each name, so another one is
    refused without `--new-version`, which keeps the old one as an earlier version. An issue can have several.
 8. **`preview` asks the server** and shows each change as `old -> new`.
