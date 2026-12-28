@@ -1,6 +1,7 @@
 mod attachments;
 mod change;
 mod cli;
+mod commands;
 mod confluence;
 mod copy;
 mod fields;
@@ -56,7 +57,7 @@ fn run(cli: Cli) -> Result<Output, Failure> {
         Grade::Read(command) => {
             read(command, &connect().map_err(Failure::refused)?, server.confluence_macros, call.json)
         }
-        Grade::Preview(command) | Grade::Write(command) => change::run(command, &call, &server, connect),
+        Grade::Preview(command) | Grade::Write(command) => commands::run(command, &call, &server, connect),
     }
 }
 
