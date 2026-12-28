@@ -186,6 +186,8 @@ Exit codes: 0 done, 1 failed, 2 refused and nothing changed, 3 token not accepte
 refused by the server (403), 5 rate limit
 Servers are in ~/.config/atldc/config.toml, their tokens in .env beside it. write deletes only on a server that has
 allow_delete = true there.
+
+Made by Luke Lee
 ";
 
 /// Options exist only on the last word: a permission rule matches the start of the command line, so nothing may come
