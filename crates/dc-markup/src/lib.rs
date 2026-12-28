@@ -12,6 +12,7 @@ mod origin;
 mod parse;
 mod raster;
 mod read;
+mod sequence;
 mod space;
 mod storage;
 mod svg;
