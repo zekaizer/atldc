@@ -8,15 +8,51 @@ pub fn has_image_ending(name: &str) -> bool {
     ending.is_some_and(|ending| ENDINGS.contains(&ending.as_str()))
 }
 
-/// The ending and the media type for a file with this content.
-pub fn kind(content: &[u8]) -> Option<(&'static str, &'static str)> {
+/// What the file of an image is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    Svg,
+    Png,
+    Jpeg,
+    Gif,
+    Webp,
+    Bmp,
+}
+
+impl Format {
+    /// Of the name of a file.
+    pub fn ending(self) -> &'static str {
+        match self {
+            Format::Svg => "svg",
+            Format::Png => "png",
+            Format::Jpeg => "jpg",
+            Format::Gif => "gif",
+            Format::Webp => "webp",
+            Format::Bmp => "bmp",
+        }
+    }
+
+    pub fn media_type(self) -> &'static str {
+        match self {
+            Format::Svg => "image/svg+xml",
+            Format::Png => "image/png",
+            Format::Jpeg => "image/jpeg",
+            Format::Gif => "image/gif",
+            Format::Webp => "image/webp",
+            Format::Bmp => "image/bmp",
+        }
+    }
+}
+
+/// The format of a file with this content, if it has pixels.
+pub fn kind(content: &[u8]) -> Option<Format> {
     match content {
-        [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', ..] => Some(("png", "image/png")),
-        [0xff, 0xd8, 0xff, ..] => Some(("jpg", "image/jpeg")),
-        [b'G', b'I', b'F', b'8', b'7' | b'9', b'a', ..] => Some(("gif", "image/gif")),
-        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => Some(("webp", "image/webp")),
+        [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', ..] => Some(Format::Png),
+        [0xff, 0xd8, 0xff, ..] => Some(Format::Jpeg),
+        [b'G', b'I', b'F', b'8', b'7' | b'9', b'a', ..] => Some(Format::Gif),
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => Some(Format::Webp),
         // The size of the file, and four bytes that are always 0.
-        [b'B', b'M', _, _, _, _, 0, 0, 0, 0, ..] => Some(("bmp", "image/bmp")),
+        [b'B', b'M', _, _, _, _, 0, 0, 0, 0, ..] => Some(Format::Bmp),
         _ => None,
     }
 }
@@ -24,16 +60,16 @@ pub fn kind(content: &[u8]) -> Option<(&'static str, &'static str)> {
 /// The width and the height in pixels that a browser shows a file of `kind` with. `None` is a file that does not say them.
 pub fn size(content: &[u8]) -> Option<(f64, f64)> {
     let little = |at: usize| Some(u32::from(u16::from_le_bytes(bytes(content, at)?)));
-    let (width, height) = match kind(content)?.0 {
-        "png" => (u32::from_be_bytes(bytes(content, 16)?), u32::from_be_bytes(bytes(content, 20)?)),
-        "gif" => (little(6)?, little(8)?),
+    let (width, height) = match kind(content)? {
+        Format::Png => (u32::from_be_bytes(bytes(content, 16)?), u32::from_be_bytes(bytes(content, 20)?)),
+        Format::Gif => (little(6)?, little(8)?),
         // The oldest header has short numbers. In the others the height is below zero if the first line is the top one.
-        "bmp" if little(14)? == 12 => (little(18)?, little(20)?),
-        "bmp" => {
+        Format::Bmp if little(14)? == 12 => (little(18)?, little(20)?),
+        Format::Bmp => {
             let long = |at| Some(i32::from_le_bytes(bytes(content, at)?).unsigned_abs());
             (long(18)?, long(22)?)
         }
-        "webp" => match &bytes(content, 12)? {
+        Format::Webp => match &bytes(content, 12)? {
             // The upper two bits say how to scale the picture, which no browser does.
             b"VP8 " => (little(26)? & 0x3fff, little(28)? & 0x3fff),
             b"VP8L" => {
@@ -46,7 +82,9 @@ pub fn size(content: &[u8]) -> Option<(f64, f64)> {
             }
             _ => return None,
         },
-        _ => jpeg_size(content)?,
+        Format::Jpeg => jpeg_size(content)?,
+        // Its size is in its text.
+        Format::Svg => return None,
     };
     (width > 0 && height > 0).then_some((width.into(), height.into()))
 }

@@ -43,15 +43,20 @@ pub fn of(
     let found = confluence::find_page(client, page, &expand)?;
     pages::refuse_outside_tree(&found)?;
     let given = parent.map(|parent| confluence::find_page(client, parent, "space,ancestors")).transpose()?;
-    given.as_ref().map_or(Ok(()), pages::refuse_outside_tree)?;
     let own = text(&found["space"]["key"]);
-    let parents = given.as_ref().map(|parent| text(&parent["space"]["key"]));
-    let space = space.map(str::to_owned).or(parents).unwrap_or_else(|| own.clone());
-    given.as_ref().map_or(Ok(()), |parent| confluence::refuse_other_space(parent, &space))?;
-    // The pages above the new one, whose restrictions it has too.
-    let place: Vec<&Value> = match &given {
-        Some(parent) => pages::above(parent).chain([parent]).collect(),
-        None => pages::above(&found).filter(|_| space == own).collect(),
+    // `place` has the pages above the new one, whose restrictions it has too.
+    let (space, place): (_, Vec<&Value>) = match &given {
+        Some(parent) => {
+            pages::refuse_outside_tree(parent)?;
+            let space = space.map_or_else(|| text(&parent["space"]["key"]), str::to_owned);
+            confluence::refuse_other_space(parent, &space)?;
+            (space, pages::above(parent).chain([parent]).collect())
+        }
+        None => {
+            let space = space.unwrap_or(&own).to_owned();
+            let place = pages::above(&found).filter(|_| space == own).collect();
+            (space, place)
+        }
     };
     let parent = place.last();
     confluence::refuse_taken(client, &space, title, &Value::Null)?;

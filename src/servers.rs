@@ -21,15 +21,21 @@ impl fmt::Display for Product {
     }
 }
 
+/// What a call does to the server. The config can refuse all but `Read`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Access {
+    Read,
+    Write,
+    Delete,
+}
+
 /// What decides the server of a call.
-pub struct Call {
+pub struct Call<'a> {
     pub product: Product,
     /// The issues or pages the call names, as typed: an id or a URL each.
-    pub targets: Vec<String>,
-    pub server: Option<String>,
-    pub writes: bool,
-    /// Set for a write that deletes.
-    pub deletes: bool,
+    pub targets: Vec<&'a String>,
+    pub server: Option<&'a String>,
+    pub access: Access,
     pub json: bool,
 }
 
@@ -76,6 +82,35 @@ impl Server {
             Product::Confluence => self.confluence.as_ref(),
         }
     }
+
+    /// Refuses what TOML allows and atldc does not.
+    fn check(&self) -> Result<(), String> {
+        for base in [&self.jira, &self.confluence].into_iter().flatten() {
+            if !base.username().is_empty() || base.password().is_some() {
+                return Err("a URL has a user name or password; atldc signs in with the token in .env only".to_owned());
+            }
+            if !matches!(base.scheme(), "http" | "https") {
+                return Err(format!("{base} is not an http or https URL"));
+            }
+        }
+        let mut languages = BTreeMap::new();
+        for (language, code) in &self.confluence_macros {
+            let block = CodeBlock { info: language.clone(), text: String::new() };
+            let problem = if language.is_empty() || block.language() != language {
+                format!("{language:?} is not a language; use one word, as after the ``` of a code block")
+            } else if code.is_empty() || code.contains(char::is_control) {
+                format!("the macro for {language} is empty or has a control character")
+            } else if code == "code" {
+                format!("the macro is code for {language}, but that one shows the blocks of every language")
+            } else if let Some(other) = languages.insert(code, language) {
+                format!("the macro is the same for {other} and {language}; it needs one for each")
+            } else {
+                continue;
+            };
+            return Err(format!("confluence_macros: {problem}"));
+        }
+        Ok(())
+    }
 }
 
 impl Config {
@@ -88,38 +123,14 @@ impl Config {
                 let rule = "use lower-case letters, digits and -, and start with a letter or digit";
                 return Err(format!("{}: {name:?} is not a server name; {rule}", path.display()));
             }
-            for base in [&server.jira, &server.confluence].into_iter().flatten() {
-                if !base.username().is_empty() || base.password().is_some() {
-                    let problem = "a URL has a user name or password; atldc signs in with the token in .env only";
-                    return Err(format!("{}: server {name}: {problem}", path.display()));
-                }
-                if !matches!(base.scheme(), "http" | "https") {
-                    return Err(format!("{}: server {name}: {base} is not an http or https URL", path.display()));
-                }
-            }
-            let mut languages = BTreeMap::new();
-            for (language, code) in &server.confluence_macros {
-                let block = CodeBlock { info: language.clone(), text: String::new() };
-                let problem = if language.is_empty() || block.language() != language {
-                    format!("{language:?} is not a language; use one word, as after the ``` of a code block")
-                } else if code.is_empty() || code.contains(char::is_control) {
-                    format!("the macro for {language} is empty or has a control character")
-                } else if code == "code" {
-                    format!("the macro is code for {language}, but that one shows the blocks of every language")
-                } else if let Some(other) = languages.insert(code, language) {
-                    format!("the macro is the same for {other} and {language}; it needs one for each")
-                } else {
-                    continue;
-                };
-                return Err(format!("{}: server {name}: confluence_macros: {problem}", path.display()));
-            }
+            server.check().map_err(|problem| format!("{}: server {name}: {problem}", path.display()))?;
         }
         Ok(Self { path, servers: file.servers })
     }
 
     /// The one server the call can mean. Refuses instead of choosing: the same id can be another issue or page on
     /// another server.
-    pub fn select(&self, call: &Call) -> Result<Selected<'_>, String> {
+    pub fn select(&self, call: &Call<'_>) -> Result<Selected<'_>, String> {
         let product = call.product;
         let dir = self.path.parent().unwrap_or(Path::new(""));
         let all: Vec<Selected<'_>> = self
@@ -141,7 +152,7 @@ impl Config {
         let listed = names(&all);
 
         let mut left = all;
-        if let Some(server) = &call.server {
+        if let Some(server) = call.server {
             left.retain(|s| s.name == server);
             if left.is_empty() {
                 let problem = if self.servers.contains_key(server) { "has no" } else { "is not registered for" };
@@ -166,16 +177,18 @@ impl Config {
         }
 
         let selected = left.remove(0);
-        if call.writes && self.servers[selected.name].read_only {
-            let path = self.path.display();
-            return Err(format!("server {} is read_only in {path}; read and preview still work", selected.name));
+        let (name, path) = (selected.name, self.path.display());
+        let server = &self.servers[name];
+        match call.access {
+            Access::Write | Access::Delete if server.read_only => {
+                Err(format!("server {name} is read_only in {path}; read and preview still work"))
+            }
+            Access::Delete if !server.allow_delete => {
+                let rule = "write deletes only with allow_delete = true for the server";
+                Err(format!("{rule}, which server {name} does not have in {path}; preview still works"))
+            }
+            Access::Read | Access::Write | Access::Delete => Ok(selected),
         }
-        if call.deletes && !self.servers[selected.name].allow_delete {
-            let path = self.path.display();
-            let rule = "write deletes only with allow_delete = true for the server";
-            return Err(format!("{rule}, which server {} does not have in {path}; preview still works", selected.name));
-        }
-        Ok(selected)
     }
 
     /// The servers whose base URL holds `url`. More than one only if they have the same base URL.

@@ -45,16 +45,16 @@ pub fn choose(long: &Long, part: Option<&Part>) -> Result<Output, String> {
     let parts = split(long.body.trim_end_matches('\n'), SIZE);
     let (what, count) = (long.what, parts.len());
     let number = match part {
-        None => 1,
+        None => Some(1),
         Some(Part::Number(number)) if *number > count => {
             return Err(format!("the {what} has {count} part{}", if count == 1 { "" } else { "s" }));
         }
-        Some(Part::Number(number)) => *number,
-        Some(Part::All) => 0,
+        Some(Part::Number(number)) => Some(*number),
+        Some(Part::All) => None,
     };
-    if count == 1 || number == 0 {
+    let Some(number) = number.filter(|_| count > 1) else {
         return Ok(Output { text: format!("{}{}", long.head, long.body), note: None });
-    }
+    };
     // A pipe into grep hides the last line of the text, and then a search seems to have covered everything.
     let note = part.is_none().then(|| {
         format!("note: this is part 1 of {count} of the {what}, so a search of it misses the rest; --part all prints everything")

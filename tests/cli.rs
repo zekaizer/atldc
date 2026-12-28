@@ -495,6 +495,7 @@ fn help_goes_to_stdout() {
         "atldc read page search <CQL>",
         "atldc <preview|write> page comment <PAGE> --body-file <FILE>",
         "--server <NAME>",
+        "Made by Luke Lee",
     ] {
         assert!(out.stdout.contains(line), "{line:?} not in: {}", out.stdout);
     }

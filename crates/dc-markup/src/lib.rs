@@ -12,6 +12,7 @@ mod origin;
 mod parse;
 mod raster;
 mod read;
+mod sequence;
 mod space;
 mod storage;
 mod svg;
@@ -126,11 +127,26 @@ impl Lost {
         *self.0.entry(what.replace(char::is_control, " ")).or_default() += 1;
     }
 
+    fn add_macro(&mut self, name: &str) {
+        self.add(&format!("macro {name}"));
+    }
+
+    fn has_macro(&self, name: &str) -> bool {
+        self.0.contains_key(&format!("macro {name}"))
+    }
+
+    /// Whether it had one more, which it now has no longer.
+    fn take_macro(&mut self, name: &str) -> bool {
+        let is_there = self.has_macro(name);
+        self.remove(&Lost([(format!("macro {name}"), 1)].into()));
+        is_there
+    }
+
     /// The mentions and the macros of a title that is only text.
     fn add_labels(&mut self, title: &[Inline]) {
         for label in labels(title) {
             match label {
-                Inline::Macro(shown) => self.add(&format!("macro {}", shown.name)),
+                Inline::Macro(shown) => self.add_macro(&shown.name),
                 _ => self.add("mention in a title"),
             }
         }

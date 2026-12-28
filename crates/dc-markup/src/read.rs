@@ -1,24 +1,25 @@
+mod element;
+
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::mem::take;
-use std::ops::{Deref, Range};
+use std::ops::Range;
 
-use quick_xml::Reader;
-use quick_xml::XmlVersion;
-use quick_xml::escape::resolve_html5_entity;
-use quick_xml::events::{BytesStart, Event};
 use url::Url;
 use url::form_urlencoded::byte_serialize;
 
 use crate::diagram::Diagrams;
 use crate::markdown::{
-    Line, Part, Piece, Role, Shape, document, fence, heading_names, item, join, like_anchors, line, note, other_sign,
-    quote, table,
+    Item, Line, Part, Piece, Role, Shape, Sign, checkbox, document, fence, heading_names, join, like_anchors, line,
+    list, note, quote, table,
 };
-use crate::model::{Align, Kind, Macro, Style, USER_KEY, is_user, pixels};
+use crate::model::{Align, Kind, Macro, Style, USER_KEY, at_anchors, is_user, pixels};
 use crate::origin::{Origin, Span};
-use crate::parse::{in_anchor, is_notation};
+use crate::parse::in_anchor;
 use crate::theme::stored;
 use crate::{Converted, Files, Lost, Macros, Theme, Users};
+
+use element::{BlockKind, Element, Node, is_code, parse, place_of};
+pub use element::{MacroPlaces, ParameterPlace};
 
 /// The Markdown of a Confluence page. An error is a body that is not well-formed, nested too deep or with too large tables.
 ///
@@ -91,8 +92,7 @@ pub fn outline(
         in_code: false,
         levels: 0,
         role: Role::Paragraph,
-        place: "",
-        alignment: None,
+        place: Place::Line,
         free_cells: MOST_CELLS,
         has_too_many_cells: false,
         lost: Lost::default(),
@@ -143,136 +143,6 @@ fn below(base: &Url, path: &[&str]) -> Url {
     url
 }
 
-enum Node {
-    Text(Text),
-    Element(Element),
-}
-
-impl Node {
-    fn place(&self) -> &Range<usize> {
-        match self {
-            Node::Text(text) => &text.place,
-            Node::Element(element) => &element.place,
-        }
-    }
-}
-
-struct Text {
-    text: String,
-    /// In the body, as the bytes of it.
-    place: Range<usize>,
-}
-
-impl Deref for Text {
-    type Target = str;
-
-    fn deref(&self) -> &str {
-        &self.text
-    }
-}
-
-#[derive(Default)]
-struct Element {
-    name: String,
-    attributes: Vec<(String, String)>,
-    children: Vec<Node>,
-    /// In the body, as the bytes of it.
-    place: Range<usize>,
-    /// What is between its tags. `None` is an element of one tag.
-    inside: Option<Range<usize>>,
-}
-
-impl Element {
-    fn attribute(&self, name: &str) -> Option<&str> {
-        self.attributes.iter().find(|(known, _)| known == name).map(|(_, value)| value.as_str())
-    }
-
-    fn elements(&self) -> impl Iterator<Item = &Element> {
-        self.children.iter().filter_map(|node| match node {
-            Node::Element(element) => Some(element),
-            Node::Text(_) => None,
-        })
-    }
-
-    fn child(&self, name: &str) -> Option<&Element> {
-        self.elements().find(|element| element.name == name)
-    }
-
-    /// The one that has all of its content.
-    fn only_child(&self) -> Option<&Element> {
-        let mut shown = self.children.iter().filter(|node| !is_blank(node));
-        match (shown.next(), shown.next()) {
-            (Some(Node::Element(only)), None) => Some(only),
-            _ => None,
-        }
-    }
-
-    /// Where its content starts, if it can have one.
-    fn start(&self) -> Option<usize> {
-        self.inside.as_ref().map(|inside| inside.start)
-    }
-
-    /// All text inside, with its white space.
-    fn text(&self) -> String {
-        self.children
-            .iter()
-            .map(|node| match node {
-                Node::Text(text) => text.to_string(),
-                Node::Element(element) => element.text(),
-            })
-            .collect()
-    }
-
-    /// The name of the macro that this is.
-    fn macro_name(&self) -> Option<&str> {
-        matches!(self.name.as_str(), "ac:structured-macro" | "ac:macro")
-            .then(|| self.attribute("ac:name").unwrap_or_default())
-    }
-
-    /// The older form of a macro has an element of its own for the parameter without a name.
-    fn parameters(&self) -> impl Iterator<Item = &Element> {
-        self.elements().filter(|child| matches!(child.name.as_str(), "ac:parameter" | "ac:default-parameter"))
-    }
-
-    fn parameter(&self, name: &str) -> Option<&Element> {
-        self.parameters().find(|parameter| parameter.attribute("ac:name").unwrap_or_default() == name)
-    }
-
-    /// The parameters of a macro in the notation, if that can have all of them.
-    fn notation(&self, name: &str) -> Option<Macro> {
-        let text = |(key, parameter): (&str, &Element)| Some((key.to_owned(), parameter.only_text()?));
-        let parameters = self.shown_parameters().map(text).collect::<Option<_>>()?;
-        Some(Macro { name: name.to_owned(), parameters }).filter(is_notation)
-    }
-
-    /// `None` is an element with others in it.
-    fn only_text(&self) -> Option<String> {
-        self.elements().next().is_none().then(|| self.text())
-    }
-
-    /// The key and the element of each. The server drops an empty one without a key when somebody writes the page.
-    fn shown_parameters(&self) -> impl Iterator<Item = (&str, &Element)> {
-        self.parameters()
-            .map(|p| (p.attribute("ac:name").unwrap_or_default(), p))
-            .filter(|(key, p)| !key.is_empty() || !p.children.is_empty())
-    }
-
-    /// What a box or code shows above its body.
-    fn title(&self) -> Option<&Element> {
-        let unnamed = || self.parameter("").filter(|_| self.macro_name() == Some("expand"));
-        self.parameter("title").or_else(unnamed)
-    }
-
-    /// The anchor that this links to, if it is on the same page.
-    fn anchor_here(&self) -> Option<&str> {
-        let is_here = self.name == "ac:link" && !self.elements().any(|child| child.name.starts_with("ri:"));
-        self.attribute("ac:anchor").filter(|_| is_here)
-    }
-}
-
-/// Far more than an editor makes, and few enough for the stack.
-const DEEPEST: usize = 200;
-
 /// With more levels around it, the parser takes the sign of a list for text.
 const DEEPEST_LIST: usize = 100;
 
@@ -280,197 +150,13 @@ const DEEPEST_LIST: usize = 100;
 /// few enough for the memory.
 const MOST_CELLS: usize = 1_000_000;
 
-/// As in `Writer::place`.
-const IN_CELL: &str = "a table cell";
-
-fn parse(storage: &str) -> Result<Vec<Node>, String> {
-    // The reader takes the mark of the byte order off and does not count it.
-    let mark = if storage.starts_with('\u{feff}') { '\u{feff}'.len_utf8() } else { 0 };
-    let mut reader = Reader::from_str(storage);
-    let mut open = vec![Element::default()];
-    loop {
-        let start = mark + reader.buffer_position() as usize;
-        let event = reader.read_event().map_err(|e| e.to_string())?;
-        let place = start..mark + reader.buffer_position() as usize;
-        let text = |text: String| Node::Text(Text { text, place: place.clone() });
-        let closed = match event {
-            Event::Start(tag) if open.len() > DEEPEST => {
-                return Err(format!("<{}> is nested too deeply", tag.name().as_ref()));
-            }
-            Event::Start(tag) => {
-                open.push(Element { inside: Some(place.end..place.end), ..element(&tag, place)? });
-                continue;
-            }
-            Event::Empty(tag) => Node::Element(element(&tag, place)?),
-            Event::End(_) => {
-                let mut element = open.pop().unwrap_or_default();
-                element.place.end = place.end;
-                element.inside = element.inside.map(|inside| inside.start..place.start);
-                Node::Element(element)
-            }
-            Event::Text(content) => text(content.xml10_content().into_owned()),
-            Event::CData(content) => text(content.xml10_content().into_owned()),
-            Event::GeneralRef(entity) => {
-                let name = entity.xml10_content();
-                let known = match entity.resolve_char_ref().map_err(|e| e.to_string())? {
-                    Some(character) => Some(character.to_string()),
-                    None => resolve_html5_entity(&name).map(str::to_owned),
-                };
-                text(known.ok_or_else(|| format!("unknown entity &{name};"))?)
-            }
-            Event::Eof => break,
-            Event::Comment(_) | Event::Decl(_) | Event::PI(_) | Event::DocType(_) => continue,
-        };
-        if let Some(parent) = open.last_mut() {
-            parent.children.push(closed);
-        }
-    }
-    match (open.pop(), open.is_empty()) {
-        (Some(root), true) => Ok(root.children),
-        (last, _) => Err(format!("<{}> is not closed", last.unwrap_or_default().name)),
-    }
-}
-
-fn element(tag: &BytesStart<'_>, place: Range<usize>) -> Result<Element, String> {
-    let mut attributes = Vec::new();
-    for attribute in tag.attributes() {
-        let attribute = attribute.map_err(|e| e.to_string())?;
-        let value = attribute.normalized_value_with(XmlVersion::Implicit1_0, 1, resolve_html5_entity);
-        attributes.push((attribute.key.as_ref().to_owned(), value.map_err(|e| e.to_string())?.into_owned()));
-    }
-    Ok(Element { name: tag.name().as_ref().to_owned(), attributes, children: Vec::new(), place, inside: None })
-}
-
-/// Where the parameters of a macro are in its element.
-pub struct MacroPlaces {
-    pub parameters: Vec<ParameterPlace>,
-    /// Where the first one goes. `None` is a macro of one tag.
-    pub start: Option<usize>,
-}
-
-pub struct ParameterPlace {
-    /// Can be empty.
-    pub key: String,
-    /// All of it.
-    pub place: Range<usize>,
-    /// What is between its tags. `None` is one of one tag.
-    pub inside: Option<Range<usize>>,
-    /// `None` is one with elements in it.
-    pub text: Option<String>,
-}
-
-impl MacroPlaces {
-    /// `None` is a text or another element.
-    pub fn of(element: &str) -> Option<Self> {
-        let nodes = parse(element).ok()?;
-        let [Node::Element(element)] = &nodes[..] else { return None };
-        element.macro_name()?;
-        let of = |(key, parameter): (&str, &Element)| ParameterPlace {
-            key: key.to_owned(),
-            place: parameter.place.clone(),
-            inside: parameter.inside.clone(),
-            text: parameter.only_text(),
-        };
-        Some(MacroPlaces { parameters: element.shown_parameters().map(of).collect(), start: element.start() })
-    }
-}
-
-fn is_blank(node: &Node) -> bool {
-    matches!(node, Node::Text(text) if text.trim().is_empty())
-}
-
-fn is_empty(node: &Node) -> bool {
-    match node {
-        Node::Text(_) => is_blank(node),
-        Node::Element(element) => {
-            matches!(element.name.as_str(), "ac:link-body" | "ac:plain-text-link-body")
-                && element.children.iter().all(is_blank)
-        }
-    }
-}
-
-/// Of what is in a row, without the white space around it.
-fn place_of(nodes: &[Node]) -> Option<Range<usize>> {
-    let mut shown = nodes.iter().filter(|node| !is_blank(node));
-    let first = shown.next()?;
-    Some(first.place().start..shown.next_back().unwrap_or(first).place().end)
-}
-
-fn is_block(node: &Node) -> bool {
-    let Node::Element(element) = node else { return false };
-    if let Some(name) = element.macro_name() {
-        return is_code(name)
-            || is_box(name)
-            || element.child("ac:rich-text-body").or(element.child("ac:plain-text-body")).is_some();
-    }
-    match element.name.as_str() {
-        "p" | "div" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "ul" | "ol" | "pre" | "hr" | "blockquote" | "table"
-        | "dl" | "dt" | "dd" | "center" | "caption" | "ac:task-list" | "ac:layout" => true,
-        "a" | "ac:link" | "ac:image" | "ac:placeholder" => false,
-        _ => element.children.iter().any(is_block),
-    }
-}
-
-/// Whether the server makes the text of an element that is a part of a line.
-fn is_drawn(node: &Node) -> bool {
-    let Node::Element(element) = node else { return false };
-    let is_macro = element.macro_name().is_some() && !is_block(node);
-    is_macro || matches!(element.name.as_str(), "ac:link" | "ac:emoticon" | "time")
-}
-
-/// A page, a file, a user or another thing that a link, an image or a parameter names.
-fn is_resource(node: &Node) -> bool {
-    matches!(node, Node::Element(element) if element.name.starts_with("ri:"))
-}
-
-/// The macros that Markdown has as code.
-fn is_code(name: &str) -> bool {
-    matches!(name, "code" | "noformat")
-}
-
-/// The macros that `markdown_to_storage` makes from callouts.
-fn is_box(name: &str) -> bool {
-    Kind::of_macro(name).is_some()
-}
-
-fn has_code(name: &str) -> bool {
-    matches!(name, "code" | "samp" | "kbd" | "tt")
-}
-
-fn style(name: &str) -> Option<Style> {
-    match name {
-        "strong" | "b" => Some(Style::Strong),
-        "em" | "i" => Some(Style::Emphasis),
-        "del" | "s" | "strike" => Some(Style::Deleted),
-        "u" | "ins" => Some(Style::Underlined),
-        "sub" => Some(Style::Subscript),
-        "sup" => Some(Style::Superscript),
-        "small" => Some(Style::Small),
-        "mark" => Some(Style::Marked),
-        _ => None,
-    }
-}
-
-/// How the text of an element is aligned.
-fn alignment(element: &Element) -> Option<Align> {
-    match text_align(element)? {
-        "left" | "start" => Some(Align::Left),
-        "center" => Some(Align::Center),
-        "right" | "end" => Some(Align::Right),
-        _ => None,
-    }
-}
-
-fn text_align(element: &Element) -> Option<&str> {
-    match element.name.as_str() {
-        "center" => Some("center"),
-        _ => property(element, "text-align").or(element.attribute("align")).map(str::trim),
-    }
-}
-
-fn property<'e>(element: &'e Element, name: &str) -> Option<&'e str> {
-    let mut properties = element.attribute("style")?.split(';').filter_map(|rule| rule.split_once(':'));
-    properties.find(|(known, _)| known.trim().eq_ignore_ascii_case(name)).map(|(_, value)| value)
+/// Where a block has only one line.
+#[derive(Clone, Copy, PartialEq)]
+enum Place {
+    /// Such as that of a title or a link.
+    Line,
+    /// With the alignment of the table cell.
+    Cell(Option<Align>),
 }
 
 struct Writer<'a, 'f> {
@@ -508,10 +194,7 @@ struct Writer<'a, 'f> {
     levels: usize,
     /// What a paragraph is that comes first among its blocks.
     role: Role,
-    /// Where a block has only one line.
-    place: &'static str,
-    /// The alignment of the table cell.
-    alignment: Option<Align>,
+    place: Place,
     /// How many cells more the tables can have.
     free_cells: usize,
     /// If so, what was written is not complete.
@@ -561,7 +244,7 @@ impl Writer<'_, '_> {
         let mut start = 0;
         for (i, node) in nodes.iter().enumerate() {
             match node {
-                Node::Element(element) if is_block(node) => {
+                Node::Element(element) if node.is_block() => {
                     let done = std::mem::replace(&mut line, self.new_line());
                     self.end_paragraph(parts, done, place_of(&nodes[start..i]));
                     outside.extend(take(&mut self.lost));
@@ -630,9 +313,8 @@ impl Writer<'_, '_> {
         let shell = take(&mut self.lost);
         let children = &element.children;
         let whole = Origin::of(&element.place);
-        match element.name.as_str() {
-            name @ ("h1" | "h2" | "h3" | "h4" | "h5" | "h6") => {
-                let level = name[1..].parse().unwrap_or(1);
+        match element.block_kind() {
+            BlockKind::Heading(level) => {
                 let mut line = self.new_line();
                 self.heading(parts, &mut line, level, children);
                 let spans = take(&mut line.spans);
@@ -645,21 +327,21 @@ impl Writer<'_, '_> {
                     parts => self.bind(parts, element, shell),
                 }
             }
-            "ul" | "ol" | "ac:task-list" => {
+            BlockKind::List => {
                 self.lost = shell;
                 self.list(parts, element);
             }
-            "pre" => {
+            BlockKind::Code => {
                 let mut code = String::new();
                 self.code_text(&mut code, children);
                 let origin = Origin { lost: take(&mut self.lost), shell, ..whole };
                 parts.push(Part { origin, ..code_block("", &code) });
             }
-            "hr" => {
+            BlockKind::Rule => {
                 let origin = Origin { shell, ..whole };
                 parts.push(Part { origin, ..Part::new(Shape::Rule, "---".to_owned()) });
             }
-            "blockquote" => {
+            BlockKind::Quote => {
                 let mut inside = self.blocks(children, Role::Quote);
                 if !inside.is_empty() {
                     let text = quote(&join(&inside, false));
@@ -668,20 +350,15 @@ impl Writer<'_, '_> {
                     parts.push(Part { origin, ..Part::new(Shape::Quote, text) });
                 }
             }
-            "table" => {
+            BlockKind::Table => {
                 self.lost = shell;
                 self.table(parts, element);
             }
-            name => {
-                let (around, in_code) = (self.around.len(), self.in_code);
-                self.around.extend(self.styles(element));
-                self.in_code |= has_code(name);
-                self.add(parts, children);
-                self.in_code = in_code;
-                self.around.truncate(around);
+            BlockKind::Group => {
+                self.inside(element, |writer| writer.add(parts, children));
                 match &mut parts[start..] {
                     // Without its only block the element is nothing. The cells of a layout stay.
-                    [part] if part.origin.places.len() == 1 && !name.starts_with("ac:layout") => {
+                    [part] if part.origin.places.len() == 1 && !element.name.starts_with("ac:layout") => {
                         part.origin.places = whole.places;
                         part.origin.after = whole.after;
                         part.origin.shell.extend(shell);
@@ -690,6 +367,16 @@ impl Writer<'_, '_> {
                 }
             }
         }
+    }
+
+    /// Runs `write` with the format of `element` around the blocks.
+    fn inside(&mut self, element: &Element, write: impl FnOnce(&mut Self)) {
+        let (around, in_code) = (self.around.len(), self.in_code);
+        self.around.extend(self.styles(element));
+        self.in_code |= element.has_code();
+        write(self);
+        self.in_code = in_code;
+        self.around.truncate(around);
     }
 
     /// Makes one of what is from one element, and takes what is lost.
@@ -710,44 +397,26 @@ impl Writer<'_, '_> {
     fn heading(&mut self, parts: &mut Vec<Part>, line: &mut Line, level: usize, nodes: &[Node]) {
         for node in nodes {
             let element = match node {
-                Node::Element(element) if is_block(node) => element,
+                Node::Element(element) if node.is_block() => element,
                 _ => {
                     self.inline(line, node);
                     continue;
                 }
             };
-            match element.name.as_str() {
-                "h1"
-                | "h2"
-                | "h3"
-                | "h4"
-                | "h5"
-                | "h6"
-                | "ul"
-                | "ol"
-                | "ac:task-list"
-                | "pre"
-                | "hr"
-                | "blockquote"
-                | "table"
-                | "ac:structured-macro"
-                | "ac:macro" => {
-                    let done = std::mem::replace(line, self.new_line());
-                    self.end_heading(parts, done, level);
-                    self.block(parts, element);
-                }
-                name => {
-                    let (styles, around, in_code) = (self.styles(element), self.around.len(), self.in_code);
+            match element.block_kind() {
+                BlockKind::Group if element.macro_name().is_none() => {
+                    let styles = self.styles(element);
                     self.note(element);
                     line.apart();
                     styles.iter().for_each(|style| line.start(*style));
-                    self.around.extend(&styles);
-                    self.in_code |= has_code(name);
-                    self.heading(parts, line, level, &element.children);
-                    self.in_code = in_code;
-                    self.around.truncate(around);
+                    self.inside(element, |writer| writer.heading(parts, line, level, &element.children));
                     styles.iter().for_each(|_| line.end());
                     line.apart();
+                }
+                _ => {
+                    let done = std::mem::replace(line, self.new_line());
+                    self.end_heading(parts, done, level);
+                    self.block(parts, element);
                 }
             }
         }
@@ -771,32 +440,17 @@ impl Writer<'_, '_> {
         self.add(parts, outside);
         let is_ordered = list.name == "ol";
         let first = first_number(list);
-        let mut sign = if is_ordered { '.' } else { '-' };
-        // Whether the list before goes on, and is tight.
-        let mut before = None;
-        // Two lists in a row would be one, unless their signs differ.
-        if let Some(Part { shape: Shape::List { sign: known, next, is_tight, .. }, .. }) = parts.last()
-            && next.is_some() == is_ordered
-        {
-            before = (*next == Some(first)).then_some(*is_tight);
-            sign = match known {
-                known if before.is_some() => *known,
-                known => other_sign(*known),
-            };
-        }
-        let mut number = first;
-        let mut items: Vec<(String, Vec<Part>)> = Vec::new();
-        let mut origins: Vec<Origin> = Vec::new();
+        let mut items: Vec<(Item, Origin)> = Vec::new();
         let shell = take(&mut self.lost);
         let mut paragraphs = Vec::new();
         for node in children {
             let child = match node {
                 Node::Element(child) if is_item(node) => child,
                 _ => {
-                    if let (Some((_, item)), Some(origin)) = (items.last_mut(), origins.last_mut()) {
-                        self.add_to(item, std::slice::from_ref(node), Role::Item);
+                    if let Some((item, origin)) = items.last_mut() {
+                        self.add_to(&mut item.parts, std::slice::from_ref(node), Role::Item);
                         origin.shell.extend(take(&mut self.lost));
-                        if !is_blank(node) {
+                        if !node.is_blank() {
                             origin.after = node.place().end;
                             origin.places[0].end = origin.after;
                         }
@@ -806,28 +460,25 @@ impl Writer<'_, '_> {
             };
             self.note(child);
             let mut origin = Origin::of(&child.place);
-            let mut marker = if is_ordered { format!("{number}{sign}") } else { sign.to_string() };
             let mut body = child;
-            if child.name == "ac:task" {
-                marker += &format!(" {}", checkbox(child));
+            let is_task = child.name == "ac:task";
+            if is_task {
                 origin.state = child.child("ac:task-status").and_then(|status| status.inside.clone());
                 match child.child("ac:task-body") {
                     Some(inside) => body = inside,
                     None => continue,
                 }
             }
-            number += 1;
-            let role = if child.name == "li" { Role::Item } else { Role::Task };
+            let role = if is_task { Role::Task } else { Role::Item };
             origin.start = body.start();
             origin.shell = take(&mut self.lost);
             let inside = self.blocks(&body.children, role);
             origin.shell.extend(take(&mut self.lost));
             if !inside.is_empty() {
-                let first = body.children.iter().find(|node| !is_blank(node));
+                let first = body.children.iter().find(|node| !node.is_blank());
                 paragraphs.push(matches!(first, Some(Node::Element(first)) if first.name == "p"));
             }
-            items.push((marker, inside));
-            origins.push(origin);
+            items.push((Item { is_done: is_task.then(|| is_done(child)), parts: inside }, origin));
         }
         self.lost.extend(shell);
         if items.is_empty() {
@@ -836,45 +487,40 @@ impl Writer<'_, '_> {
         if self.levels > DEEPEST_LIST {
             self.lost.add("deep list");
         }
-        for ((_, item), origin) in items.iter_mut().zip(&mut origins) {
-            origin.inner = item.iter_mut().map(|part| take(&mut part.origin)).collect();
+        for (item, origin) in &mut items {
+            origin.inner = item.parts.iter_mut().map(|part| take(&mut part.origin)).collect();
         }
+        let (items, origins): (Vec<Item>, Vec<Origin>) = items.into_iter().unzip();
         // Text before the first item is a block of its own, and stays if the list goes.
         let own = if place_of(outside).is_some() { origins[0].after..origins[0].after } else { list.place.clone() };
         let place = if own.is_empty() { origins[0].places[0].start..origins[origins.len() - 1].after } else { own };
         // A blank line between two blocks of an item makes paragraphs of all items.
-        let has_blank_line = |(_, parts): &(String, Vec<Part>)| {
-            let without: usize = parts.iter().map(|part| part.text.len() + 1).sum();
-            join(parts, true).len() > without.saturating_sub(1)
+        let has_blank_line = |item: &Item| {
+            let without: usize = item.parts.iter().map(|part| part.text.len() + 1).sum();
+            join(&item.parts, true).len() > without.saturating_sub(1)
         };
         let has_paragraphs = !paragraphs.is_empty() && paragraphs.iter().all(|is_paragraph| *is_paragraph);
         let is_tight = !has_paragraphs && !items.iter().any(has_blank_line);
-        let starts_with_text =
-            matches!(items[0].1.first(), Some(Part { shape: Shape::Paragraph | Shape::Heading, .. }));
-        let shape = Shape::List {
-            sign,
-            next: is_ordered.then_some(number),
-            is_tight,
-            interrupts: starts_with_text && first == 1,
-        };
-        let items: Vec<String> = items.into_iter().map(|(marker, parts)| item(&marker, parts, is_tight)).collect();
-        let text = items.join(if is_tight { "\n" } else { "\n\n" });
         match parts.last_mut() {
-            Some(last) if before.is_some() => {
-                last.text += if is_tight && before == Some(true) { "\n" } else { "\n\n" };
-                last.text += &text;
-                if let Shape::List { next, .. } = &mut last.shape {
-                    *next = Some(number);
-                }
-                last.origin.after = place.end;
-                last.origin.places.push(place);
-                last.origin.inner.extend(origins);
-                last.origin.shell.extend(take(&mut self.lost));
+            // The list before goes on.
+            Some(Part {
+                shape: Shape::List { sign: sign @ (Sign::Dot | Sign::Parenthesis), next, is_tight: was_tight, .. },
+                text,
+                origin,
+            }) if is_ordered && *next == first => {
+                *text += if is_tight && *was_tight { "\n" } else { "\n\n" };
+                *next += items.len() as u64;
+                *text += &self::list(*sign, first, items, is_tight).text;
+                origin.after = place.end;
+                origin.places.push(place);
+                origin.inner.extend(origins);
+                origin.shell.extend(take(&mut self.lost));
             }
             _ => {
                 let start = Some(origins[0].places[0].start);
                 let origin = Origin { inner: origins, start, shell: take(&mut self.lost), ..Origin::of(&place) };
-                parts.push(Part { origin, ..Part::new(shape, text) });
+                let sign = Sign::after(parts, is_ordered);
+                parts.push(Part { origin, ..self::list(sign, first, items, is_tight) });
             }
         }
     }
@@ -979,18 +625,18 @@ impl Writer<'_, '_> {
     fn cell(&mut self, cell: &Element, is_bold: bool) -> (String, Option<Align>, Origin) {
         let mut origin = Origin { shell: take(&mut self.lost), ..Origin::of(&cell.place) };
         let of_paragraphs = || {
-            let mut nodes = cell.children.iter().filter(|node| !is_blank(node)).map(|node| match node {
-                Node::Element(element) if element.name == "p" => alignment(element),
+            let mut nodes = cell.children.iter().filter(|node| !node.is_blank()).map(|node| match node {
+                Node::Element(element) if element.name == "p" => element.alignment(),
                 _ => None,
             });
             nodes.next().filter(|first| nodes.all(|align| align == *first)).flatten()
         };
-        let align = alignment(cell).or_else(of_paragraphs);
+        let align = cell.alignment().or_else(of_paragraphs);
         let around = self.around.len();
         self.around.extend(is_bold.then_some(Style::Strong));
         self.around.extend(self.styles(cell));
         let mut line = self.new_line();
-        (self.place, self.alignment) = (IN_CELL, align);
+        self.place = Place::Cell(align);
         self.flat(&mut line, &cell.children);
         origin.lost = take(&mut self.lost);
         // The elements that have all of the text can stay without it.
@@ -1004,7 +650,7 @@ impl Writer<'_, '_> {
         let shell = take(&mut self.lost);
         origin.lost.remove(&shell);
         origin.shell.extend(shell);
-        (self.place, self.alignment) = ("", None);
+        self.place = Place::Line;
         self.around.truncate(around);
         (self.written(&finish(line), Role::Cell), align, origin)
     }
@@ -1013,7 +659,7 @@ impl Writer<'_, '_> {
     fn flat(&mut self, line: &mut Line, nodes: &[Node]) {
         for node in nodes {
             match node {
-                Node::Element(element) if is_block(node) => {
+                Node::Element(element) if node.is_block() => {
                     line.apart();
                     self.flat_block(line, element, 0);
                     line.apart();
@@ -1025,7 +671,10 @@ impl Writer<'_, '_> {
 
     /// `depth` is the number of lists around the block.
     fn flat_block(&mut self, line: &mut Line, element: &Element, depth: usize) {
-        let place = if self.place.is_empty() { "a line" } else { self.place };
+        let place = match self.place {
+            Place::Line => "a line",
+            Place::Cell(_) => "a table cell",
+        };
         let mut lost = |what: &str| self.lost.add(&format!("{what} in {place}"));
         let children = &element.children;
         if let Some(name) = element.macro_name() {
@@ -1046,32 +695,32 @@ impl Writer<'_, '_> {
             }
             return self.flat(line, element.child("ac:rich-text-body").map_or(&[], |body| &body.children));
         }
-        match element.name.as_str() {
-            "ul" | "ol" | "ac:task-list" => {
+        match element.block_kind() {
+            BlockKind::List => {
                 lost("list");
                 self.flat_list(line, element, depth);
             }
-            "pre" => {
+            BlockKind::Code => {
                 lost("code");
                 let mut code = String::new();
                 self.code_text(&mut code, children);
                 code_lines(line, &code);
             }
-            "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+            BlockKind::Heading(_) => {
                 lost("heading");
                 line.start(Style::Strong);
                 self.flat(line, children);
                 line.end();
             }
-            "blockquote" => {
+            BlockKind::Quote => {
                 lost("quote");
                 self.flat(line, children);
             }
-            "hr" => {
+            BlockKind::Rule => {
                 lost("line");
                 line.text("---");
             }
-            "table" => {
+            BlockKind::Table => {
                 lost("table");
                 let (mut rows, mut outside) = (Vec::new(), Vec::new());
                 sort_out(element, &mut rows, &mut outside);
@@ -1087,7 +736,7 @@ impl Writer<'_, '_> {
                     }
                 }
             }
-            _ => self.formatted(line, element),
+            BlockKind::Group => self.formatted(line, element),
         }
         self.note(element);
     }
@@ -1098,7 +747,7 @@ impl Writer<'_, '_> {
             line.apart();
             let child = match node {
                 Node::Element(child) if matches!(child.name.as_str(), "li" | "ac:task") => child,
-                Node::Element(child) if is_block(node) => {
+                Node::Element(child) if node.is_block() => {
                     self.flat_block(line, child, depth + 1);
                     continue;
                 }
@@ -1111,7 +760,7 @@ impl Writer<'_, '_> {
             let marker = match list.name.as_str() {
                 "ol" => format!("{number}."),
                 _ if child.name == "li" => "-".to_owned(),
-                _ => format!("- {}", checkbox(child)),
+                _ => format!("- {}", checkbox(is_done(child))),
             };
             number += 1;
             line.exactly(&format!("{}{marker}", "  ".repeat(depth)));
@@ -1120,7 +769,7 @@ impl Writer<'_, '_> {
             let body = child.child("ac:task-body").filter(|_| child.name == "ac:task").unwrap_or(child);
             for node in &body.children {
                 match node {
-                    Node::Element(block) if is_block(node) => {
+                    Node::Element(block) if node.is_block() => {
                         if !take(&mut is_start) {
                             line.apart();
                         }
@@ -1128,7 +777,7 @@ impl Writer<'_, '_> {
                         line.apart();
                     }
                     _ => {
-                        is_start &= is_blank(node);
+                        is_start &= node.is_blank();
                         self.inline(line, node);
                     }
                 }
@@ -1161,7 +810,7 @@ impl Writer<'_, '_> {
         if let Some(name) = element.macro_name() {
             return self.macro_inline(line, element, name);
         }
-        if is_resource(node) {
+        if node.is_resource() {
             let (name, target) = self.named(element);
             self.start_link(line, &target);
             line.text(&name);
@@ -1229,7 +878,7 @@ impl Writer<'_, '_> {
     fn formatted(&mut self, line: &mut Line, element: &Element) {
         let (styles, in_code) = (self.styles(element), self.in_code);
         styles.iter().for_each(|style| line.start(*style));
-        self.in_code |= has_code(&element.name);
+        self.in_code |= element.has_code();
         self.flat(line, &element.children);
         self.in_code = in_code;
         styles.iter().for_each(|_| line.end());
@@ -1241,7 +890,7 @@ impl Writer<'_, '_> {
             match node {
                 Node::Text(text) => code.push_str(text),
                 Node::Element(element) if element.name == "br" => code.push('\n'),
-                Node::Element(element) if is_drawn(node) => {
+                Node::Element(element) if node.is_drawn() => {
                     let is_text = |child: &&Element| {
                         matches!(child.name.as_str(), "ac:link-body" | "ac:plain-text-link-body")
                             && !child.text().is_empty()
@@ -1259,7 +908,7 @@ impl Writer<'_, '_> {
                     let before = self.noted.len();
                     self.inline(&mut line, node);
                     for (shown, _) in self.noted.drain(before..) {
-                        self.lost.add(&format!("macro {}", shown.name));
+                        self.lost.add_macro(&shown.name);
                     }
                     if element.name == "ac:link" && line.has_target() {
                         self.lost.add("link in code");
@@ -1267,7 +916,7 @@ impl Writer<'_, '_> {
                     code.push_str(&line.shown());
                 }
                 Node::Element(element) => {
-                    let is_line = is_block(node) || matches!(element.name.as_str(), "li" | "tr");
+                    let is_line = node.is_block() || matches!(element.name.as_str(), "li" | "tr");
                     let end_line = |code: &mut String| {
                         if is_line && !code.is_empty() && !code.ends_with('\n') {
                             code.push('\n');
@@ -1351,7 +1000,7 @@ impl Writer<'_, '_> {
                     self.flat(line, &child.children);
                 }
                 Node::Element(child) if child.name.starts_with("ri:") => {}
-                _ if is_blank(node) => {}
+                _ if node.is_blank() => {}
                 _ => self.flat(line, std::slice::from_ref(node)),
             }
         }
@@ -1364,7 +1013,7 @@ impl Writer<'_, '_> {
     /// The name in the mention that a link to a user is. A link with a text of its own shows no name, so it is none.
     fn mention(&self, link: &Element) -> Option<String> {
         let user =
-            link.child("ri:user").filter(|_| link.children.iter().all(|node| is_resource(node) || is_empty(node)))?;
+            link.child("ri:user").filter(|_| link.children.iter().all(|node| node.is_resource() || node.is_empty()))?;
         let named = |name: &String| is_user(name) && !name.starts_with(USER_KEY);
         match (user.attribute("ri:username"), user.attribute("ri:userkey")) {
             (Some(name), _) => Some(name.to_owned()).filter(named),
@@ -1462,31 +1111,9 @@ impl Writer<'_, '_> {
             }
             let origin = Origin { line, shell: take(&mut self.lost), ..whole };
             parts.push(Part { origin, ..code_block(language, code) });
-            self.add(parts, body);
-            if parts.len() > first + 1 {
-                self.bind(&mut parts[first..], element, Lost::default());
-            }
-            return;
-        }
-        if let Some(kind) = Kind::of_macro(name) {
-            self.note(element);
-            let shell = take(&mut self.lost);
-            let (title, spans) = self.title(element, None).unwrap_or_default();
-            let title = if title.is_empty() { title } else { format!(" {title}") };
-            let lost = take(&mut self.lost);
-            let mut inside = Vec::from_iter(code.map(|code| code_block("", &code)));
-            for (part, body) in inside.iter_mut().zip(element.child("ac:plain-text-body")) {
-                part.origin = Origin { line: line.clone(), ..Origin::of(&body.place) };
-            }
-            self.add_to(&mut inside, body, Role::Paragraph);
-            let text = quote(&format!("[!{}]{title}\n{}", kind.name(), join(&inside, false)));
-            let inner = inside.iter_mut().map(|part| take(&mut part.origin)).collect();
-            let start = rich.and_then(Element::start);
-            let line = element.title().and_then(|title| title.inside.clone());
-            let origin = Origin { inner, start, line, spans, lost, shell, ..whole };
-            return parts.push(Part { origin, ..Part::new(Shape::Quote, text) });
-        }
-        if is_code(name) {
+        } else if let Some(kind) = Kind::of_macro(name) {
+            return parts.push(self.callout(element, kind));
+        } else if is_code(name) {
             if let Some((title, spans)) = self.title(element, Some(Style::Strong)) {
                 self.lost.add("code title");
                 let origin = Origin { spans, shell: take(&mut self.lost), ..Origin::default() };
@@ -1528,6 +1155,27 @@ impl Writer<'_, '_> {
         }
     }
 
+    fn callout(&mut self, element: &Element, kind: Kind) -> Part {
+        self.note(element);
+        let shell = take(&mut self.lost);
+        let (title, spans) = self.title(element, None).unwrap_or_default();
+        let title = if title.is_empty() { title } else { format!(" {title}") };
+        let lost = take(&mut self.lost);
+        let code = element.child("ac:plain-text-body").map(|body| {
+            let origin = Origin { line: body.inside.clone(), ..Origin::of(&body.place) };
+            Part { origin, ..code_block("", &body.text()) }
+        });
+        let mut inside = Vec::from_iter(code);
+        let rich = element.child("ac:rich-text-body");
+        self.add_to(&mut inside, rich.map_or(&[], |body| &body.children), Role::Paragraph);
+        let text = quote(&format!("[!{}]{title}\n{}", kind.name(), join(&inside, false)));
+        let inner = inside.iter_mut().map(|part| take(&mut part.origin)).collect();
+        let start = rich.and_then(Element::start);
+        let line = element.title().and_then(|title| title.inside.clone());
+        let origin = Origin { inner, start, line, spans, lost, shell, ..Origin::of(&element.place) };
+        Part { origin, ..Part::new(Shape::Quote, text) }
+    }
+
     fn title(&mut self, element: &Element, style: Option<Style>) -> Option<(String, Vec<Span>)> {
         let mut line = Line::default();
         style.into_iter().for_each(|style| line.start(style));
@@ -1550,10 +1198,10 @@ impl Writer<'_, '_> {
             _ => {
                 let has_body = element.elements().any(|child| child.name.ends_with("-text-body"));
                 // In a cell a bar has a backslash that is not of the value, and with another one before it, it ends the cell.
-                let is_whole = |shown: &Macro| self.place != IN_CELL || !shown.to_string().contains("\\|");
+                let is_whole = |shown: &Macro| self.place == Place::Line || !shown.to_string().contains("\\|");
                 let shown = element.notation(name).filter(is_whole).filter(|_| !self.in_code && !line.in_link());
                 if has_body || shown.is_none() {
-                    self.lost.add(&format!("macro {name}"));
+                    self.lost.add_macro(name);
                 }
                 if let Some(shown) = shown {
                     self.noted.push((shown.clone(), has_body));
@@ -1567,7 +1215,7 @@ impl Writer<'_, '_> {
                     }
                     for (i, node) in parameter.children.iter().enumerate() {
                         // Nothing is between the resources of a list.
-                        line.text(if i > 0 && is_resource(node) { " " } else { "" });
+                        line.text(if i > 0 && node.is_resource() { " " } else { "" });
                         self.flat(line, std::slice::from_ref(node));
                     }
                 }
@@ -1577,32 +1225,28 @@ impl Writer<'_, '_> {
     }
 
     fn styles(&self, element: &Element) -> Vec<Style> {
-        let decoration = property(element, "text-decoration").unwrap_or_default();
+        let decoration = element.property("text-decoration").unwrap_or_default();
         let lines = [("line-through", Style::Deleted), ("underline", Style::Underlined)];
         let lines = lines.into_iter().filter(|(line, _)| decoration.split_whitespace().any(|word| word == *line));
         let marked = self.is_marked(element).then_some(Style::Marked);
-        style(&element.name).into_iter().chain(lines.map(|(_, style)| style)).chain(marked).collect()
+        Style::of_tag(&element.name).into_iter().chain(lines.map(|(_, style)| style)).chain(marked).collect()
     }
 
     fn is_marked(&self, element: &Element) -> bool {
-        element.name == "span" && self.theme.confluence.mark.is_on(|name| property(element, name))
+        element.name == "span" && self.theme.confluence.mark.is_on(|name| element.property(name))
     }
 
     /// Counts what is lost by showing only the content of `element`.
     fn note(&mut self, element: &Element) {
         let theme = &self.theme.confluence;
-        let own = match element.name.as_str() {
-            name if has_code(name) => Some(&theme.code),
-            _ if self.is_marked(element) => Some(&theme.mark),
-            _ => None,
-        };
-        let has = |name| property(element, name).is_some_and(|value| !own.is_some_and(|own| own.has(name, value)));
+        let own = if element.has_code() { Some(&theme.code) } else { self.is_marked(element).then_some(&theme.mark) };
+        let has = |name| element.property(name).is_some_and(|value| !own.is_some_and(|own| own.has(name, value)));
         let attribute = |name| element.attribute(name).is_some();
         let has_colour =
             |parameter: &Element| parameter.attribute("ac:name").is_some_and(|name| name.ends_with("Color"));
         // Confluence 9 writes the colour of normal text as `--ds-text` and shows it without the value after the comma. Its
         // editor makes that of the plain values too.
-        let is_normal = property(element, "color").map(stored).is_some_and(|colour| {
+        let is_normal = element.property("color").map(stored).is_some_and(|colour| {
             colour.starts_with("var(--ds-text,")
                 || ["var(--ds-text)", "black", "rgb(0,0,0)", "rgb(51,51,51)", "rgb(23,43,77)"].contains(&&*colour)
         });
@@ -1616,19 +1260,18 @@ impl Writer<'_, '_> {
         if has("font-size") || element.name == "big" || element.name == "font" && attribute("size") {
             self.lost.add("text size");
         }
-        if property(element, "display").is_some_and(|value| value.trim_start().to_ascii_lowercase().starts_with("none"))
+        if element.property("display").is_some_and(|value| value.trim_start().to_ascii_lowercase().starts_with("none"))
         {
             self.lost.add("hidden text");
         }
-        let is_indented =
-            property(element, "margin-left").is_some_and(|left| left.contains(|c| matches!(c, '1'..='9')));
-        if is_indented || text_align(element) == Some("justify") {
+        let is_indented = element.property("margin-left").is_some_and(|left| left.contains(|c| matches!(c, '1'..='9')));
+        if is_indented || element.text_align() == Some("justify") {
             self.lost.add("alignment");
         }
         match element.name.as_str() {
             "p" | "div" | "center" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
-                let align = alignment(element).filter(|align| *align != Align::Left);
-                if align.is_some() && align != self.alignment {
+                let align = element.alignment().filter(|align| *align != Align::Left);
+                if align.is_some() && self.place != Place::Cell(align) {
                     self.lost.add("alignment");
                 }
             }
@@ -1665,7 +1308,7 @@ impl Writer<'_, '_> {
             "a" | "abbr" | "bdi" | "big" | "blockquote" | "br" | "caption" | "code" | "dd" | "dl" | "dt" | "font"
             | "hr" | "kbd" | "label" | "li" | "ol" | "pre" | "samp" | "span" | "table" | "td" | "th" | "tr" | "tt"
             | "ul" | "wbr" => {}
-            name if style(name).is_some() || element.children.iter().any(is_block) => {}
+            _ if Style::of_tag(&element.name).is_some() || element.children.iter().any(Node::is_block) => {}
             name => self.lost.add(&format!("<{name}>")),
         }
     }
@@ -1684,9 +1327,8 @@ fn emoji(id: &str) -> Option<String> {
     id.split('-').map(character).collect()
 }
 
-fn checkbox(task: &Element) -> &'static str {
-    let is_done = task.child("ac:task-status").is_some_and(|status| status.text().trim() == "complete");
-    if is_done { "[x]" } else { "[ ]" }
+fn is_done(task: &Element) -> bool {
+    task.child("ac:task-status").is_some_and(|status| status.text().trim() == "complete")
 }
 
 fn code_block(language: &str, code: &str) -> Part {
@@ -1750,21 +1392,15 @@ fn names(headings: &[String], anchors: &HashMap<String, usize>, targets: &HashSe
 
 /// `text` without each `{#name}` that is an anchor.
 pub fn without_anchors(text: &str, is_anchor: impl Fn(&str) -> bool) -> String {
-    let mut parts = text.split("{#");
-    let mut rest = parts.next().unwrap_or_default().to_owned();
-    for part in parts {
-        match part.split_once('}').filter(|(name, _)| is_anchor(name)) {
-            Some((_, after)) => rest += after,
-            None => rest.extend(["{#", part]),
-        }
-    }
-    rest.trim().to_owned()
+    let (anchors, rest) = at_anchors(text, is_anchor);
+    let shown: String = anchors.into_iter().map(|(before, _)| before).chain([rest]).collect();
+    shown.trim().to_owned()
 }
 
 /// The footnotes that `markdown_to_storage` put at the end of a body, and what is before them.
 fn notes(nodes: &[Node]) -> Option<(&[Node], Vec<&Element>)> {
-    let end = nodes.iter().rposition(|node| !is_blank(node))?;
-    let start = nodes[..end].iter().rposition(|node| !is_blank(node))?;
+    let end = nodes.iter().rposition(|node| !node.is_blank())?;
+    let start = nodes[..end].iter().rposition(|node| !node.is_blank())?;
     let (Node::Element(rule), Node::Element(list)) = (&nodes[start], &nodes[end]) else { return None };
     let has_text = list.children.iter().any(|node| matches!(node, Node::Text(text) if !text.trim().is_empty()));
     if rule.name != "hr" || list.name != "ol" || has_text {

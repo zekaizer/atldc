@@ -842,6 +842,17 @@ Here
     }
 }
 
+/// The server has pages and comments at the same place.
+#[test]
+fn a_comment_does_not_pass_for_a_page() {
+    for command in [&["show"][..], &["show", "--version", "3"], &["history"], &["attachments"], &["comments"]] {
+        let server = Server::start(|path, _| commented(path));
+        let out = run("no-page", &lab(&server), &[&["read", "page"], command, &["778"]].concat());
+        failed(&out, 4, &["778 is no page; its type is comment"]);
+        assert_eq!(server.lines().len(), 1);
+    }
+}
+
 #[test]
 fn one_comment_of_an_issue_is_shown() {
     let server = Server::start(|path, _| match path {
@@ -878,6 +889,12 @@ x
     );
     assert_eq!(out.stdout, expected);
     failed(&show("1"), 4, &["Can not find a comment for the id: 1."]);
+
+    // The names of the attachments are only for the Markdown.
+    let before = server.lines().len();
+    let out = run("issue-comment", &lab(&server), &["read", "issue", "comment", "PROJ-1", "10100", "--json"]);
+    assert_eq!(json_of(&out)["response"]["id"], "10100");
+    assert_eq!(server.lines()[before..], ["GET /rest/api/2/issue/PROJ-1/comment/10100"]);
 }
 
 /// Anyone who can write a text of the issue can write in it what atldc prints above a comment.

@@ -415,6 +415,15 @@ fn a_target_that_names_no_page_or_issue_is_refused_unsent() {
 
 /// Confluence answers this with a 500 that gives no reason.
 #[test]
+fn a_parent_that_is_no_page_is_refused() {
+    let server = Server::start(|_, _| ok(json!({"id": "778", "type": "comment", "title": "Re: Home"})));
+    let body = file("parent-comment", "x\n");
+    let create = [&["write"], &PAGE[..], &[&body, "--parent", "778"]].concat();
+    failed(&run("parent-comment", &lab(&server), &create), 4, &["778 is no page; its type is comment"]);
+    assert_eq!(posts(&server), 0);
+}
+
+#[test]
 fn a_parent_in_another_space_is_refused() {
     let server = answering(|| ok(made("page")));
     let body = file("space", "Done in build 7");

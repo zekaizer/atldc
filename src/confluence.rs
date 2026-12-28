@@ -1,89 +1,23 @@
+mod target;
+mod unknown;
+
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use dc_markup::{
-    Body, Converted, Files, Image, Macros, NewMacro, USER_KEY, Users, callout_of, is_user, storage_to_markdown,
-};
-use percent_encoding::percent_decode_str;
+use dc_markup::{Converted, Files, Image, Macros, Users, storage_to_markdown};
 use serde_json::{Value, json};
 use url::Url;
 
 use crate::change::{self, Attachment, Contents, Old};
 use crate::http::{Client, Failure, Request, below};
-use crate::jira::{MOST_USERS, cannot_mention, no_mention, one_line, quote};
+use crate::jira::{one_line, quote};
 use crate::parts::Long;
-use crate::save::{self, Text};
-use crate::servers::Selected;
+use crate::save::{self, NewFile, Text};
 use crate::{attachments, theme};
 
-#[derive(Debug, PartialEq)]
-pub enum Page {
-    Id(String),
-    Titled { space: String, title: String },
-}
-
-/// The page that `target` names: an id, or the URL of a page below `base`.
-pub fn page(target: &str, base: &Url) -> Result<Page, Failure> {
-    let found = match Url::parse(target) {
-        Ok(url) => from_url(&url, base),
-        Err(_) => id(target),
-    };
-    let problem = "does not give a page id; use the id, or a URL with pageId=";
-    found.ok_or_else(|| Failure::refused(format!("{target:?} {problem}")))
-}
-
-fn id(text: &str) -> Option<Page> {
-    (!text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())).then(|| Page::Id(text.to_owned()))
-}
-
-fn from_url(url: &Url, base: &Url) -> Option<Page> {
-    let parameter = |name| url.query_pairs().find(|(key, _)| key == name).map(|(_, value)| value.into_owned());
-    if let Some(text) = parameter("pageId") {
-        return id(&text);
-    }
-    let path = url.path().strip_prefix(base.path().trim_end_matches('/'))?;
-    match path.trim_matches('/').split('/').collect::<Vec<_>>()[..] {
-        ["spaces", _, "pages", page, ..] => id(page),
-        ["x", code] => tiny(code),
-        ["display", space, title] => Some(Page::Titled { space: decode(space)?, title: decode(title)? }),
-        ["pages", "viewpage.action"] => {
-            Some(Page::Titled { space: parameter("spaceKey")?, title: parameter("title")? })
-        }
-        _ => None,
-    }
-}
-
-/// In a page URL `+` is a space and `%2B` is a plus.
-fn decode(segment: &str) -> Option<String> {
-    Some(percent_decode_str(&segment.replace('+', " ")).decode_utf8().ok()?.into_owned())
-}
-
-/// A short link is the id as little-endian bytes in base64, with `-` for `/`, `_` for `+` and no trailing `A`.
-fn tiny(code: &str) -> Option<Page> {
-    if code.is_empty() || code.len() > 10 {
-        return None;
-    }
-    let mut id: u64 = 0;
-    for (index, byte) in code.bytes().enumerate() {
-        let digit = match byte {
-            b'A'..=b'Z' => byte - b'A',
-            b'a'..=b'z' => byte - b'a' + 26,
-            b'0'..=b'9' => byte - b'0' + 52,
-            b'_' => 62,
-            b'-' => 63,
-            _ => return None,
-        };
-        // Base64 puts the high bits first, the id has its low byte first: place bit by bit.
-        for bit in 0..6 {
-            if digit >> (5 - bit) & 1 == 1 {
-                let at = index * 6 + bit;
-                id |= 1u64.checked_shl((at / 8 * 8 + 7 - at % 8) as u32)?;
-            }
-        }
-    }
-    Some(Page::Id(id.to_string()))
-}
+pub use target::{Page, page};
+pub use unknown::refuse_unknown;
 
 pub fn search(client: &Client<'_>, cql: &str, limit: u32) -> Result<Value, Failure> {
     let expand = "content.space,content.ancestors,content.version";
@@ -111,7 +45,7 @@ pub fn search_text(client: &Client<'_>, found: &Value, limit: u32) -> String {
 }
 
 pub fn show(client: &Client<'_>, page: &Page) -> Result<Value, Failure> {
-    find(client, page, "body.storage,version,space,ancestors,metadata.labels,children.attachment")
+    find_page(client, page, "body.storage,version,space,ancestors,metadata.labels,children.attachment")
 }
 
 /// The page as it was at the version `number`. An old one has the status `historical`. It comes without a parent, labels
@@ -136,7 +70,8 @@ pub fn old_version(client: &Client<'_>, id: &str, number: u32) -> Result<Value, 
     })
 }
 
-fn find(client: &Client<'_>, page: &Page, expand: &str) -> Result<Value, Failure> {
+/// The page or blog post. Refuses anything else: a comment has an id too.
+pub fn find_page(client: &Client<'_>, page: &Page, expand: &str) -> Result<Value, Failure> {
     let expand = ("expand", expand);
     let refused = |failure: Failure| {
         if failure.status != Some(403) {
@@ -150,16 +85,21 @@ fn find(client: &Client<'_>, page: &Page, expand: &str) -> Result<Value, Failure
             "the server refuses the page to the REST API, which does not mean that it is missing; a browser may show it at {url}"
         ))
     };
-    match page {
-        Page::Id(id) => client.get(&["rest", "api", "content", id], &[expand], "id").map_err(refused),
+    let found = match page {
+        Page::Id(id) => client.get(&["rest", "api", "content", id], &[expand], "id").map_err(refused)?,
         Page::Titled { space, title } => {
             let query = [("spaceKey", space.as_str()), ("title", title), expand];
             let mut found = client.get(&["rest", "api", "content"], &query, "results").map_err(refused)?;
             let first = found["results"].get_mut(0).map(Value::take);
             let message = format!("no page {title:?} in space {space} on server {}", client.server);
-            first.ok_or_else(|| Failure::new(Failure::NOT_FOUND, message))
+            first.ok_or_else(|| Failure::new(Failure::NOT_FOUND, message))?
         }
+    };
+    let (id, kind) = (text(&found["id"]), text(&found["type"]));
+    if !["page", "blogpost"].contains(&kind.as_str()) {
+        return Err(Failure::new(Failure::NOT_FOUND, format!("{id} is no page; its type is {kind}")));
     }
+    Ok(found)
 }
 
 /// What a request for a comment is to expand.
@@ -168,21 +108,21 @@ const COMMENT: &str =
 
 /// The page, without its body, and all its comments with the replies.
 pub fn comments(client: &Client<'_>, page: &Page) -> Result<(Value, Vec<Value>), Failure> {
-    let page = find(client, page, "space")?;
+    let page = find_page(client, page, "space")?;
     let comments = all_comments(client, &text(&page["id"]), COMMENT)?;
     Ok((page, comments))
 }
 
 /// The page, without its body, and all that is attached to it.
 pub fn attachments(client: &Client<'_>, page: &Page) -> Result<(Value, Vec<Value>), Failure> {
-    let page = find(client, page, "space")?;
+    let page = find_page(client, page, "space")?;
     let attached = all_attachments(client, &text(&page["id"]))?;
     Ok((page, attached))
 }
 
 /// The page, without its body, and all its versions, the newest first.
 pub fn history(client: &Client<'_>, page: &Page) -> Result<(Value, Vec<Value>), Failure> {
-    let page = find(client, page, "space")?;
+    let page = find_page(client, page, "space")?;
     let versions = versions(client, &text(&page["id"]))?;
     Ok((page, versions))
 }
@@ -246,7 +186,7 @@ pub fn known_attachment(client: &Client<'_>, page: &str, name: &str) -> Result<V
 }
 
 /// Writes the attachment `name` of the page to `file` as it is.
-pub fn save_attachment(client: &Client<'_>, page: &Page, name: &str, file: &Path) -> Result<String, Failure> {
+pub fn save_attachment(client: &Client<'_>, page: &Page, name: &str, file: &NewFile) -> Result<String, Failure> {
     let page = page_id(Some(client), page)?;
     let found = known_attachment(client, &page, name)?;
     let name = found["title"].as_str().unwrap_or(name);
@@ -282,7 +222,7 @@ pub fn show_comment(client: &Client<'_>, page: &Page, id: &str) -> Result<Value,
 /// The users that bodies mention by their key. The server is asked for each of them once, and no more after a failure: that
 /// must not hide the body, and the next answer would be the same.
 pub struct Names<'a> {
-    client: Option<&'a Client<'a>>,
+    client: &'a Client<'a>,
     /// As the server gives them, by key. Null is one that it does not have.
     users: RefCell<BTreeMap<String, Value>>,
     pub failure: RefCell<Option<Failure>>,
@@ -290,33 +230,32 @@ pub struct Names<'a> {
 }
 
 impl<'a> Names<'a> {
-    /// `contents` are pages and comments, which name some users themselves. Without a client the others stay unknown.
-    pub fn new(client: Option<&'a Client<'a>>, contents: &[Value]) -> Self {
+    /// `contents` are pages and comments, which name some users themselves.
+    pub fn new(client: &'a Client<'a>, contents: &[Value]) -> Self {
         let users = contents.iter().flat_map(|content| [&content["version"]["by"], &content["history"]["createdBy"]]);
         let users = users.filter_map(|user| Some((user["userKey"].as_str()?.to_owned(), user.clone()))).collect();
         Self { client, users: RefCell::new(users), failure: RefCell::default(), mentioned: RefCell::default() }
     }
 
     pub fn name(&self, key: &str) -> Option<String> {
-        let known = self.users.borrow().get(key).cloned();
-        let found = match (known, self.client) {
-            (Some(user), _) => user,
-            (None, Some(client)) if self.failure.borrow().is_none() => {
-                let user = match client.get(&["rest", "api", "user"], &[("key", key)], "username") {
-                    Err(failure) if failure.status == Some(404) => Value::Null,
-                    Err(failure) => {
-                        self.failure.replace(Some(failure));
-                        return None;
-                    }
-                    Ok(user) => user,
-                };
-                self.users.borrow_mut().insert(key.to_owned(), user.clone());
-                user
+        if !self.users.borrow().contains_key(key) {
+            if self.failure.borrow().is_some() {
+                return None;
             }
-            _ => return None,
-        };
+            let user = match self.client.get(&["rest", "api", "user"], &[("key", key)], "username") {
+                Err(failure) if failure.status == Some(404) => Value::Null,
+                Err(failure) => {
+                    self.failure.replace(Some(failure));
+                    return None;
+                }
+                Ok(user) => user,
+            };
+            self.users.borrow_mut().insert(key.to_owned(), user);
+        }
+        let users = self.users.borrow();
+        let found = &users[key];
         let name = found["username"].as_str()?;
-        self.mentioned.borrow_mut().insert(user(&found));
+        self.mentioned.borrow_mut().insert(user(found));
         Some(name.to_owned())
     }
 
@@ -410,7 +349,7 @@ fn comment_link(client: &Client<'_>, page: &str, id: &str) -> Url {
 pub fn save(
     client: &Client<'_>,
     page: &Value,
-    file: &Path,
+    file: &NewFile,
     macros: &Macros,
     names: &Names<'_>,
 ) -> Result<String, Failure> {
@@ -420,7 +359,7 @@ pub fn save(
 pub fn save_comment(
     client: &Client<'_>,
     comment: &Value,
-    file: &Path,
+    file: &NewFile,
     macros: &Macros,
     names: &Names<'_>,
 ) -> Result<String, Failure> {
@@ -433,7 +372,7 @@ fn save_body(
     client: &Client<'_>,
     content: &Value,
     id: &str,
-    file: &Path,
+    file: &NewFile,
     macros: &Macros,
     names: &Names<'_>,
 ) -> Result<String, Failure> {
@@ -445,7 +384,7 @@ fn save_body(
         client.download(&attachment_file(client, id, name))
     };
     let convert = Box::new(|image: Files<'_>| markdown(client, content, image, macros, &|key| names.name(key)));
-    let body = Text { what: "Body".to_owned(), file: file.to_owned(), convert };
+    let body = Text { what: "Body".to_owned(), file: file.clone(), convert };
     let saved = save::save(file.parent().unwrap_or(Path::new("")), &[body], download)?;
     Ok(names.text() + &saved)
 }
@@ -559,7 +498,7 @@ pub fn page_link(client: &Client<'_>, id: &str) -> Url {
 pub fn page_id(client: Option<&Client<'_>>, page: &Page) -> Result<String, Failure> {
     match (page, client) {
         (Page::Id(id), _) => Ok(id.clone()),
-        (Page::Titled { .. }, Some(client)) => Ok(text(&find(client, page, "space")?["id"])),
+        (Page::Titled { .. }, Some(client)) => Ok(text(&find_page(client, page, "space")?["id"])),
         (Page::Titled { space, title }, None) => {
             Ok(format!("(write looks up the id of page {title:?} in space {space})"))
         }
@@ -569,7 +508,7 @@ pub fn page_id(client: Option<&Client<'_>>, page: &Page) -> Result<String, Failu
 /// As `page_id`, for the parent of a new page in `space`.
 pub fn parent_id(client: Option<&Client<'_>>, page: &Page, space: &str) -> Result<String, Failure> {
     let Some(client) = client else { return page_id(None, page) };
-    let found = find(client, page, "space")?;
+    let found = find_page(client, page, "space")?;
     refuse_other_space(&found, space)?;
     Ok(text(&found["id"]))
 }
@@ -602,16 +541,6 @@ pub fn comment(base: &Url, page: &str, answered: Option<&Value>, body: &str) -> 
     Request::post(below(base, &["rest", "api", "content"]), comment)
 }
 
-/// As `find`, but for a page or a blog post only: a comment has an id too.
-pub fn find_page(client: &Client<'_>, page: &Page, expand: &str) -> Result<Value, Failure> {
-    let found = find(client, page, expand)?;
-    let (id, kind) = (text(&found["id"]), text(&found["type"]));
-    if !["page", "blogpost"].contains(&kind.as_str()) {
-        return Err(Failure::new(Failure::NOT_FOUND, format!("{id} is no page; its type is {kind}")));
-    }
-    Ok(found)
-}
-
 /// What a change calls the page.
 pub fn name(page: &Value) -> String {
     format!("{} {}", text(&page["type"]), id_and_title(page))
@@ -623,7 +552,7 @@ pub fn named(client: &Client<'_>, page: &Page) -> Result<(String, String), Failu
     Ok((text(&found["id"]), name(&found)))
 }
 
-/// The page as it is, for a change of it. What is lost and who is new depend on the new text.
+/// The page as it is, for a change of it.
 pub fn old_page(client: &Client<'_>, page: &Page) -> Result<(Value, Old), Failure> {
     let found = find_page(client, page, "body.storage,version,space")?;
     let old = Old {
@@ -631,10 +560,6 @@ pub fn old_page(client: &Client<'_>, page: &Page) -> Result<(Value, Old), Failur
         url: page_link(client, &text(&found["id"])),
         body: stored(&found).to_owned(),
         format: change::STORAGE,
-        loss: None,
-        removed: None,
-        broken_links: BTreeSet::new(),
-        users: BTreeSet::new(),
     };
     Ok((found, old))
 }
@@ -648,10 +573,6 @@ pub fn old_comment(client: &Client<'_>, page: &Page, id: &str) -> Result<(Value,
         url: comment_link(client, &page, id),
         body: stored(&found).to_owned(),
         format: change::STORAGE,
-        loss: None,
-        removed: None,
-        broken_links: BTreeSet::new(),
-        users: BTreeSet::new(),
     };
     Ok((found, old))
 }
@@ -676,13 +597,13 @@ pub fn update(base: &Url, old: &Value, body: &str, note: Option<&str>) -> Reques
 /// What is attached to the page that `content` is or is a comment on, and its body and those of its comments.
 pub fn contents(client: &Client<'_>, content: &Value) -> Result<Contents, Failure> {
     let page = page_of(content);
-    let mut all = all_comments(client, page, "body.storage")?;
-    all.push(if content["type"] == "comment" {
-        find(client, &Page::Id(page.to_owned()), "body.storage")?
+    let comments = all_comments(client, page, "body.storage")?;
+    let mut texts: Vec<_> = comments.iter().map(|comment| stored(comment).to_owned()).collect();
+    texts.push(if content["type"] == "comment" {
+        stored(&find_page(client, &Page::Id(page.to_owned()), "body.storage")?).to_owned()
     } else {
-        content.clone()
+        stored(content).to_owned()
     });
-    let texts = all.iter().map(|content| stored(content).to_owned()).collect();
     let attached = all_attachments(client, page)?;
     let attachment = |attachment: &Value| {
         let name = attachment["title"].as_str()?.to_owned();
@@ -705,171 +626,6 @@ pub fn space_of(content: &Value) -> &str {
 /// Where a change of the page or comment goes.
 pub fn url_of(base: &Url, content: &Value) -> Url {
     page_url(base, &text(&content["id"]))
-}
-
-/// Refuses if the server lacks something that `body` is to have. It would take the body all the same.
-pub fn refuse_unknown(client: &Client<'_>, server: &Selected<'_>, body: &Body) -> Result<(), Failure> {
-    refuse_unknown_blocks(client, server, &body.macros)?;
-    refuse_unknown_macros(client, server.confluence_macros, &body.new_macros)?;
-    refuse_unknown_users(client, &body.users)
-}
-
-/// Whether the server has this macro. In place of one that it does not have, a page shows a placeholder.
-fn has_macro(client: &Client<'_>, name: &str) -> Result<bool, Failure> {
-    let escaped = name.replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;");
-    let empty = format!("<ac:structured-macro ac:name=\"{escaped}\" />");
-    let question = json!({"value": empty, "representation": "storage"});
-    let path = ["rest", "api", "contentbody", "convert", "view"];
-    let shown = client.question(&path, &question, "value").map_err(|failure| failure.and("nothing was sent"))?;
-    // Any other answer comes from the macro, also an error, such as that it needs a body.
-    Ok(shown["value"].as_str().is_none_or(|html| !html.contains("wysiwyg-unknown-macro")))
-}
-
-/// For the macros of code blocks. The next edit of the page in a browser loses the code of one that is not there.
-fn refuse_unknown_blocks(client: &Client<'_>, server: &Selected<'_>, used: &BTreeSet<String>) -> Result<(), Failure> {
-    for (language, name) in server.confluence_macros.iter().filter(|(_, name)| used.contains(*name)) {
-        if !has_macro(client, name)? {
-            let config = server.config.display();
-            return Err(Failure::refused(format!(
-                "server {} has no macro {name}, which confluence_macros in {config} names for {language} blocks; \
-                 nothing was sent",
-                server.name
-            )));
-        }
-    }
-    Ok(())
-}
-
-/// Parameters that the Jira macro of Confluence writes itself, but that its description does not name.
-const OF_JIRA: [&str; 4] = ["columns", "columnIds", "maximumIssues", "count"];
-
-/// For the macros of the notation, by what the macro browser of the editor says of each. Atlassian does not document that
-/// for Confluence Data Center. It has nothing for the second name of a macro, so that one only has to be there.
-fn refuse_unknown_macros(client: &Client<'_>, blocks: &Macros, used: &[NewMacro]) -> Result<(), Failure> {
-    let mut forms: BTreeMap<&str, Value> = BTreeMap::new();
-    let mut problems: Vec<String> = Vec::new();
-    for new in used {
-        let name = &*new.shown.name;
-        if !forms.contains_key(name) {
-            let path = ["plugins", "macrobrowser", "browse-macros-details.action"];
-            let mut found = match client.any(&path, &[("id", name)]) {
-                Err(failure) if failure.status == Some(404) => Value::Null,
-                found => found.map_err(|failure| failure.and("nothing was sent"))?,
-            };
-            forms.insert(name, found["details"]["formDetails"].take());
-        }
-        let form = &forms[name];
-        let found = if !form.is_null() {
-            macro_problems(new, form, blocks)
-        } else if new.before.is_none() && !has_macro(client, name)? {
-            vec![format!("server {} has no macro {name}", client.server)]
-        } else {
-            Vec::new()
-        };
-        for problem in found {
-            if !problems.contains(&problem) {
-                problems.push(problem);
-            }
-        }
-    }
-    if problems.is_empty() {
-        return Ok(());
-    }
-    Err(Failure::refused(format!("{}; \\[macro \u{2026}] stays text; nothing was sent", problems.join("; "))))
-}
-
-/// What `form`, the description of a macro, says against the use of it. It calls parameters required that no page needs.
-fn macro_problems(new: &NewMacro, form: &Value, blocks: &Macros) -> Vec<String> {
-    let NewMacro { shown, before } = new;
-    let name = &*shown.name;
-    if before.is_none() && matches!(form["body"]["bodyType"].as_str(), Some("RICH_TEXT" | "PLAIN_TEXT")) {
-        let block = blocks.iter().find(|(_, known)| *known == name);
-        let way = match (callout_of(name), block) {
-            (Some(callout), _) => format!(" (> [!{callout}] makes it)"),
-            (_, Some((language, _))) => format!(" (a {language} code block makes it)"),
-            _ if name == "code" => " (a code block makes it)".to_owned(),
-            _ => String::new(),
-        };
-        return vec![format!("the macro {name} needs a body{way}")];
-    }
-    let known = form["parameters"].as_array().map(Vec::as_slice).unwrap_or_default();
-    let more: &[&str] = if name == "jira" { &OF_JIRA } else { &[] };
-    let problem = |(key, value): &(String, String)| {
-        let is_other_name =
-            |known: &Value| known["aliases"].as_array().is_some_and(|all| all.iter().any(|it| it == key));
-        let Some(parameter) = known.iter().find(|known| known["name"] == **key || is_other_name(known)) else {
-            if more.contains(&&**key) || before.iter().flatten().any(|known| known == key) {
-                return None;
-            }
-            let names = known.iter().map(|known| text(&known["name"])).chain(more.iter().map(|&name| name.to_owned()));
-            let names: Vec<_> = names.filter(|name| !name.is_empty()).collect();
-            let has = if !names.is_empty() {
-                names.join(", ")
-            } else if known.is_empty() {
-                "none".to_owned()
-            } else {
-                "one without a name".to_owned()
-            };
-            return Some(format!("the macro {name} has no parameter {key} (it has {has})"));
-        };
-        let kind = match parameter["type"]["name"].as_str().unwrap_or_default() {
-            "confluence-content" => Some("a page"),
-            "spacekey" => Some("a space"),
-            "username" => Some("a user"),
-            "attachment" | "full_attachment" => Some("an attachment"),
-            "url" => Some("an address"),
-            _ => None,
-        };
-        // The server stores an element for these, and fails with a text in its place.
-        if let Some(kind) = kind {
-            let what = format!("the parameter {key} of the macro {name} is {kind}");
-            return Some(format!("{what}, which [macro \u{2026}] cannot name"));
-        }
-        let values = parameter["enumValues"].as_array()?;
-        let mut parts = if parameter["multiple"] == true { value.split(',').collect() } else { vec![&**value] };
-        parts.retain(|part| !values.iter().any(|value| value == part.trim()));
-        let known = || values.iter().map(text).collect::<Vec<_>>().join(", ");
-        (!parts.is_empty()).then(|| format!("the macro {name} does not take {key}={value} (it takes {})", known()))
-    };
-    shown.parameters.iter().filter_map(problem).collect()
-}
-
-/// Refuses if the server lacks one of the users that a body is to mention: it would take the body and tell nobody. `read`
-/// gives a key where the server does not give the name, so for a key only the answer that nobody has it is a reason.
-fn refuse_unknown_users<'a>(client: &Client<'_>, users: impl IntoIterator<Item = &'a String>) -> Result<(), Failure> {
-    for name in users {
-        if let Some(key) = name.strip_prefix(USER_KEY).filter(|_| is_user(name)) {
-            let found = client.get(&["rest", "api", "user"], &[("key", key)], "username");
-            if found.is_err_and(|failure| failure.status == Some(404)) {
-                let (server, no_mention) = (client.server, no_mention(name));
-                return Err(Failure::refused(format!(
-                    "server {server} has no user with the key {key:?}; {no_mention}; nothing was sent"
-                )));
-            }
-            continue;
-        }
-        let found = client.get(&["rest", "api", "user"], &[("username", name)], "username").map_err(|failure| {
-            if failure.status != Some(404) {
-                return failure.and("nothing was sent");
-            }
-            // These could end the text in the query, and the search does not look at signs.
-            let words = name.replace(['"', '\\'], " ");
-            let query = [("cql", &*format!("user.fullname ~ \"{words}\"")), ("limit", MOST_USERS)];
-            // The refusal holds without those that match, so it does not depend on the search. Atlassian does not
-            // document that one for Confluence Data Center.
-            let found = client.get(&["rest", "api", "search"], &query, "results").unwrap_or_default();
-            let found = found["results"].as_array().into_iter().flatten().map(|found| user(&found["user"]));
-            let found = found.collect::<Vec<_>>().join(", ");
-            let found = if found.is_empty() { found } else { format!("; users that match: {found}") };
-            let (server, no_mention) = (client.server, no_mention(name));
-            Failure::refused(format!("server {server} has no user {name:?}{found}; {no_mention}; nothing was sent"))
-        })?;
-        if !is_user(name) {
-            let (problem, key) = (cannot_mention(name), text(&found["userKey"]));
-            return Err(Failure::refused(format!("{problem}; [~{USER_KEY}{key}] does; nothing was sent")));
-        }
-    }
-    Ok(())
 }
 
 /// Refuses a title that the space has already for another page than `own`.
@@ -946,30 +702,4 @@ pub fn made_text(kind: &str, made: &Value) -> String {
 
 pub fn text(value: &Value) -> String {
     one_line(value.as_str().unwrap_or("-"))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_page_link_of_a_body_can_be_read() {
-        let base = Url::parse("https://wiki.example.com/c").expect("URL");
-        let link = "<ac:link><ri:page ri:content-title=\"a+b/c? #1%\" /></ac:link>";
-        let text = storage_to_markdown(link, &base, "DEV", &|_| None, &Macros::new(), &|_| None, &theme::MARKUP)
-            .expect("Markdown")
-            .text;
-        let url = text.split_once("](").and_then(|(_, rest)| rest.strip_suffix(')')).expect("link");
-        assert_eq!(page(url, &base).ok(), Some(Page::Titled { space: "DEV".into(), title: "a+b/c? #1%".into() }));
-    }
-
-    #[test]
-    fn a_short_link_gives_the_id() {
-        for (code, expected) in [("BIAF", 360452), ("KoAF", 360490), ("BQA5", 3735557), ("AQ", 1), ("-w", 255)] {
-            assert_eq!(tiny(code), Some(Page::Id(expected.to_string())), "{code}");
-        }
-        for code in ["", "B%", "AAAAAAAAAAE", "BIAFBIAFBI_"] {
-            assert_eq!(tiny(code), None, "{code}");
-        }
-    }
 }

@@ -47,33 +47,39 @@ pub enum Kind {
     Expand,
 }
 
-/// The name of each callout in Markdown, and the macro of Confluence that has the colour of the callout on GitHub. No
-/// macro is purple, so `important` is blue. Of two callouts with one macro, the first comes back. In the order of `Kind`.
-const CALLOUTS: &[(Kind, &str, &str)] = &[
-    (Kind::Note, "note", "info"),
-    (Kind::Tip, "tip", "tip"),
-    (Kind::Important, "important", "info"),
-    (Kind::Warning, "warning", "note"),
-    (Kind::Caution, "caution", "warning"),
-    (Kind::Panel, "panel", "panel"),
-    (Kind::Expand, "expand", "expand"),
-];
-
 impl Kind {
+    /// Of two callouts with one macro, the first comes back.
+    const ALL: [Kind; 7] =
+        [Kind::Note, Kind::Tip, Kind::Important, Kind::Warning, Kind::Caution, Kind::Panel, Kind::Expand];
+
+    /// The name of the callout in Markdown, and the macro of Confluence that has the colour of the callout on GitHub. No
+    /// macro is purple, so `important` is blue.
+    fn names(self) -> (&'static str, &'static str) {
+        match self {
+            Kind::Note => ("note", "info"),
+            Kind::Tip => ("tip", "tip"),
+            Kind::Important => ("important", "info"),
+            Kind::Warning => ("warning", "note"),
+            Kind::Caution => ("caution", "warning"),
+            Kind::Panel => ("panel", "panel"),
+            Kind::Expand => ("expand", "expand"),
+        }
+    }
+
     pub fn of_name(name: &str) -> Option<Self> {
-        CALLOUTS.iter().find(|(_, known, _)| *known == name).map(|(kind, ..)| *kind)
+        Self::ALL.into_iter().find(|kind| kind.name() == name)
     }
 
     pub fn of_macro(name: &str) -> Option<Self> {
-        CALLOUTS.iter().find(|(.., known)| *known == name).map(|(kind, ..)| *kind)
+        Self::ALL.into_iter().find(|kind| kind.macro_name() == name)
     }
 
     pub fn name(self) -> &'static str {
-        CALLOUTS[self as usize].1
+        self.names().0
     }
 
     pub fn macro_name(self) -> &'static str {
-        CALLOUTS[self as usize].2
+        self.names().1
     }
 }
 
@@ -81,6 +87,13 @@ impl Kind {
 pub struct Task {
     pub done: bool,
     pub body: Vec<Block>,
+}
+
+impl Task {
+    /// What begins the text of a task where the format has no tasks.
+    pub fn sign(done: bool) -> &'static str {
+        if done { "☑ " } else { "☐ " }
+    }
 }
 
 pub type Cell = Vec<Inline>;
@@ -157,6 +170,23 @@ pub enum Style {
     Marked,
 }
 
+impl Style {
+    /// That of an element of HTML, which the storage format has too.
+    pub fn of_tag(name: &str) -> Option<Self> {
+        match name {
+            "strong" | "b" => Some(Style::Strong),
+            "em" | "i" => Some(Style::Emphasis),
+            "del" | "s" | "strike" => Some(Style::Deleted),
+            "u" | "ins" => Some(Style::Underlined),
+            "sub" => Some(Style::Subscript),
+            "sup" => Some(Style::Superscript),
+            "small" => Some(Style::Small),
+            "mark" => Some(Style::Marked),
+            _ => None,
+        }
+    }
+}
+
 /// A macro of Confluence without a body, as `[macro NAME: KEY=VALUE, KEY=VALUE]` shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Macro {
@@ -211,6 +241,19 @@ impl fmt::Display for Macro {
         }
         f.write_str("]")
     }
+}
+
+/// Splits `text` at each `{#name}` that is an anchor: the text before each with its name, and what is behind the last.
+pub fn at_anchors(text: &str, is_anchor: impl Fn(&str) -> bool) -> (Vec<(&str, &str)>, &str) {
+    let (mut found, mut start) = (Vec::new(), 0);
+    for (at, sign) in text.match_indices("{#") {
+        let name = text[at + sign.len()..].split_once('}').map(|(name, _)| name);
+        if let Some(name) = name.filter(|name| !name.contains(sign) && is_anchor(name)) {
+            found.push((&text[start..at], name));
+            start = at + sign.len() + name.len() + "}".len();
+        }
+    }
+    (found, &text[start..])
 }
 
 /// Starts the name of a mention that has the key of the user in place of the name, as Confluence stores it.

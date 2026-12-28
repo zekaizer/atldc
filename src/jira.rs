@@ -1,7 +1,9 @@
+mod value;
+
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use dc_markup::{Image, is_user, wiki_to_markdown};
+use dc_markup::{Body, Changed, Image, Lost, is_user, wiki_to_markdown};
 use serde_json::{Map, Value, json};
 use url::Url;
 
@@ -9,9 +11,11 @@ use crate::attachments::composed;
 use crate::change::{self, Attachment, Contents, Old, Steps};
 use crate::http::{Client, Failure, Request, below};
 use crate::parts::{Long, cut};
-use crate::save::{self, Text};
+use crate::save::{self, NewFile, Text};
 use crate::theme;
 use crate::{fields, worklog};
+
+pub use value::{field_text, hours, one_line, or_dash, plain, quote, text};
 
 /// The key in `target`, which is a key or the URL of an issue.
 pub fn key(target: &str) -> Result<String, Failure> {
@@ -119,7 +123,7 @@ pub fn search_text(client: &Client<'_>, found: &Value, limit: u32, columns: &[Co
     out
 }
 
-pub fn show(client: &Client<'_>, key: &str) -> Result<Value, Failure> {
+fn show(client: &Client<'_>, key: &str) -> Result<Value, Failure> {
     client.get(&["rest", "api", "2", "issue", key], &[("expand", "names,schema,transitions")], "key")
 }
 
@@ -265,23 +269,6 @@ pub fn values(allowed: &Value) -> Option<String> {
     Some(if more == 0 { shown } else { format!("{shown}, and {more} more in --json") })
 }
 
-pub fn text(value: &Value) -> String {
-    one_line(value.as_str().unwrap_or_default())
-}
-
-/// `text` without what would start a line, or command a terminal.
-pub fn one_line(text: &str) -> String {
-    text.replace(|c: char| c.is_control() || LINE_ENDS.contains(&c), " ")
-}
-
-/// The ends of a line and of a paragraph in Unicode. Markdown has them as text, but a reader can take them for a line break.
-const LINE_ENDS: [char; 2] = ['\u{2028}', '\u{2029}'];
-
-/// `plain`, or a dash if there is nothing.
-pub fn or_dash(value: &Value) -> String {
-    plain(value).unwrap_or_else(|| "-".to_owned())
-}
-
 /// The wiki markup of a comment.
 fn wiki_of(comment: &Value) -> &str {
     comment["body"].as_str().unwrap_or_default()
@@ -368,10 +355,28 @@ pub fn way(transition: &Value) -> String {
     if name.eq_ignore_ascii_case(&status) { status } else { format!("{status} ({name})") }
 }
 
-fn comments(issue: &Value) -> (&[Value], u64) {
-    let comments = &issue["fields"]["comment"];
-    let shown = comments["comments"].as_array().map_or(&[][..], Vec::as_slice);
-    (shown, comments["total"].as_u64().unwrap_or(shown.len() as u64))
+/// A list in an answer of Jira, which can lack some of it.
+pub struct Listed<'a> {
+    pub given: &'a [Value],
+    /// How many there are, also those that the answer lacks.
+    pub total: u64,
+}
+
+impl<'a> Listed<'a> {
+    /// The list that `found` has in `name`, beside its total.
+    pub fn of(found: &'a Value, name: &str) -> Self {
+        let given = found[name].as_array().map_or(&[][..], Vec::as_slice);
+        Self { given, total: found["total"].as_u64().unwrap_or(given.len() as u64) }
+    }
+
+    /// How many the answer lacks.
+    pub fn missing(&self) -> u64 {
+        self.total.saturating_sub(self.given.len() as u64)
+    }
+}
+
+fn comments(issue: &Value) -> Listed<'_> {
+    Listed::of(&issue["fields"]["comment"], "comments")
 }
 
 pub fn show_text(client: &Client<'_>, issue: &Value, only: &[String]) -> Long {
@@ -381,9 +386,9 @@ pub fn show_text(client: &Client<'_>, issue: &Value, only: &[String]) -> Long {
         let (format, body) = quoted(wiki, &names);
         out += &format!("\n{name} ({format}):\n{body}\n");
     }
-    let (comments, total) = comments(issue);
-    out += &format!("\nComments: {total}, every line of a body starts with >\n");
-    for comment in comments {
+    let comments = comments(issue);
+    out += &format!("\nComments: {}, every line of a body starts with >\n", comments.total);
+    for comment in comments.given {
         let (format, body) = quoted(wiki_of(comment), &names);
         out += &format!("\n{} ({format})\n{body}\n", origin(comment));
     }
@@ -401,12 +406,6 @@ fn origin(comment: &Value) -> String {
     let [id, created] = [&comment["id"], &comment["created"]].map(text);
     let hash = crate::body_hash(wiki_of(comment));
     format!("[{id}] {}, {created}, body hash {hash}", or_dash(&comment["author"]))
-}
-
-/// Without a `>` before its lines, a text could go on with a comment of someone else.
-pub fn quote(text: &str) -> String {
-    let line = |line: &str| if line.is_empty() { ">".to_owned() } else { format!("> {line}") };
-    text.replace(LINE_ENDS, " ").split('\n').map(line).collect::<Vec<_>>().join("\n")
 }
 
 pub fn show_comment(client: &Client<'_>, key: &str, id: &str) -> Result<Value, Failure> {
@@ -480,7 +479,7 @@ pub fn named<'a>(issue: &'a Value, wanted: &str) -> Result<(&'a Value, Vec<&'a V
 }
 
 /// Writes the attachment `wanted`, which is a name or an id, to `file` as it is.
-pub fn save_attachment(client: &Client<'_>, key: &str, wanted: &str, file: &Path) -> Result<String, Failure> {
+pub fn save_attachment(client: &Client<'_>, key: &str, wanted: &str, file: &NewFile) -> Result<String, Failure> {
     let issue = attached(client, key)?;
     let (found, others) = named(&issue, wanted)?;
     let [name, id] = [&found["filename"], &found["id"]].map(text);
@@ -531,7 +530,7 @@ pub fn comment_text(client: &Client<'_>, key: &str, comment: &Value) -> Result<L
     Ok(Long { what: "comment", head, body: markdown.text + "\n", markdown: true })
 }
 
-pub fn save_comment(client: &Client<'_>, key: &str, comment: &Value, file: &Path) -> Result<String, Failure> {
+pub fn save_comment(client: &Client<'_>, key: &str, comment: &Value, file: &NewFile) -> Result<String, Failure> {
     let issue = with_attachments(client, key)?;
     let names = attachment_names(&issue);
     let body = to_save("Body".to_owned(), file.to_owned(), wiki_of(comment), &names);
@@ -540,7 +539,7 @@ pub fn save_comment(client: &Client<'_>, key: &str, comment: &Value, file: &Path
 }
 
 /// A text of the issue to save. `names` are those of its attachments.
-fn to_save<'a>(what: String, file: PathBuf, wiki: &'a str, names: &'a [&'a str]) -> Text<'a> {
+fn to_save<'a>(what: String, file: NewFile, wiki: &'a str, names: &'a [&'a str]) -> Text<'a> {
     Text { what, file, convert: Box::new(|image| Ok(wiki_to_markdown(wiki, names, image, &theme::MARKUP))) }
 }
 
@@ -563,18 +562,17 @@ pub fn save(
     client: &Client<'_>,
     issue: &Value,
     only: &[String],
-    file: &Path,
+    file: &NewFile,
     with_comments: bool,
 ) -> Result<String, Failure> {
     let key = text(&issue["key"]);
     let names = attachment_names(issue);
     let description = wiki(&issue["fields"]["description"]);
     let mut texts: Vec<_> =
-        description.map(|wiki| to_save("Description".to_owned(), file.to_owned(), wiki, &names)).into_iter().collect();
-    let (comments, total) = comments(issue);
-    for comment in comments.iter().filter(|_| with_comments) {
-        let file = comment_file(file, comment)?;
-        save::check(&file)?;
+        description.map(|wiki| to_save("Description".to_owned(), file.clone(), wiki, &names)).into_iter().collect();
+    let comments = comments(issue);
+    for comment in comments.given.iter().filter(|_| with_comments) {
+        let file = save::check(&comment_file(file, comment)?)?;
         texts.push(to_save(origin(comment), file, wiki_of(comment), &names));
     }
     if texts.is_empty() {
@@ -591,7 +589,7 @@ pub fn save(
     if description.is_none() {
         out += &format!("Description: -, so {} was not made\n", file.display());
     }
-    let missing = total.saturating_sub(comments.len() as u64);
+    let (total, missing) = (comments.total, comments.missing());
     let note = match (with_comments, total) {
         (_, 0) => String::new(),
         (false, _) => ", not saved without --with-comments".to_owned(),
@@ -652,41 +650,36 @@ pub fn name(issue: &Value) -> String {
 /// The issue, and its description as it is, for a change of it.
 pub fn old_issue(client: &Client<'_>, key: &str) -> Result<(Value, Old), Failure> {
     let issue = show(client, key)?;
-    let (loss, users) = held(&issue, description(&issue));
     let old = Old {
         name: name(&issue),
         url: client.url(&["browse", key]),
         body: description(&issue).to_owned(),
         format: change::WIKI,
-        loss,
-        removed: None,
-        broken_links: BTreeSet::new(),
-        users,
     };
     Ok((issue, old))
 }
 
 /// What goes with an issue that is deleted.
 pub fn goes_with(issue: &Value) -> String {
-    format!("Comments that go with it: {}, attachments: {}", comments(issue).1, attachments(issue).len())
+    format!("Comments that go with it: {}, attachments: {}", comments(issue).total, attachments(issue).len())
 }
 
 /// The attachments of the issue and all its texts.
 pub fn contents(client: &Client<'_>, issue: &Value) -> Result<Contents, Failure> {
-    let incomplete = |given: usize, total: u64, what: &str| {
-        let problem = format!("the server gave {given} of {total} {what} of the issue");
+    let incomplete = |Listed { given, total }: Listed<'_>, what: &str| {
+        let problem = format!("the server gave {} of {total} {what} of the issue", given.len());
         let message = format!("{problem}, so it is not known which images are unused; nothing was changed");
         Failure::new(Failure::OTHER, message)
     };
-    let (shown, total) = comments(issue);
-    if (shown.len() as u64) < total {
-        return Err(incomplete(shown.len(), total, "comments"));
+    let comments = comments(issue);
+    if comments.missing() > 0 {
+        return Err(incomplete(comments, "comments"));
     }
     let attachment = |attachment: &Value| {
         let id = attachment["id"].as_str()?;
         Some(Attachment { url: attachment_url(client.base, id), name: attachment["filename"].as_str()?.to_owned() })
     };
-    let mut texts: Vec<_> = shown.iter().map(|comment| wiki_of(comment).to_owned()).collect();
+    let mut texts: Vec<_> = comments.given.iter().map(|comment| wiki_of(comment).to_owned()).collect();
     texts.push(description(issue).to_owned());
     // Any other field can have a text that shows an image too.
     let mut others = issue["fields"].clone();
@@ -694,13 +687,11 @@ pub fn contents(client: &Client<'_>, issue: &Value) -> Result<Contents, Failure>
         others[id].take();
     }
     // An issue has its first 20 work logs only.
-    let logs = |found: &Value| (found["worklogs"].as_array().map_or(0, Vec::len), found["total"].as_u64().unwrap_or(0));
-    let (given, total) = logs(&others["worklog"]);
-    if (given as u64) < total {
+    if worklog::entries(&others["worklog"]).missing() > 0 {
         others["worklog"] = worklog::get(client, &text(&issue["key"]))?;
-        let (given, total) = logs(&others["worklog"]);
-        if (given as u64) < total {
-            return Err(incomplete(given, total, "work logs"));
+        let logs = worklog::entries(&others["worklog"]);
+        if logs.missing() > 0 {
+            return Err(incomplete(logs, "work logs"));
         }
     }
     texts.push(others.to_string());
@@ -718,29 +709,25 @@ pub fn comment_url(base: &Url, key: &str, id: &str) -> Url {
 /// The issue, and a comment on it as it is, for a change of that.
 pub fn old_comment(client: &Client<'_>, key: &str, id: &str) -> Result<(Value, Old), Failure> {
     let issue = show(client, key)?;
-    let body = match comments(&issue).0.iter().find(|comment| comment["id"] == id) {
+    let body = match comments(&issue).given.iter().find(|comment| comment["id"] == id) {
         Some(comment) => wiki_of(comment).to_owned(),
         // The issue has all that the user can see, so this answer says what is wrong.
         None => wiki_of(&show_comment(client, key, id)?).to_owned(),
     };
-    let (loss, users) = held(&issue, &body);
     let old = Old {
         name: format!("comment {id} on {key}"),
         url: comment_link(client.base, key, id),
-        loss,
-        removed: None,
-        broken_links: BTreeSet::new(),
-        users,
         body,
         format: change::WIKI,
     };
     Ok((issue, old))
 }
 
-/// What Markdown cannot hold of `wiki`, a text of the issue, and who it mentions.
-fn held(issue: &Value, wiki: &str) -> (Option<String>, BTreeSet<String>) {
-    let markdown = wiki_to_markdown(wiki, &attachment_names(issue), &|_| None, &theme::MARKUP);
-    ((!markdown.lost.is_empty()).then(|| markdown.lost.to_string()), markdown.users)
+/// What it changes if `body` takes the place of `wiki`, a text of the issue. Nothing of that text stays.
+pub fn changed(issue: &Value, wiki: &str, mut body: Body) -> Changed {
+    let old = wiki_to_markdown(wiki, &attachment_names(issue), &|_| None, &theme::MARKUP);
+    body.users.retain(|user| !old.users.contains(user));
+    Changed { body, lost: old.lost, removed: Lost::default(), broken_links: BTreeSet::new() }
 }
 
 /// Refuses if the server lacks one of the users that a text is to mention: it would take the text and tell nobody.
@@ -791,14 +778,21 @@ pub fn update(base: &Url, key: &str, description: &str) -> Request {
     Request::put(issue_url(base, key), json!({"fields": {"description": description}}))
 }
 
+/// What the API of the boards can put an issue in.
+#[derive(Clone, Copy, PartialEq)]
+pub enum OnBoard {
+    Sprint,
+    Epic,
+}
+
 /// Moves the issue `key` to the sprint or the epic `place`. With null it goes to the backlog, or out of its epic. `key` must
 /// be as the server gives it.
-pub fn by_board(base: &Url, key: &str, is_epic: bool, place: &Value) -> Request {
+pub fn by_board(base: &Url, key: &str, kind: OnBoard, place: &Value) -> Request {
     let place = plain(place);
-    let place = match (is_epic, &place) {
-        (true, epic) => vec!["epic", epic.as_deref().unwrap_or("none")],
-        (false, Some(sprint)) => vec!["sprint", sprint],
-        (false, None) => vec!["backlog"],
+    let place = match (kind, &place) {
+        (OnBoard::Epic, epic) => vec!["epic", epic.as_deref().unwrap_or("none")],
+        (OnBoard::Sprint, Some(sprint)) => vec!["sprint", sprint],
+        (OnBoard::Sprint, None) => vec!["backlog"],
     };
     let url = below(base, &[&["rest", "agile", "1.0"], &place[..], &["issue"]].concat());
     Request::act(url, json!({"issues": [key]}), Value::is_null)
@@ -859,90 +853,4 @@ fn comment_link(base: &Url, key: &str, id: &str) -> Url {
 /// A text in wiki markup. `None` if the field is empty.
 fn wiki(value: &Value) -> Option<&str> {
     value.as_str().filter(|text| !text.trim().is_empty())
-}
-
-/// Fields with a time in seconds. The history has it as a text.
-const TIMES: [&str; 6] = [
-    "timeoriginalestimate",
-    "timeestimate",
-    "timespent",
-    "aggregatetimeoriginalestimate",
-    "aggregatetimeestimate",
-    "aggregatetimespent",
-];
-
-/// `plain` for the field `id`, which can be a time.
-pub fn field_text(id: &str, value: &Value) -> Option<String> {
-    let time = TIMES.contains(&id).then(|| hours(value)).flatten();
-    time.or_else(|| plain(value))
-}
-
-/// A number of seconds in hours and minutes. It has no days, as the server decides how many hours one has.
-pub fn hours(seconds: &Value) -> Option<String> {
-    let seconds = seconds.as_u64().or_else(|| seconds.as_str()?.parse().ok())?;
-    let parts = [(seconds / 3600, "h"), (seconds / 60 % 60, "m"), (seconds % 60, "s")];
-    let parts: Vec<_> = parts.iter().filter(|(n, _)| *n > 0).map(|(n, unit)| format!("{n}{unit}")).collect();
-    Some(if parts.is_empty() { "0m".to_owned() } else { parts.join(" ") })
-}
-
-/// A field value as one would read it, in one line. `None` if the field is empty.
-pub fn plain(value: &Value) -> Option<String> {
-    let shown = match value {
-        Value::Null => None,
-        Value::String(text) if text.starts_with(SPRINT) => Some(sprint(text).unwrap_or_else(|| text.clone())),
-        Value::String(text) => Some(text.trim_end().to_owned()).filter(|text| !text.is_empty()),
-        Value::Array(items) => {
-            Some(items.iter().filter_map(plain).collect::<Vec<_>>().join(", ")).filter(|text| !text.is_empty())
-        }
-        Value::Object(_) => Some(object(value).unwrap_or_else(|| "(only in --json)".to_owned())),
-        other => Some(other.to_string()),
-    };
-    shown.map(|text| one_line(&text))
-}
-
-/// Jira sends a sprint as the text that Java makes of the object.
-const SPRINT: &str = "com.atlassian.greenhopper.service.sprint.Sprint@";
-
-fn sprint(text: &str) -> Option<String> {
-    let (_, parts) = text.split_once('[')?;
-    // Jira 9.12 starts with the id and has the goal, which can be any text, after the name. Jira 10.3 sorts the parts, so
-    // that the goal comes before the name.
-    let (name, state) = if parts.starts_with("id=") {
-        let (_, rest) = parts.split_once(",state=")?;
-        let (state, rest) = rest.split_once(",name=")?;
-        (rest.split_once(",startDate=")?.0, state)
-    } else {
-        let (rest, state) = parts.rsplit_once(",state=")?;
-        let (_, name) = rest.rsplit_once(",name=")?;
-        (name.rsplit_once(",rapidViewId=")?.0, state.split_once(',')?.0)
-    };
-    Some(format!("{name} ({state})"))
-}
-
-fn object(value: &Value) -> Option<String> {
-    let text = |name: &str| value[name].as_str();
-    for (direction, issue) in [("outward", "outwardIssue"), ("inward", "inwardIssue")] {
-        if value[issue].is_object() {
-            return Some(format!("{} {}", value["type"][direction].as_str()?, object(&value[issue])?));
-        }
-    }
-    if let Some(url) = value["object"]["url"].as_str() {
-        let title = value["object"]["title"].as_str().filter(|title| *title != url);
-        let before: String = [text("relationship"), title].iter().flatten().map(|part| format!("{part} ")).collect();
-        return Some(format!("{before}<{url}>"));
-    }
-    if value["watchers"].is_array() {
-        return Some(or_dash(&value["watchers"]));
-    }
-    if let Some(shown) = text("displayName") {
-        return Some(text("name").map_or(shown.to_owned(), |name| format!("{shown} ({name})")));
-    }
-    if let (Some(key), Some(summary)) = (text("key"), value["fields"]["summary"].as_str()) {
-        let status = value["fields"]["status"]["name"].as_str().map_or(String::new(), |status| format!(" ({status})"));
-        return Some(format!("{key} {summary}{status}"));
-    }
-    if let (Some(parent), Some(child)) = (text("value"), value["child"]["value"].as_str()) {
-        return Some(format!("{parent} > {child}"));
-    }
-    ["name", "value", "filename"].iter().find_map(|name| text(name)).map(str::to_owned)
 }

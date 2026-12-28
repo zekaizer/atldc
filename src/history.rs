@@ -3,7 +3,7 @@
 use serde_json::Value;
 
 use crate::http::{Client, Failure};
-use crate::jira::{self, field_text, or_dash, plain, text};
+use crate::jira::{self, Listed, field_text, or_dash, plain, text};
 use crate::parts::{LONGEST_VALUE, Long, cut};
 
 /// Characters that two long values have in common and that are shown before the first difference.
@@ -17,19 +17,17 @@ pub fn get(client: &Client<'_>, key: &str) -> Result<Value, Failure> {
 
 /// A line for each changed field.
 pub fn show(client: &Client<'_>, issue: &Value) -> Long {
-    let (changelog, fields) = (&issue["changelog"], &issue["fields"]);
-    let entries = changelog["histories"].as_array().map_or(&[][..], Vec::as_slice);
+    let (entries, fields) = (Listed::of(&issue["changelog"], "histories"), &issue["fields"]);
     let mut head = jira::head(client, issue);
     head += "Changes, the newest first. Texts are in Jira wiki markup, and long ones are cut; --json has all\n";
-    let (given, total) = (entries.len(), changelog["total"].as_u64().unwrap_or_default());
-    if (given as u64) < total {
-        head += &format!("The server gave only {given} of {total} entries\n");
+    if entries.missing() > 0 {
+        head += &format!("The server gave only {} of {} entries\n", entries.given.len(), entries.total);
     }
     head += "WHEN | WHO | CHANGE\n";
     let line = |at: &Value, who: &Value, what: &str| format!("{} | {} | {what}\n", text(at), or_dash(who));
     let mut body = String::new();
     // Jira gives the oldest first.
-    for entry in entries.iter().rev() {
+    for entry in entries.given.iter().rev() {
         let items = entry["items"].as_array().into_iter().flatten();
         // Jira writes this one for a new work log too, with the id as the old value, as if it were gone.
         for item in items.filter(|item| item["field"] != "WorklogId") {

@@ -1,5 +1,7 @@
 //! Reads Markdown into the model. No other file knows the parser.
 
+mod cut;
+
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::mem::take;
 use std::rc::Rc;
@@ -14,11 +16,14 @@ use comrak::{Anchorizer, Arena, Options, ResolvedReference, parse_document};
 use quick_xml::escape::{resolve_html5_entity, unescape_with};
 use quick_xml::events::attributes::Attributes;
 
-use crate::model::{Align, Block, Cell, Inline, Kind, Macro, Source, Style, Target, Task, is_name, pixels, plain};
-use crate::raster::has_image_ending;
-use crate::svg::{Cut, Drawing, Start, cut, is_hash, is_in_stem, percent_decoded};
+use crate::model::{
+    Align, Block, Cell, Inline, Kind, Macro, Source, Style, Target, Task, at_anchors, is_name, pixels, plain,
+};
+use crate::raster::{Format, has_image_ending};
+use crate::svg::{Drawing, is_hash, is_in_stem, percent_decoded};
 use crate::theme::Images;
 use crate::{CodeBlock, Draw, Image, Lost};
+use cut::{Cut, Start, cut};
 
 const LEVELS: usize = 200;
 
@@ -81,8 +86,16 @@ pub struct Parsed {
     pub missing: BTreeSet<String>,
 }
 
-/// By name: an anchor, or what a heading says and how many earlier headings say the same.
-type Targets = HashMap<String, Option<(String, usize)>>;
+type Targets = HashMap<String, Goal>;
+
+/// What a link goes to by a name.
+#[derive(Clone)]
+enum Goal {
+    /// An anchor of this name.
+    Anchor,
+    /// As in `Target::Heading`.
+    Heading { text: String, earlier: usize },
+}
 
 /// As `parse`. An image that is attached already stays the attachment that it is: one that the text shows by a path, as a
 /// saved text does, and one that is drawn from the same code block. A link of the old text stays without its target.
@@ -129,48 +142,20 @@ pub fn parse_with(
     }
     let lines: Vec<_> = source.split('\n').collect();
     let line_numbers = line_numbers(&lines, &mark, &cuts);
-    let mut first = Parser {
-        lines,
-        line_numbers,
-        mark,
-        sign: sign.clone(),
-        cuts,
-        files: Files(file),
-        draw: Drawer(draw),
-        limits,
-        present,
-        ..Parser::default()
+    let link = |node: Node<'_>| match &node.data().value {
+        NodeValue::Link(link) | NodeValue::Image(link) => link.url.strip_prefix('#').map(str::to_owned),
+        _ => None,
     };
-    for node in root.descendants() {
-        if let NodeValue::Link(link) | NodeValue::Image(link) = &node.data().value {
-            first.linked.extend(link.url.strip_prefix('#').map(str::to_owned));
-        }
-    }
+    let linked = root.descendants().filter_map(link).collect();
+    let input = Input { lines, line_numbers, linked, mark, sign: sign.clone(), cuts, file, draw, limits, present };
     // A link can go to a heading below it, so the first reading finds the targets for the second.
+    let mut first = Parser::new(&input);
     first.document(root);
     if first.too_deep {
         return too_deep();
     }
-    let Parser { lines, line_numbers, linked, found: targets, mark, sign, cuts, files, drawings, draw, drawn, .. } =
-        first;
-    let references = references(root);
-    let mut parser = Parser {
-        lines,
-        line_numbers,
-        references,
-        linked,
-        targets,
-        mark,
-        sign,
-        cuts,
-        files,
-        drawings,
-        draw,
-        drawn,
-        limits,
-        present,
-        ..Parser::default()
-    };
+    let Parser { found: targets, drawings, drawn, .. } = first;
+    let mut parser = Parser { references: references(root), targets, drawings, drawn, ..Parser::new(&input) };
     let (blocks, lost) = parser.document(root);
     let Parser { images, diagrams, targets, missing, .. } = parser;
     Ok(Parsed { blocks, lost, images, diagrams, targets, missing })
@@ -808,31 +793,30 @@ fn line_numbers(lines: &[&str], mark: &str, cuts: &[Cut]) -> Vec<usize> {
     lines.iter().scan(1, next).collect()
 }
 
-struct Files<'s>(&'s dyn Fn(&str) -> Option<Vec<u8>>);
-
-impl Default for Files<'_> {
-    fn default() -> Self {
-        Files(&|_| None)
-    }
-}
-
-struct Drawer<'s>(Draw<'s>);
-
-impl Default for Drawer<'_> {
-    fn default() -> Self {
-        Drawer(&|_| None)
-    }
-}
-
-#[derive(Default)]
-struct Parser<'s> {
+/// What each reading of a text starts from.
+struct Input<'s> {
     lines: Vec<&'s str>,
     /// Where each of `lines` starts in the text before `cut`, from 1.
     line_numbers: Vec<usize>,
-    /// The labels of links whose definition was not read yet.
-    references: HashSet<String>,
     /// What the links into the text name.
     linked: HashSet<String>,
+    /// As `free_mark` gives it.
+    mark: String,
+    /// As `free_sign` gives it. It also begins the URL of a link that is a mention.
+    sign: String,
+    cuts: Vec<Cut>,
+    file: &'s dyn Fn(&str) -> Option<Vec<u8>>,
+    draw: Draw<'s>,
+    /// Of the images without a width.
+    limits: Option<Images>,
+    present: Option<Present<'s>>,
+}
+
+/// One reading of a text.
+struct Parser<'s> {
+    input: &'s Input<'s>,
+    /// The labels of links whose definition was not read yet.
+    references: HashSet<String>,
     targets: Targets,
     /// The targets that this reading found.
     found: Targets,
@@ -843,24 +827,14 @@ struct Parser<'s> {
     /// The numbers of the footnotes, and their names in this order.
     numbers: HashMap<String, usize>,
     names: Vec<String>,
-    /// As `free_mark` gives it.
-    mark: String,
-    /// As `free_sign` gives it. It also begins the URL of a link that is a mention.
-    sign: String,
-    cuts: Vec<Cut>,
     /// The cuts whose source is back in the text.
     restored: HashSet<usize>,
-    files: Files<'s>,
     /// The images in files and URLs, by path or URL. An error is what is lost instead.
     drawings: HashMap<String, Result<Rc<Drawing>, String>>,
-    draw: Drawer<'s>,
-    /// Of the images without a width.
-    limits: Option<Images>,
     /// What `draw` made of each code block.
     drawn: HashMap<CodeBlock, Option<Result<Rc<Drawing>, String>>>,
     /// The names of the images of code blocks.
     diagrams: HashMap<String, CodeBlock>,
-    present: Option<Present<'s>>,
     images: Vec<Image>,
     /// The names of `images` by the hash of the content.
     image_names: HashMap<u64, String>,
@@ -873,7 +847,31 @@ struct Parser<'s> {
     lost_of: Option<Vec<Lost>>,
 }
 
-impl Parser<'_> {
+impl<'s> Parser<'s> {
+    fn new(input: &'s Input<'s>) -> Self {
+        Parser {
+            input,
+            references: HashSet::new(),
+            targets: Targets::new(),
+            found: Targets::new(),
+            missing: BTreeSet::new(),
+            headings: HashMap::new(),
+            slugs: Anchorizer::new(),
+            numbers: HashMap::new(),
+            names: Vec::new(),
+            restored: HashSet::new(),
+            drawings: HashMap::new(),
+            drawn: HashMap::new(),
+            diagrams: HashMap::new(),
+            images: Vec::new(),
+            image_names: HashMap::new(),
+            depth: 0,
+            too_deep: false,
+            lost: Lost::default(),
+            lost_of: None,
+        }
+    }
+
     /// The blocks, and what is lost of each.
     fn document(&mut self, root: Node<'_>) -> (Vec<Block>, Vec<Lost>) {
         self.lost_of = Some(Vec::new());
@@ -950,7 +948,7 @@ impl Parser<'_> {
                 Piece::Text(text) => self.html_text(text, content),
                 Piece::Lost(what) => self.lost.add(what),
                 Piece::Mark(mark) => match self.cut(mark) {
-                    Some(drawing) => self.cut_out(&drawing, content),
+                    Some(drawing) => self.cut_out(drawing, content),
                     None => self.html_text(&format!("<{mark}>"), content),
                 },
                 Piece::Single(tag) if tag.name == "br" => {
@@ -981,16 +979,10 @@ impl Parser<'_> {
     /// Whether this took what is inside. If not, only the tags are lost.
     fn element(&mut self, tag: &Tag, inside: &[Piece<'_>], place: Place, content: &mut Content) -> bool {
         let lost = format!("<{}>", tag.name);
-        let style = match tag.name {
-            "b" | "strong" => Some(Style::Strong),
-            "i" | "em" => Some(Style::Emphasis),
-            "s" | "strike" | "del" => Some(Style::Deleted),
-            "u" | "ins" => Some(Style::Underlined),
-            "sub" => Some(Style::Subscript),
-            "sup" => Some(Style::Superscript),
-            "small" => Some(Style::Small),
-            "mark" => Some(Style::Marked),
-            "code" | "kbd" | "samp" | "tt" => None,
+        let style = Style::of_tag(tag.name);
+        match tag.name {
+            _ if style.is_some() => {}
+            "code" | "kbd" | "samp" | "tt" => {}
             "details" if place != Place::Line => {
                 self.attributes(tag);
                 content.end_line(place);
@@ -1005,7 +997,7 @@ impl Parser<'_> {
                 self.lost.add(&lost);
                 return false;
             }
-        };
+        }
         content.settle();
         let (blocks, start) = (content.blocks.len(), content.line.len());
         self.read(inside, place, content);
@@ -1102,7 +1094,7 @@ impl Parser<'_> {
                     meant(label).into_iter().for_each(|inline| content.push(inline));
                     done = start + "[]".len() + label.len();
                 } else if let Some(name) = macro_name(&line[start + 1..]) {
-                    self.lost.add(&format!("macro {name}"));
+                    self.lost.add_macro(name);
                 }
             }
             self.text(&line[done..], content);
@@ -1156,7 +1148,7 @@ impl Parser<'_> {
     fn heading(&mut self, text: &str) {
         let earlier = self.headings.entry(text.to_owned()).or_default();
         for name in [self.slugs.anchorize(text), text.to_owned()] {
-            self.found.entry(name).or_insert_with(|| Some((text.to_owned(), *earlier)));
+            self.found.entry(name).or_insert_with(|| Goal::Heading { text: text.to_owned(), earlier: *earlier });
         }
         *earlier += 1;
     }
@@ -1175,11 +1167,12 @@ impl Parser<'_> {
         }
         let drawn = self.drawn.get(&block).cloned().unwrap_or_else(|| {
             let drawing = |svg: String| Drawing::of_code(&svg, &block, &stem(&language)).map(Rc::new);
-            let attached = self.present.and_then(|present| present.diagrams.iter().find(|(known, _)| *known == block));
+            let attached =
+                self.input.present.and_then(|present| present.diagrams.iter().find(|(known, _)| *known == block));
             let drawn = match attached {
                 Some((_, drawing)) => Some(Ok(Rc::clone(drawing))),
                 None => {
-                    let drawn = (self.draw.0)(&block);
+                    let drawn = (self.input.draw)(&block);
                     drawn.map(|svg| drawing(svg?).ok_or_else(|| "broken SVG".to_owned()))
                 }
             };
@@ -1189,7 +1182,7 @@ impl Parser<'_> {
         match drawn {
             Some(Ok(drawing)) => return Ok((drawing, block)),
             Some(Err(problem)) => {
-                let line = self.line_numbers.get(line - 1).copied().unwrap_or_default();
+                let line = self.input.line_numbers.get(line - 1).copied().unwrap_or_default();
                 self.lost.add(&format!("{language} block at line {line} not drawn: {problem}"));
             }
             None => {}
@@ -1200,7 +1193,8 @@ impl Parser<'_> {
 
     fn callout(&mut self, node: Node<'_>, callout: &NodeCallout) -> Block {
         let start = node.data().sourcepos.start;
-        let source = self.lines.get(start.line - 1).and_then(|line| line.get(start.column - 1..)).unwrap_or_default();
+        let source =
+            self.input.lines.get(start.line - 1).and_then(|line| line.get(start.column - 1..)).unwrap_or_default();
         let source = source.trim_start_matches(['>', ' ']);
         let end = source.find(']').map_or(0, |end| end + 1) + usize::from(callout.fold != CalloutFold::None);
         let (sign, after) = source.split_at_checked(end).unwrap_or((source, ""));
@@ -1276,7 +1270,7 @@ impl Parser<'_> {
             let mut body = self.blocks(item, if tight { Place::Tight } else { Place::Loose });
             if let Some(done) = done.take_if(|_| ordered) {
                 self.lost.add("checkbox");
-                let sign = Inline::Text(if done { "☑ " } else { "☐ " }.to_owned());
+                let sign = Inline::Text(Task::sign(done).to_owned());
                 match body.first_mut() {
                     Some(Block::Paragraph(line) | Block::Plain(line)) if !self.is_diagram(line) => line.insert(0, sign),
                     _ => body.insert(0, Block::Plain(vec![sign])),
@@ -1317,7 +1311,7 @@ impl Parser<'_> {
     /// How many cells the text has for a row. The parser drops those that have no column.
     fn cells(&self, row: Node<'_>) -> usize {
         let place = row.data().sourcepos;
-        let line = self.lines.get(place.start.line - 1).map_or("", |line| line.trim_end()).as_bytes();
+        let line = self.input.lines.get(place.start.line - 1).map_or("", |line| line.trim_end()).as_bytes();
         let line = line.get(place.start.column - 1..).unwrap_or_default();
         // A backslash escapes the next character only, so the `|` in `\\|` ends a cell.
         let (mut pipes, mut is_pipe, mut is_escaped) = (0, false, false);
@@ -1346,7 +1340,7 @@ impl Parser<'_> {
                 content.push(Inline::Text("~".to_owned()));
             }
             value @ (NodeValue::Link(link) | NodeValue::Image(link))
-                if let Some(label) = link.url.strip_prefix(&self.sign) =>
+                if let Some(label) = link.url.strip_prefix(&self.input.sign) =>
             {
                 if matches!(value, NodeValue::Image(_)) {
                     content.push(Inline::Text("!".to_owned()));
@@ -1361,7 +1355,7 @@ impl Parser<'_> {
                         self.lost.add("link title");
                     }
                 }
-                self.cut_out(&drawing, content);
+                self.cut_out(drawing, content);
             }
             NodeValue::Link(link) => self.link(node, link, content),
             NodeValue::Image(link) => self.image(node, link, content),
@@ -1427,7 +1421,7 @@ impl Parser<'_> {
                     found.push(Inline::Text(format!("[~{name}]")));
                 }
                 Inline::Macro(shown) => {
-                    self.lost.add(&format!("macro {}", shown.name));
+                    self.lost.add_macro(&shown.name);
                     found.push(Inline::Text(shown.to_string()));
                 }
                 Inline::Styled(style, line) => found.push(Inline::Styled(style, self.unlinked(line))),
@@ -1464,26 +1458,26 @@ impl Parser<'_> {
         let without_space = |text: &str| text.split_whitespace().collect::<String>();
         let find = |targets: &Targets| {
             let is_alike = |(text, _): &(&String, _)| without_space(text) == without_space(name);
-            let alike = || targets.iter().filter(is_alike).min_by_key(|(text, _)| *text).map(|(_, target)| target);
-            let alike = || self.present.and_then(|_| alike());
+            let alike = || targets.iter().filter(is_alike).min_by_key(|(text, _)| *text).map(|(_, goal)| goal);
+            let alike = || self.input.present.and_then(|_| alike());
             targets.get(name).or_else(alike).cloned()
         };
-        let to = |target: Option<(String, usize)>| match target {
-            Some((text, earlier)) => (Target::Heading { text: text.clone(), earlier }, text),
-            None => (Target::Anchor(name.to_owned()), name.to_owned()),
+        let to = |goal: Goal| match goal {
+            Goal::Heading { text, earlier } => (Target::Heading { text: text.clone(), earlier }, text),
+            Goal::Anchor => (Target::Anchor(name.to_owned()), name.to_owned()),
         };
-        let old = self.present.and_then(|present| present.old);
+        let old = self.input.present.and_then(|present| present.old);
         let went_nowhere = old.is_some_and(|old| old.missing.contains(raw));
-        let is_itself = self.present.is_some_and(|present| present.old.is_none());
+        let is_itself = self.input.present.is_some_and(|present| present.old.is_none());
         let known = find(&self.targets);
         let is_missing = known.is_none();
-        let goes_there = |target: &Option<(String, usize)>| match target {
-            Some((text, earlier)) => *earlier == 0 && without_space(text) == without_space(raw),
-            None => true,
+        let goes_there = |goal: &Goal| match goal {
+            Goal::Heading { text, earlier } => *earlier == 0 && without_space(text) == without_space(raw),
+            Goal::Anchor => true,
         };
         // A link that went nowhere stays as it is, also if there is now what it names.
-        if let Some(target) = known.filter(|target| !went_nowhere || !goes_there(target)) {
-            return Ok(to(target));
+        if let Some(goal) = known.filter(|goal| !went_nowhere || !goes_there(goal)) {
+            return Ok(to(goal));
         }
         if went_nowhere || is_itself {
             if is_missing {
@@ -1491,9 +1485,9 @@ impl Parser<'_> {
             }
             return Ok((Target::Anchor(raw.to_owned()), raw.to_owned()));
         }
-        let target = old.and_then(|old| find(&old.targets)).ok_or("link to a missing heading")?;
+        let goal = old.and_then(|old| find(&old.targets)).ok_or("link to a missing heading")?;
         self.missing.insert(name.to_owned());
-        Ok(to(target))
+        Ok(to(goal))
     }
 
     fn image(&mut self, node: Node<'_>, link: &NodeLink, content: &mut Content) {
@@ -1509,7 +1503,7 @@ impl Parser<'_> {
         }
         let from = match (self.drawing(url), self.attachment(url), scheme(url).as_deref()) {
             (Some(Ok(drawing)), ..) => {
-                width = width.or(drawing.width(self.limits));
+                width = width.or(drawing.width(self.input.limits));
                 Source::Attachment(self.attach(&drawing))
             }
             (_, Some(name), _) => Source::Attachment(name),
@@ -1532,9 +1526,9 @@ impl Parser<'_> {
 
     /// The attachment that a path stands for in a saved text. A file that has changed since is another image.
     fn attached_as(&self, url: &str) -> Option<String> {
-        let present = self.present?;
+        let present = self.input.present?;
         let path = image_path(url).filter(|path| present.names.contains(path))?;
-        (self.files.0)(&path).is_none_or(|content| (present.is_same)(&path, &content)).then_some(path)
+        (self.input.file)(&path).is_none_or(|content| (present.is_same)(&path, &content)).then_some(path)
     }
 
     /// The image that `url` has or names. `None` is a URL of another kind.
@@ -1545,7 +1539,7 @@ impl Parser<'_> {
             return Some(drawing.clone());
         }
         let drawing = match &path {
-            Some(path) => match (self.files.0)(path) {
+            Some(path) => match (self.input.file)(path) {
                 Some(content) => {
                     let lower = path.to_ascii_lowercase();
                     let is_drawio = lower.ends_with(".drawio.svg") || lower.ends_with(".drawio.png");
@@ -1553,9 +1547,7 @@ impl Parser<'_> {
                     let stem = stem(if is_drawio { &path[..path.len() - ".svg".len()] } else { path });
                     let mut drawing = Drawing::from_file(&content, &stem);
                     // draw.io and its extensions know a file with a diagram inside by this end of the name.
-                    if is_drawio
-                        && let Some(Drawing { name, media_type: "image/svg+xml" | "image/png", .. }) = &mut drawing
-                    {
+                    if is_drawio && let Some(Drawing { name, format: Format::Svg | Format::Png, .. }) = &mut drawing {
                         *name = name.replace('.', ".drawio.");
                     }
                     drawing.ok_or_else(|| format!("image {path} not readable as an image"))
@@ -1574,27 +1566,28 @@ impl Parser<'_> {
         for what in &drawing.lost {
             self.lost.add(what);
         }
-        if self.present.is_some_and(|present| present.diagrams.iter().any(|(_, known)| known.name == drawing.name)) {
+        let is_attached = |present: Present<'_>| present.diagrams.iter().any(|(_, known)| known.name == drawing.name);
+        if self.input.present.is_some_and(is_attached) {
             self.image_names.insert(drawing.hash, drawing.name.clone());
             return drawing.name.clone();
         }
         let images = &mut self.images;
         let name = self.image_names.entry(drawing.hash).or_insert_with(|| {
-            let Drawing { name, media_type, content, .. } = drawing;
-            images.push(Image { name: name.clone(), media_type: (*media_type).into(), content: content.clone() });
+            let Drawing { name, format, content, .. } = drawing;
+            images.push(Image { name: name.clone(), media_type: format.media_type().into(), content: content.clone() });
             drawing.name.clone()
         });
         name.clone()
     }
 
     /// The SVG that `cut` took from where `mark` is.
-    fn cut(&self, mark: &str) -> Option<Rc<Drawing>> {
-        let number: usize = mark.strip_prefix(&self.mark)?.strip_suffix(':')?.parse().ok()?;
-        self.cuts.get(number).map(|cut| Rc::clone(&cut.drawing))
+    fn cut(&self, mark: &str) -> Option<&'s Drawing> {
+        let number: usize = mark.strip_prefix(&self.input.mark)?.strip_suffix(':')?.parse().ok()?;
+        self.input.cuts.get(number).map(|cut| &cut.drawing)
     }
 
     fn cut_out(&mut self, drawing: &Drawing, content: &mut Content) {
-        let (alt, width) = (self.clean(&drawing.title), drawing.width(self.limits));
+        let (alt, width) = (self.clean(&drawing.title), drawing.width(self.input.limits));
         let from = Source::Attachment(self.attach(drawing));
         content.push(Inline::Image { from, alt, title: String::new(), width });
     }
@@ -1603,12 +1596,12 @@ impl Parser<'_> {
     ///
     /// The source of an SVG comes back once at most, as the text can have the mark as `svg&#58;0:0:` many times.
     fn restore(&mut self, text: &str) -> String {
-        let mut parts = text.split(&self.mark);
+        let mut parts = text.split(&self.input.mark);
         let mut restored = parts.next().unwrap_or_default().to_owned();
         for part in parts {
             let cut = part.split_once(':').and_then(|(number, rest)| {
                 let number = number.parse().ok().filter(|number| !self.restored.contains(number))?;
-                Some((number, self.cuts.get(number)?, rest))
+                Some((number, self.input.cuts.get(number)?, rest))
             });
             match cut {
                 Some((number, cut, mut rest)) => {
@@ -1619,7 +1612,7 @@ impl Parser<'_> {
                     restored.extend([&cut.source, rest]);
                     self.restored.insert(number);
                 }
-                None => restored.extend([&self.mark, part]),
+                None => restored.extend([&self.input.mark, part]),
             }
         }
         restored
@@ -1638,7 +1631,7 @@ impl Parser<'_> {
                     NodeValue::FootnoteReference(reference) => alt += &format!("[^{}]", reference.name),
                     NodeValue::Subscript => alt.push('~'),
                     value @ (NodeValue::Link(link) | NodeValue::Image(link))
-                        if let Some(label) = link.url.strip_prefix(&self.sign) =>
+                        if let Some(label) = link.url.strip_prefix(&self.input.sign) =>
                     {
                         alt += if matches!(value, NodeValue::Image(_)) { "!" } else { "" };
                         alt.extend(meant(label).map(|inline| plain(&[inline])));
@@ -1655,7 +1648,7 @@ impl Parser<'_> {
     /// The name of an attachment. What is new has none yet, so the file is missing there.
     fn attachment(&mut self, url: &str) -> Option<String> {
         let name = attachment(url)?.replace('\n', " ");
-        if self.present.is_none_or(|present| !present.names.contains(&name)) {
+        if self.input.present.is_none_or(|present| !present.names.contains(&name)) {
             self.lost.add(&format!("attachment {name}"));
         }
         Some(name)
@@ -1663,31 +1656,24 @@ impl Parser<'_> {
 
     /// `{#name}` is how the reader of page bodies writes an anchor.
     fn text(&mut self, text: &str, content: &mut Content) {
-        for label in text.split(&format!("[{}", self.sign)).skip(1) {
+        for label in text.split(&format!("[{}", self.input.sign)).skip(1) {
             match macro_name(label) {
-                Some(name) => self.lost.add(&format!("macro {name}")),
+                Some(name) => self.lost.add_macro(name),
                 None if label.starts_with('~') => self.lost.add("mention in a link"),
                 None => {}
             }
         }
         let text = self.clean(text).replace('\n', " ");
-        let mut parts = text.split("{#");
-        let mut line = parts.next().unwrap_or_default().to_owned();
-        for part in parts {
-            match part.split_once('}').filter(|(name, _)| self.linked.contains(*name)) {
-                Some((name, rest)) => {
-                    if !line.is_empty() {
-                        content.push(Inline::Text(line));
-                    }
-                    content.push(Inline::Anchor(name.to_owned()));
-                    self.found.insert(name.to_owned(), None);
-                    line = rest.to_owned();
-                }
-                None => line.extend(["{#", part]),
+        let (anchors, rest) = at_anchors(&text, |name| self.input.linked.contains(name));
+        for (before, name) in anchors {
+            if !before.is_empty() {
+                content.push(Inline::Text(before.to_owned()));
             }
+            content.push(Inline::Anchor(name.to_owned()));
+            self.found.insert(name.to_owned(), Goal::Anchor);
         }
-        if !line.is_empty() {
-            content.push(Inline::Text(line));
+        if !rest.is_empty() {
+            content.push(Inline::Text(rest.to_owned()));
         }
     }
 
@@ -1695,7 +1681,7 @@ impl Parser<'_> {
     fn clean(&mut self, text: &str) -> String {
         let restored;
         let mut text = text;
-        if !self.cuts.is_empty() && text.contains(&self.mark) {
+        if !self.input.cuts.is_empty() && text.contains(&self.input.mark) {
             restored = self.restore(text);
             text = &restored;
         }
@@ -1705,8 +1691,8 @@ impl Parser<'_> {
         for _ in text.chars().filter(|c| bad(*c)) {
             self.lost.add("control character");
         }
-        let (bracket, end) = (format!("{0}{0}\\", self.sign), format!("\\{}", self.sign));
-        text.replace(bad, "").replace(&bracket, "").replace(&end, "").replace(&self.sign, "")
+        let (bracket, end) = (format!("{0}{0}\\", self.input.sign), format!("\\{}", self.input.sign));
+        text.replace(bad, "").replace(&bracket, "").replace(&end, "").replace(&self.input.sign, "")
     }
 }
 

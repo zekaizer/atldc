@@ -10,6 +10,7 @@ use crate::NewMacro;
 use crate::model::{Inline, Macro, Source, is_name};
 use crate::origin::{Origin, Span};
 use crate::read::{MacroPlaces, ParameterPlace};
+use crate::sequence::common;
 use crate::storage::{Writer, escape};
 
 /// Two are equal if they say the same.
@@ -32,10 +33,13 @@ pub struct Shown<'a> {
     /// The key of each, and which of `tokens` its value has. What comes before the first key has an empty one.
     parameters: Vec<(String, Range<usize>)>,
     tokens: Vec<Token<'a>>,
-    /// As in `Token::text`.
-    text: String,
-    /// `None` is a text.
-    inline: Option<&'a Inline>,
+    form: Form<'a>,
+}
+
+enum Form<'a> {
+    Notation(&'a Inline),
+    /// All of it.
+    Text(String),
 }
 
 impl<'a> Shown<'a> {
@@ -47,7 +51,11 @@ impl<'a> Shown<'a> {
             (key.clone(), start..tokens.len())
         };
         let parameters = shown.parameters.iter().map(add).collect();
-        Shown { name: shown.name.clone(), parameters, tokens, text: "@".to_owned(), inline: Some(inline) }
+        Shown { name: shown.name.clone(), parameters, tokens, form: Form::Notation(inline) }
+    }
+
+    fn is_text(&self) -> bool {
+        matches!(self.form, Form::Text(_))
     }
 
     fn value(&self, key: &str) -> Option<&[Token<'a>]> {
@@ -60,8 +68,8 @@ impl Token<'_> {
     pub fn text(&self) -> &str {
         match self {
             Token::Word(text) | Token::Space(text) => text,
-            Token::Mention(_) => "@",
-            Token::Macro(shown) => &shown.text,
+            Token::Macro(Shown { form: Form::Text(text), .. }) => text,
+            Token::Mention(_) | Token::Macro(_) => "@",
             _ => "",
         }
     }
@@ -87,7 +95,7 @@ impl fmt::Debug for Token<'_> {
                 };
                 let mut parameters: Vec<_> = shown.parameters.iter().map(value).collect();
                 parameters.sort();
-                let kind = if shown.inline.is_some() { "macro" } else { "text of macro" };
+                let kind = if shown.is_text() { "text of macro" } else { "macro" };
                 write!(f, "{kind} {} {parameters:?}", shown.name)
             }
         }
@@ -116,7 +124,7 @@ fn with_macros(tokens: Vec<Token<'_>>) -> Vec<Token<'_>> {
         at = start + length;
         let tokens: Vec<_> = rest.by_ref().take(length).collect();
         let text = tokens.iter().map(Token::text).collect();
-        found.push(Token::Macro(Shown { name, parameters, tokens, text, inline: None }));
+        found.push(Token::Macro(Shown { name, parameters, tokens, form: Form::Text(text) }));
     }
     found.extend(rest);
     found
@@ -260,9 +268,9 @@ fn write(writer: &mut Writer<'_>, tokens: &[Token<'_>]) {
         match token {
             Token::Macro(shown) if open == 0 => {
                 writer.line(&[Inline::Text(take(&mut text))]);
-                match shown.inline {
-                    Some(inline) => writer.line(from_ref(inline)),
-                    None => write(writer, &shown.tokens),
+                match shown.form {
+                    Form::Notation(inline) => writer.line(from_ref(inline)),
+                    Form::Text(_) => write(writer, &shown.tokens),
                 }
             }
             Token::Word(more) | Token::Space(more) if open == 0 => text += more,
@@ -390,9 +398,6 @@ fn is_in_item(text: &str) -> bool {
     depth > 0
 }
 
-/// The numbers of the tokens that stay, in pairs.
-pub type Common<'a> = &'a dyn Fn(&[Token<'_>], &[Token<'_>]) -> Vec<(usize, usize)>;
-
 /// What takes the place of which pieces of `storage` to make `new` of the line `old`, which is at `origin`. `None` is a
 /// line where another change than one inside of a text is necessary.
 ///
@@ -402,7 +407,6 @@ pub fn changes(
     origin: &Origin,
     old: &[Inline],
     new: &[Inline],
-    common: Common<'_>,
     writer: &mut Writer<'_>,
 ) -> Option<Vec<(Range<usize>, String)>> {
     let (old, new) = (tokens(old), tokens(new));
@@ -456,11 +460,14 @@ pub fn changes(
         let start = found.get(before[i]).and_then(|letter| letter.start);
         start.is_some_and(|start| storage[start..].starts_with("<ac:"))
     };
-    let mut pairs = with_names(common(&old, &new), &old, &new, is_macro);
+    let keys = |tokens: &[Token<'_>]| tokens.iter().map(|token| format!("{token:?}")).collect::<Vec<_>>();
+    let (old_keys, new_keys) = (keys(&old), keys(&new));
+    let pairs = common(old.len(), new.len(), |i, j| old_keys[i] == new_keys[j]);
+    let mut pairs = with_names(pairs, &old, &new, is_macro);
     let mut written = Vec::new();
     for (i, j) in &pairs {
         if let (Token::Macro(was), Token::Macro(is)) = (&old[*i], &new[*j])
-            && format!("{:?}", old[*i]) != format!("{:?}", new[*j])
+            && old_keys[*i] != new_keys[*j]
         {
             let place = found[before[*i]].start?..found[before[*i + 1] - 1].end?;
             written.extend(parameters(storage, place, was, is, writer)?);
@@ -490,9 +497,8 @@ pub fn changes(
             {
                 change = Some((place, come.clone()));
             }
-            let last = if gone.is_empty() { &new[come.end - 1] } else { &old[gone.end - 1] };
-            let is_same = |token: &Token<'_>| format!("{token:?}") == format!("{last:?}");
-            if gone.start == least || !gone.is_empty() && !come.is_empty() || !is_same(&old[gone.start - 1]) {
+            let last = if gone.is_empty() { &new_keys[come.end - 1] } else { &old_keys[gone.end - 1] };
+            if gone.start == least || !gone.is_empty() && !come.is_empty() || old_keys[gone.start - 1] != *last {
                 break;
             }
             (gone, come) = (gone.start - 1..gone.end - 1, come.start - 1..come.end - 1);
@@ -542,7 +548,7 @@ fn with_names(
             let Token::Macro(is) = token else { continue };
             let is_same = |at: &usize| {
                 matches!(&old[*at], Token::Macro(was) if was.name == is.name
-                    && (is.inline.is_some() || was.inline.is_none()))
+                    && (!is.is_text() || was.is_text()))
                     && is_macro(*at)
             };
             if let Some(was) = (next_old..i).find(is_same) {
@@ -582,10 +588,10 @@ fn parameters(
         let known = stored.parameters.iter().find(|known| known.key == *key);
         let value = &new.tokens[value.clone()];
         let text: String = value.iter().map(Token::text).collect();
-        let is_same = match new.inline {
-            Some(_) => known.is_some_and(|known| known.text.as_ref() == Some(&text)),
+        let is_same = match new.form {
+            Form::Notation(_) => known.is_some_and(|known| known.text.as_ref() == Some(&text)),
             // The text of a value that the notation cannot have can differ from what is stored.
-            None => old.value(key).is_some_and(|old| format!("{old:?}") == format!("{value:?}")),
+            Form::Text(_) => old.value(key).is_some_and(|old| format!("{old:?}") == format!("{value:?}")),
         };
         if !is_same {
             let is_text = |token: &Token<'_>| matches!(token, Token::Word(_) | Token::Space(_));

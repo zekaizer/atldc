@@ -4,7 +4,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::diagram::Diagrams;
 use crate::markdown::{
-    Line, Part, Piece, Role, Shape, document, fence, heading_names, item, join, like_anchors, line, note, other_sign,
+    Item, Line, Part, Piece, Role, Shape, Sign, document, fence, heading_names, join, like_anchors, line, list, note,
     quote, table,
 };
 use crate::model::{Block, Cell, Inline, Source, Target, Task, lines, plain};
@@ -92,15 +92,12 @@ impl Writer<'_> {
                 (Shape::Quote, quote(&format!("[!{}]{title}\n{body}", kind.name())))
             }
             Block::List { ordered, items } => {
-                let items = items.iter().map(|item| (String::new(), self.blocks(item, Role::Item)));
-                return add_list(parts, *ordered, items.collect());
+                let items = items.iter().map(|item| Item { is_done: None, parts: self.blocks(item, Role::Item) });
+                return parts.push(list(Sign::after(parts, *ordered), 1, items.collect(), true));
             }
             Block::Tasks(tasks) => {
-                let task = |task: &Task| {
-                    let sign = if task.done { " [x]" } else { " [ ]" };
-                    (sign.to_owned(), self.blocks(&task.body, Role::Task))
-                };
-                return add_list(parts, false, tasks.iter().map(task).collect());
+                let task = |task: &Task| Item { is_done: Some(task.done), parts: self.blocks(&task.body, Role::Task) };
+                return parts.push(list(Sign::after(parts, false), 1, tasks.iter().map(task).collect(), true));
             }
             Block::Table { columns, header, rows } => {
                 let mut row = |row: &[Cell]| row.iter().map(|cell| self.line(cell, Role::Cell)).collect();
@@ -185,28 +182,6 @@ impl Writer<'_> {
             }
         }
     }
-}
-
-/// Each item is what follows the sign of the list in its marker, and its blocks.
-fn add_list(parts: &mut Vec<Part>, is_ordered: bool, items: Vec<(String, Vec<Part>)>) {
-    let mut sign = if is_ordered { '.' } else { '-' };
-    if let Some(Part { shape: Shape::List { sign: before, next, .. }, .. }) = parts.last()
-        && next.is_some() == is_ordered
-    {
-        sign = other_sign(*before);
-    }
-    let starts_with_text = matches!(items.first(), Some((_, item)) if matches!(item.first(), Some(Part { shape: Shape::Paragraph | Shape::Heading, .. })));
-    let shape = Shape::List {
-        sign,
-        next: is_ordered.then_some(items.len() as u64 + 1),
-        is_tight: true,
-        interrupts: starts_with_text,
-    };
-    let items = items.into_iter().zip(1..).map(|((task, blocks), number)| {
-        let marker = if is_ordered { format!("{number}{sign}") } else { format!("{sign}{task}") };
-        item(&marker, blocks, true)
-    });
-    parts.push(Part::new(shape, items.collect::<Vec<_>>().join("\n")));
 }
 
 #[cfg(test)]

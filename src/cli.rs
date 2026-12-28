@@ -5,7 +5,7 @@ use url::Url;
 
 use crate::fields::Entry;
 use crate::parts::Part;
-use crate::servers::{Call, Product};
+use crate::servers::{Access, Call, Product};
 use crate::worklog;
 
 /// Every command is written out in full. In a trial with a small model, "preview takes the same commands as write"
@@ -186,6 +186,8 @@ Exit codes: 0 done, 1 failed, 2 refused and nothing changed, 3 token not accepte
 refused by the server (403), 5 rate limit
 Servers are in ~/.config/atldc/config.toml, their tokens in .env beside it. write deletes only on a server that has
 allow_delete = true there.
+
+Made by Luke Lee
 ";
 
 /// Options exist only on the last word: a permission rule matches the start of the command line, so nothing may come
@@ -900,18 +902,18 @@ fn web_url(text: &str) -> Result<Url, &'static str> {
 }
 
 impl Cli {
-    pub fn call(&self) -> Call {
-        let (writes, (deletes, (product, target, common)), more) = match &self.grade {
-            Grade::Read(read) => (false, (false, read.parts()), Vec::new()),
-            Grade::Preview(change) => (false, (false, change.parts().1), change.more()),
-            Grade::Write(change) => (true, change.parts(), change.more()),
+    pub fn call(&self) -> Call<'_> {
+        let (access, (product, targets, common)) = match &self.grade {
+            Grade::Read(read) => (Access::Read, read.parts()),
+            Grade::Preview(change) => (Access::Read, change.parts().1),
+            Grade::Write(change) => change.parts(),
         };
-        let targets = target.into_iter().chain(more).cloned().collect();
-        Call { product, targets, server: common.server.clone(), writes, deletes, json: common.json }
+        Call { product, targets, server: common.server.as_ref(), access, json: common.json }
     }
 }
 
-type Parts<'a> = (Product, Option<&'a String>, &'a Common);
+/// The product, every issue or page that the command names, and its other options.
+type Parts<'a> = (Product, Vec<&'a String>, &'a Common);
 
 impl Read {
     fn parts(&self) -> Parts<'_> {
@@ -923,9 +925,9 @@ impl Read {
                 | ReadIssue::Attachment { issue, common, .. }
                 | ReadIssue::History { issue, common, .. }
                 | ReadIssue::Worklog { issue, common, .. },
-            ) => (Product::Jira, Some(issue), common),
+            ) => (Product::Jira, vec![issue], common),
             Read::Issue(ReadIssue::Search { common, .. } | ReadIssue::Fields { common, .. }) => {
-                (Product::Jira, None, common)
+                (Product::Jira, Vec::new(), common)
             }
             Read::Page(
                 ReadPage::Show { page, common, .. }
@@ -934,77 +936,68 @@ impl Read {
                 | ReadPage::Attachment { page, common, .. }
                 | ReadPage::Comments { page, common, .. }
                 | ReadPage::Comment { page, common, .. },
-            ) => (Product::Confluence, Some(page), common),
-            Read::Page(ReadPage::Search { common, .. }) => (Product::Confluence, None, common),
+            ) => (Product::Confluence, vec![page], common),
+            Read::Page(ReadPage::Search { common, .. }) => (Product::Confluence, Vec::new(), common),
         }
     }
 }
 
 impl Change {
-    /// The issues or pages that the command names after its first one.
-    fn more(&self) -> Vec<&String> {
-        match self {
-            Change::Issue(ChangeIssue::Transition { issue, .. } | ChangeIssue::Edit { issue, .. }) => {
-                issue.iter().skip(1).collect()
-            }
-            Change::Issue(ChangeIssue::Link { other, .. } | ChangeIssue::Unlink { other, .. }) => vec![other],
-            Change::Page(ChangePage::Move { parent, .. }) => vec![parent],
-            Change::Page(ChangePage::Copy { parent, .. }) => parent.iter().collect(),
-            Change::Issue(ChangeIssue::Rank { issue, place, .. }) => {
-                issue.iter().skip(1).chain(&place.before).chain(&place.after).collect()
-            }
-            _ => Vec::new(),
-        }
-    }
-
-    /// If the command deletes, and its parts.
-    fn parts(&self) -> (bool, Parts<'_>) {
+    /// What the command does under `write`, and its parts.
+    fn parts(&self) -> (Access, Parts<'_>) {
         match self {
             Change::Issue(ChangeIssue::Create { parent, common, .. }) => {
-                (false, (Product::Jira, parent.as_ref(), common))
+                (Access::Write, (Product::Jira, parent.iter().collect(), common))
             }
             Change::Issue(
                 ChangeIssue::Comment { issue, common, .. }
                 | ChangeIssue::LogWork { issue, common, .. }
                 | ChangeIssue::Update { issue, common, .. }
                 | ChangeIssue::Attach { issue, common, .. }
-                | ChangeIssue::Link { issue, common, .. }
-                | ChangeIssue::Unlink { issue, common, .. }
                 | ChangeIssue::LinkUrl { issue, common, .. }
                 | ChangeIssue::UnlinkUrl { issue, common, .. }
                 | ChangeIssue::UpdateComment { issue, common, .. },
-            ) => (false, (Product::Jira, Some(issue), common)),
+            ) => (Access::Write, (Product::Jira, vec![issue], common)),
             Change::Issue(
-                ChangeIssue::Transition { issue, common, .. }
-                | ChangeIssue::Edit { issue, common, .. }
-                | ChangeIssue::Rank { issue, common, .. },
-            ) => (false, (Product::Jira, issue.first(), common)),
+                ChangeIssue::Link { issue, other, common, .. } | ChangeIssue::Unlink { issue, other, common, .. },
+            ) => (Access::Write, (Product::Jira, vec![issue, other], common)),
+            Change::Issue(ChangeIssue::Transition { issue, common, .. } | ChangeIssue::Edit { issue, common, .. }) => {
+                (Access::Write, (Product::Jira, issue.iter().collect(), common))
+            }
+            Change::Issue(ChangeIssue::Rank { issue, place, common }) => {
+                let targets = issue.iter().chain(&place.before).chain(&place.after).collect();
+                (Access::Write, (Product::Jira, targets, common))
+            }
             Change::Issue(
                 ChangeIssue::Delete { issue, common, .. }
                 | ChangeIssue::DeleteComment { issue, common, .. }
                 | ChangeIssue::DeleteAttachment { issue, common, .. }
                 | ChangeIssue::DeleteUnusedImages { issue, common },
-            ) => (true, (Product::Jira, Some(issue), common)),
+            ) => (Access::Delete, (Product::Jira, vec![issue], common)),
             Change::Page(ChangePage::Create { parent, common, .. }) => {
-                (false, (Product::Confluence, parent.as_ref(), common))
+                (Access::Write, (Product::Confluence, parent.iter().collect(), common))
+            }
+            Change::Page(ChangePage::Copy { page, parent, common, .. }) => {
+                (Access::Write, (Product::Confluence, [page].into_iter().chain(parent).collect(), common))
+            }
+            Change::Page(ChangePage::Move { page, parent, common, .. }) => {
+                (Access::Write, (Product::Confluence, vec![page, parent], common))
             }
             Change::Page(
-                ChangePage::Copy { page, common, .. }
-                | ChangePage::Comment { page, common, .. }
+                ChangePage::Comment { page, common, .. }
                 | ChangePage::Update { page, common, .. }
                 | ChangePage::Restore { page, common, .. }
                 | ChangePage::Rename { page, common, .. }
-                | ChangePage::Move { page, common, .. }
                 | ChangePage::Label { page, common, .. }
                 | ChangePage::Attach { page, common, .. }
                 | ChangePage::UpdateComment { page, common, .. },
-            ) => (false, (Product::Confluence, Some(page), common)),
+            ) => (Access::Write, (Product::Confluence, vec![page], common)),
             Change::Page(
                 ChangePage::Delete { page, common, .. }
                 | ChangePage::DeleteComment { page, common, .. }
                 | ChangePage::DeleteAttachment { page, common, .. }
                 | ChangePage::DeleteUnusedImages { page, common },
-            ) => (true, (Product::Confluence, Some(page), common)),
+            ) => (Access::Delete, (Product::Confluence, vec![page], common)),
         }
     }
 }
