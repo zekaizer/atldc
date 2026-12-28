@@ -1227,7 +1227,7 @@ impl Writer<'_, '_> {
                             && !child.text().is_empty()
                     };
                     // `Line` does not keep the white space.
-                    if let Some(text) = element.elements().find(is_text) {
+                    if let Some(text) = element.elements().find(is_text).filter(|_| element.name == "ac:link") {
                         let (_, target) = self.resource(element);
                         if !target.is_empty() || element.attribute("ac:anchor").is_some() {
                             self.lost.add("link in code");
@@ -2189,6 +2189,12 @@ mod tests {
             let page = format!("<pre>a<ac:link>{page}{body}</ac:link>c</pre>");
             check_lost(&page, &format!("```\n{expected}\n```"), &[("link in code", 1)]);
         }
+    }
+
+    #[test]
+    fn only_a_link_in_code_has_its_text_in_one_element() {
+        let time = "<time>b <ac:link-body>c</ac:link-body> d</time>";
+        check_lost(&format!("<pre>a {time}</pre>"), "```\na b c d\n```", &[("ac:link-body", 1), ("date", 1)]);
     }
 
     /// An editor keeps the element that a pasted line of code has.
