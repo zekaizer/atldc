@@ -7,7 +7,7 @@ use std::ops::Range;
 use std::slice::from_ref;
 
 use crate::model::{Inline, Source};
-use crate::origin::Span;
+use crate::origin::{Origin, Span};
 use crate::storage::Writer;
 
 /// Two are equal if they say the same.
@@ -218,23 +218,43 @@ fn after_space(storage: &str, at: usize) -> Option<usize> {
     (text.len() < storage.len() - at && !has_more).then_some(storage.len() - text.len())
 }
 
+/// Whether the end of `text`, which starts with a cell, is in an item of a list in it.
+fn is_in_item(text: &str) -> bool {
+    let mut depth = 0;
+    let mut rest = text;
+    while let Some(at) = rest.find('<') {
+        rest = &rest[at..];
+        if rest.starts_with("<![CDATA[") {
+            rest = rest.find("]]>").map_or("", |end| &rest[end..]);
+            continue;
+        }
+        let tag = rest.split_inclusive('>').next().unwrap_or(rest);
+        rest = &rest[tag.len()..];
+        let name = tag.trim_start_matches(['<', '/']).split(|c: char| c.is_whitespace() || "/>".contains(c)).next();
+        if matches!(name, Some("li" | "ac:task-body")) && !tag.ends_with("/>") {
+            depth += if tag.starts_with("</") { -1 } else { 1 };
+        }
+    }
+    depth > 0
+}
+
 /// The numbers of the tokens that stay, in pairs.
 pub type Common<'a> = &'a dyn Fn(&[Token<'_>], &[Token<'_>]) -> Vec<(usize, usize)>;
 
-/// What takes the place of which pieces of `storage` to make `new` of the line `old`. `None` is a line where another
-/// change than one inside of a text is necessary.
+/// What takes the place of which pieces of `storage` to make `new` of the line `old`, which is at `origin`. `None` is a
+/// line where another change than one inside of a text is necessary.
 ///
 /// What is new goes right behind the word before it, into the same element.
 pub fn changes(
     storage: &str,
-    spans: &[Span],
+    origin: &Origin,
     old: &[Inline],
     new: &[Inline],
     common: Common<'_>,
     writer: &mut Writer<'_>,
 ) -> Option<Vec<(Range<usize>, String)>> {
     let (old, new) = (tokens(old), tokens(new));
-    let found = find(storage, spans, &old)?;
+    let found = find(storage, &origin.spans, &old)?;
     // How many letters are before each token.
     let mut before = vec![0];
     old.iter().for_each(|token| before.push(before[before.len() - 1] + letters(token.text()).count()));
@@ -273,6 +293,10 @@ pub fn changes(
         let tag = storage[..place.start].rfind('<').map(|at| &storage[at..]);
         tag.is_some_and(|tag| tag.starts_with("<ac:parameter"))
     };
+    // A new line there would be a part of the item, whatever it looks like.
+    let start = origin.places.first().map(|place| place.start);
+    let is_in_item =
+        |place: &Range<usize>| start.and_then(|start| storage.get(start..place.start)).is_some_and(is_in_item);
     let mut changes = Vec::new();
     let mut pairs = common(&old, &new);
     pairs.push((old.len(), new.len()));
@@ -290,10 +314,12 @@ pub fn changes(
         let mut change = None;
         loop {
             let come_now = &new[come.clone()];
+            let has_break = come_now.iter().any(|token| matches!(token, Token::Whole(Inline::Break)));
             let has_elements = come_now.iter().any(|token| !matches!(token, Token::Word(_) | Token::Space(_)));
             if is_balanced(come_now)
                 && let Some(place) = place(gone.clone(), come_now)
                 && !(has_elements && is_parameter(&place))
+                && !(has_break && is_in_item(&place))
             {
                 change = Some((place, come.clone()));
             }

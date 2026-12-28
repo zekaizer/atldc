@@ -886,7 +886,7 @@ impl Editor<'_, '_> {
             let all = |count: usize| (0..count).collect::<Vec<_>>();
             common(&all(old.len()), &all(new.len()), &|i, j| old[i] == new[j])
         };
-        changes(self.storage, &origin.spans, old, new, &pairs, writer)
+        changes(self.storage, origin, old, new, &pairs, writer)
     }
 
     /// `old` is the block in each form.

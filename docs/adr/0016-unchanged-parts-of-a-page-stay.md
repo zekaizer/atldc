@@ -25,7 +25,8 @@ Markdown again and compare it with the new one.
    This holds for `page update` and `page update-comment`.
 2. **The parts are blocks, items of lists, rows and cells of tables, and the words of a line.** Quotes, callouts and
    macros with a body are compared inside too. A word changes in its place if it is in one text of the storage format,
-   and a date in its `<time>`. Any other change of a line converts the line.
+   and a date in its `<time>`. Any other change of a line converts the line. So does a new line in a list in a cell, as it
+   would become a part of the item before it.
 3. **The parts are compared by what the Markdown says, not by how it is written.** The end of the lines, empty lines, or
    `__a__` for `**a**` are no change. The text of `read page show` and a file of `--save` count as the same, and an image
    beside such a file is the attachment as long as its content is the same. A mention is compared by its user, so the

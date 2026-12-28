@@ -362,6 +362,32 @@ fn rows_and_cells_change_one_by_one() {
 }
 
 #[test]
+fn a_new_line_in_a_cell_is_not_put_into_an_item() {
+    let cell = |content: &str| format!("<table><tbody><tr><th>A</th></tr><tr><td>{content}</td></tr></tbody></table>");
+    let list = "list in a table cell";
+    for (content, from, to) in [
+        ("<ul><li>a</li><li>b</li></ul>", "- b", "- b<br>- n"),
+        ("<ul><li>a</li><li>b</li></ul>", "- a", "- a<br>more"),
+        ("<ol><li><p>a</p></li><li><p>b</p></li></ol>", "2. b", "2. n<br>3. b"),
+        ("<ul><li>a<ul><li>b</li></ul></li></ul>", "- b", "- b<br>- n"),
+        (
+            "<ac:task-list><ac:task><ac:task-id>1</ac:task-id><ac:task-status>incomplete</ac:task-status><ac:task-body>a</ac:task-body></ac:task></ac:task-list>",
+            "a |",
+            "a<br>- [ ] n |",
+        ),
+    ] {
+        let storage = cell(content);
+        let got = change(&storage, &read(&storage).replacen(from, to, 1));
+        assert!(got.lost.to_string().starts_with(list), "{to}: {} of {}", got.lost, got.body.text);
+    }
+    // Behind the list a line is a line.
+    let storage = cell("<ul><li>a</li></ul><p>b</p>");
+    check_piece(&storage, ["<br>b", "<br>b<br>c"], ["b</p>", "b<br />c</p>"], "");
+    // An item that is a block of its own can have one too.
+    check_piece("<ul><li>a</li></ul>", ["- a", "- a\n  b"], ["a<", "a<br />b<"], "");
+}
+
+#[test]
 fn a_row_that_shares_a_cell_with_another_one_stays_with_it() {
     let storage = "<table><tbody><tr><th>A</th><th>B</th></tr><tr><td rowspan=\"2\">1</td><td>2</td></tr><tr><td>3</td></tr></tbody></table>";
     check_piece(storage, ["| 3 |", "| 4 |"], ["3", "4"], "");
