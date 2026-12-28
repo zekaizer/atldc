@@ -460,7 +460,7 @@ pub fn changes(
     let mut written = Vec::new();
     for (i, j) in &pairs {
         if let (Token::Macro(was), Token::Macro(is)) = (&old[*i], &new[*j])
-            && format!("{:?}", old[*i]) != format!("{:?}", new[*j])
+            && old_keys[*i] != new_keys[*j]
         {
             let place = found[before[*i]].start?..found[before[*i + 1] - 1].end?;
             written.extend(parameters(storage, place, was, is, writer)?);
@@ -490,9 +490,8 @@ pub fn changes(
             {
                 change = Some((place, come.clone()));
             }
-            let last = if gone.is_empty() { &new[come.end - 1] } else { &old[gone.end - 1] };
-            let is_same = |token: &Token<'_>| format!("{token:?}") == format!("{last:?}");
-            if gone.start == least || !gone.is_empty() && !come.is_empty() || !is_same(&old[gone.start - 1]) {
+            let last = if gone.is_empty() { &new_keys[come.end - 1] } else { &old_keys[gone.end - 1] };
+            if gone.start == least || !gone.is_empty() && !come.is_empty() || old_keys[gone.start - 1] != *last {
                 break;
             }
             (gone, come) = (gone.start - 1..gone.end - 1, come.start - 1..come.end - 1);
