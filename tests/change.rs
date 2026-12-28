@@ -3,12 +3,9 @@
 
 mod common;
 
-use std::fs;
-use std::path::PathBuf;
-
 use serde_json::{Value, json};
 
-use common::{Out, Reply, Server, configure, done, failed, lab, lab_with_macros, ok, run, status};
+use common::{Out, Reply, Server, done, failed, file, json_of, lab, lab_with_macros, ok, run, status};
 
 const GRADES: [&str; 2] = ["preview", "write"];
 const UPDATE_PAGE: [&str; 3] = ["page", "update", "123"];
@@ -44,12 +41,9 @@ fn plain() -> Bodies {
     }
 }
 
-/// FNV-1a, as `read` prints it.
+/// As `read` prints it.
 fn hash(body: &str) -> String {
-    let hash = body
-        .bytes()
-        .fold(0xcbf2_9ce4_8422_2325, |hash: u64, byte| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3));
-    format!("{hash:016x}")
+    format!("{:016x}", dc_markup::hash(body.as_bytes()))
 }
 
 impl Bodies {
@@ -113,6 +107,11 @@ impl Bodies {
     fn serve(self) -> Server {
         Server::by_line(move |line, _| self.answer(line))
     }
+
+    /// As `serve`, but answers the requests that start with `failing` with `reply`.
+    fn serve_but(self, failing: &'static str, reply: impl Fn() -> Reply + Send + 'static) -> Server {
+        Server::by_line(move |line, _| if line.starts_with(failing) { reply() } else { self.answer(line) })
+    }
 }
 
 /// The requests that could change something.
@@ -123,13 +122,6 @@ fn changes(server: &Server) -> Vec<String> {
 fn sent(server: &Server) -> Value {
     let requests = server.requests.lock().expect("requests");
     serde_json::from_slice(&requests.last().expect("request").body).expect("JSON")
-}
-
-/// A file for --body-file. `name` must be unique per test.
-fn file(name: &str, content: &str) -> String {
-    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("change-{name}.md"));
-    fs::write(&path, content).expect("body file");
-    path.to_str().expect("path").to_owned()
 }
 
 /// Runs an update with a new text and the hash of the old one.
@@ -257,8 +249,7 @@ fn the_json_of_a_preview_has_the_request_of_the_write() {
         let server = plain().serve();
         let call = |grade| {
             let out = update("json", &server, grade, command, &plain().hash(command), &["--json"]);
-            done(&out);
-            serde_json::from_str::<Value>(&out.stdout).expect("JSON")
+            json_of(&out)
         };
         let preview = call("preview");
         assert_eq!(changes(&server), [""; 0]);
@@ -274,28 +265,29 @@ fn the_json_of_a_preview_has_the_request_of_the_write() {
 fn somebody_who_was_faster_is_not_overwritten() {
     let message = "Version must be incremented on update. Current version is: 8.";
     for command in &UPDATES[..2] {
-        let server = Server::by_line(move |line, _| {
-            if line.starts_with("PUT ") { status(409, json!({"message": message})) } else { plain().answer(line) }
-        });
+        let server = plain().serve_but("PUT ", move || status(409, json!({"message": message})));
         let out = update("faster", &server, "write", command, &plain().hash(command), &[]);
         failed(&out, 2, &["409", message, "was not changed", "read it again"]);
         assert_eq!(changes(&server).len(), 1);
     }
 }
 
+/// The answer to a change, how the call ends then, and if the change may have been made.
+type Answer = (fn() -> Reply, i32, bool);
+const ANSWERS: [Answer; 6] = [
+    (|| status(0, json!(0)), 1, true),
+    (|| status(504, json!(0)), 1, true),
+    (|| Reply { body: "<html>Sign in</html>".into(), ..ok(json!(0)) }, 1, true),
+    (|| status(400, json!({"message": "Bad", "errorMessages": ["Bad"]})), 1, false),
+    (|| status(403, json!({"message": "No permission"})), 4, false),
+    (|| status(429, json!(0)).header("Retry-After", "0"), 5, false),
+];
+
 #[test]
 fn an_update_that_may_have_worked_says_so() {
     for command in UPDATES {
-        for (reply, code, is_unsure) in [
-            ((|| status(0, json!(0))) as fn() -> Reply, 1, true),
-            (|| status(504, json!(0)), 1, true),
-            (|| Reply { body: "<html>Sign in</html>".into(), ..ok(json!(0)) }, 1, true),
-            (|| status(400, json!({"message": "Bad", "errorMessages": ["Bad"]})), 1, false),
-            (|| status(403, json!({"message": "No permission"})), 4, false),
-            (|| status(429, json!(0)).header("Retry-After", "0"), 5, false),
-        ] {
-            let server =
-                Server::by_line(move |line, _| if line.starts_with("PUT ") { reply() } else { plain().answer(line) });
+        for (reply, code, is_unsure) in ANSWERS {
+            let server = plain().serve_but("PUT ", reply);
             let out = update("unsure", &server, "write", command, &plain().hash(command), &[]);
             failed(&out, code, &[]);
             assert_eq!(out.stderr.contains("may have been changed all the same"), is_unsure, "{}", out.stderr);
@@ -308,7 +300,7 @@ const SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"9\"/>";
 
 #[test]
 fn a_replaced_body_comes_after_its_images() {
-    let body = file("images", &format!("One\n\n{SVG}\n"));
+    let body = file("images", format!("One\n\n{SVG}\n"));
     for command in UPDATES {
         let hash = plain().hash(command);
         let args = [&["write"], command, &["--body-file", &body, "--body-hash", &hash]].concat();
@@ -325,20 +317,10 @@ fn a_replaced_body_comes_after_its_images() {
             ("POST ", 4, ["not attached: image-", "was not changed"]),
             ("PUT ", 4, ["images are attached", "was not changed"]),
         ] {
-            let server =
-                Server::by_line(
-                    move |line, _| {
-                        if line.starts_with(failing) { status(403, json!({})) } else { plain().answer(line) }
-                    },
-                );
+            let server = plain().serve_but(failing, || status(403, json!({})));
             failed(&run("images", &lab(&server), &args), code, &words);
         }
-        let server =
-            Server::by_line(
-                move |line, _| {
-                    if line.starts_with("PUT ") { status(409, json!({})) } else { plain().answer(line) }
-                },
-            );
+        let server = plain().serve_but("PUT ", || status(409, json!({})));
         failed(&run("images", &lab(&server), &args), 1, &["images are attached", "read it again"]);
     }
 }
@@ -360,8 +342,7 @@ fn a_macro_that_the_server_does_not_have_stops_the_update() {
 
 /// Runs a deletion on a server that allows it.
 fn delete(name: &str, server: &Server, grade: &str, command: &[&str], hash: &str, more: &[&str]) -> Out {
-    let config = lab(server).replace("[servers.lab]\n", "[servers.lab]\nallow_delete = true\n");
-    run(name, &config, &[&[grade], command, &["--body-hash", hash], more].concat())
+    clean(name, server, grade, command, &[&["--body-hash", hash], more].concat())
 }
 
 #[test]
@@ -414,8 +395,7 @@ fn a_preview_of_a_deletion_shows_what_goes() {
         let head = "Preview: nothing was changed. The same command with write sends this to server lab at";
         assert_eq!(out.stdout, format!("{head} {}/\n\n{about}", server.url));
         let out = delete("goes", &server, "preview", command, &bodies.hash(command), &["--json"]);
-        done(&out);
-        let preview: Value = serde_json::from_str(&out.stdout).expect("JSON");
+        let preview = json_of(&out);
         assert_eq!(changes(&server), [""; 0]);
         done(&delete("goes", &server, "write", command, &bodies.hash(command), &[]));
         let url = changes(&server)[0].replace("DELETE ", &server.url);
@@ -468,9 +448,7 @@ fn the_images_that_nothing_shows_any_more_are_named() {
             let line =
                 format!("\nno longer shown, but still attached: {name}; delete-unused-images deletes such images\n");
             assert_eq!(out.stdout.matches(&line).count(), 1, "{}", out.stdout);
-            let out = call(&["--json"]);
-            done(&out);
-            assert_eq!(serde_json::from_str::<Value>(&out.stdout).expect("JSON")["unshown"], json!([name]));
+            assert_eq!(json_of(&call(&["--json"]))["unshown"], json!([name]));
         }
     }
     // Another text that is the same shows the image all the same.
@@ -529,8 +507,7 @@ fn unused_images_are_deleted() {
         let expected = format!("{head} {}/\n\nDeletion of 2 unused images of {named}\n{effect}\n\n{names}", server.url);
         assert_eq!(out.stdout, expected);
         let out = clean("unused", &server, "preview", command, &["--json"]);
-        done(&out);
-        let preview: Value = serde_json::from_str(&out.stdout).expect("JSON");
+        let preview = json_of(&out);
         assert_eq!(changes(&server), [""; 0]);
 
         let out = clean("unused", &server, "write", command, &[]);
@@ -541,8 +518,7 @@ fn unused_images_are_deleted() {
         let list: Vec<_> = names.lines().collect();
         assert_eq!(preview, json!({"server": "lab", "requests": requests, "images": list}));
         let out = clean("unused", &server, "write", command, &["--json"]);
-        done(&out);
-        let written: Value = serde_json::from_str(&out.stdout).expect("JSON");
+        let written = json_of(&out);
         assert_eq!(written, json!({"server": "lab", "deleted": list}));
     }
 }
@@ -577,7 +553,7 @@ fn an_image_is_unused_only_if_no_text_has_it() {
 
 #[test]
 fn nothing_is_asked_for_twice() {
-    let body = file("once", &format!("One\n\n{SVG}\n"));
+    let body = file("once", format!("One\n\n{SVG}\n"));
     let issue = "GET /rest/api/2/issue/PROJ-1";
     let page = "GET /rest/api/content/123";
     let (comments, attached) = (&format!("{page}/child/comment"), &format!("{page}/child/attachment"));
@@ -626,19 +602,8 @@ fn a_failure_names_the_images_that_are_left() {
 #[test]
 fn a_deletion_that_may_have_worked_says_so() {
     for command in DELETES {
-        for (reply, code, is_unsure) in [
-            ((|| status(0, json!(0))) as fn() -> Reply, 1, true),
-            (|| status(504, json!(0)), 1, true),
-            (|| Reply { body: "<html>Sign in</html>".into(), ..ok(json!(0)) }, 1, true),
-            (|| status(400, json!({"message": "Has sub-tasks", "errorMessages": ["Has sub-tasks"]})), 1, false),
-            (|| status(403, json!({"message": "No permission"})), 4, false),
-            (|| status(429, json!(0)).header("Retry-After", "0"), 5, false),
-        ] {
-            let server = Server::by_line(
-                move |line, _| {
-                    if line.starts_with("DELETE ") { reply() } else { plain().answer(line) }
-                },
-            );
+        for (reply, code, is_unsure) in ANSWERS {
+            let server = plain().serve_but("DELETE ", reply);
             let out = delete("unsure-deletion", &server, "write", command, &plain().hash(command), &[]);
             failed(&out, code, &[]);
             assert_eq!(out.stderr.contains("may have been deleted all the same"), is_unsure, "{}", out.stderr);
@@ -675,12 +640,7 @@ fn a_read_only_server_shows_the_preview_of_an_update_only() {
     let hash = plain().hash(&UPDATE_PAGE);
     let call = |grade| {
         let config = lab(&server).replace("[servers.lab]\n", "[servers.lab]\nread_only = true\n");
-        configure("read-only", &config);
-        common::call(
-            "read-only",
-            &[&[grade], &UPDATE_PAGE[..], &["--body-file", &body, "--body-hash", &hash]].concat(),
-            "",
-        )
+        run("read-only", &config, &[&[grade], &UPDATE_PAGE[..], &["--body-file", &body, "--body-hash", &hash]].concat())
     };
     failed(&call("write"), 2, &["read_only"]);
     done(&call("preview"));

@@ -185,6 +185,20 @@ pub fn lab_with_macros(server: &Server) -> String {
     format!("{}[servers.lab.confluence_macros]\npuml = \"plantuml\"\ndot = \"a&<\\\"b\"\n", lab(server))
 }
 
+/// A file for --body-file. `name` must be unique per test.
+pub fn file(name: &str, content: impl AsRef<[u8]>) -> String {
+    let path = home(name).with_extension("md");
+    fs::write(&path, content).expect("body file");
+    path.to_str().expect("path").to_owned()
+}
+
+/// What a call with --json printed.
+#[track_caller]
+pub fn json_of(out: &Out) -> Value {
+    done(out);
+    serde_json::from_str(&out.stdout).expect("JSON")
+}
+
 #[track_caller]
 pub fn done(out: &Out) {
     assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""), "stdout: {}", out.stdout);

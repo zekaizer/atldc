@@ -321,7 +321,6 @@ Hello :tick:
     assert_eq!(out.stdout, expected);
 }
 
-/// Anyone who can write a text of the issue can write in it what atldc prints above a comment.
 /// The comments of the page 123, as Confluence 9.2 lists them.
 fn page_comments() -> Vec<Value> {
     let comment = |id: &str, name: &str, body: &str, extensions: Value, ancestors: Value| {
@@ -483,6 +482,7 @@ x
     failed(&show("1"), 4, &["Can not find a comment for the id: 1."]);
 }
 
+/// Anyone who can write a text of the issue can write in it what atldc prints above a comment.
 #[test]
 fn a_text_does_not_pass_for_a_comment() {
     let show = |description: &str, comment: &str| {

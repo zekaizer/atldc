@@ -7,7 +7,6 @@ use std::cell::{Cell, RefCell};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::PathBuf;
 use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -15,7 +14,8 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use common::{
-    Reply, Request, Server, TOKEN, configure, done, failed, home, lab, lab_with_macros, ok, run, run_with, status,
+    Reply, Request, Server, TOKEN, configure, done, failed, file, home, json_of, lab, lab_with_macros, ok, run,
+    run_with, status,
 };
 
 const UNSURE: &str = "may have been created";
@@ -24,13 +24,6 @@ const PAGE_COMMENT: [&str; 4] = ["page", "comment", "123", "--body-file"];
 const ISSUE: [&str; 9] =
     ["issue", "create", "--project", "OPS", "--type", "Bug", "--title", "Login fails", "--body-file"];
 const ISSUE_COMMENT: [&str; 4] = ["issue", "comment", "PROJ-1", "--body-file"];
-
-/// A file for --body-file. `name` must be unique per test.
-fn file(name: &str, content: impl AsRef<[u8]>) -> String {
-    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("write-{name}.md"));
-    fs::write(&path, content).expect("body file");
-    path.to_str().expect("path").to_owned()
-}
 
 /// What the server says about the page or comment that it made.
 fn made(kind: &str) -> Value {
@@ -77,11 +70,6 @@ fn sent(server: &Server) -> Value {
     assert!(post.line.starts_with("POST ") && head.contains("\r\ncontent-type: application/json\r\n"), "{}", post.head);
     assert!(post.head.contains(&format!("uthorization: Bearer {TOKEN}\r\n")), "{}", post.head);
     serde_json::from_slice(&post.body).expect("JSON")
-}
-
-fn json_of(out: &common::Out) -> Value {
-    done(out);
-    serde_json::from_str(&out.stdout).expect("JSON")
 }
 
 #[test]
