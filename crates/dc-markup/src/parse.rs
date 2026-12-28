@@ -49,6 +49,39 @@ pub fn parse(
     draw: Draw<'_>,
     limits: Option<Images>,
 ) -> Result<(Vec<Block>, Lost, Vec<Image>), String> {
+    let Parsed { blocks, lost, images, .. } = parse_with(markdown, file, draw, limits, None)?;
+    let mut all = Lost::default();
+    lost.into_iter().for_each(|lost| all.extend(lost));
+    Ok((blocks, all, images))
+}
+
+/// What is attached already where the text goes to.
+pub struct Attached<'s> {
+    pub names: HashSet<String>,
+    /// Whether the attachment of this name has this content.
+    pub is_same: &'s dyn Fn(&str, &[u8]) -> bool,
+    /// The attachments that are drawn from a code block.
+    pub diagrams: &'s [(CodeBlock, Rc<Drawing>)],
+}
+
+pub struct Parsed {
+    pub blocks: Vec<Block>,
+    /// For each of the blocks.
+    pub lost: Vec<Lost>,
+    pub images: Vec<Image>,
+    /// The code blocks that are images in `blocks`, by the names of those.
+    pub diagrams: HashMap<String, CodeBlock>,
+}
+
+/// As `parse`. An image that is attached already stays the attachment that it is: one that the text shows by a path, as a
+/// saved text does, and one that is drawn from the same code block.
+pub fn parse_with(
+    markdown: &str,
+    file: &dyn Fn(&str) -> Option<Vec<u8>>,
+    draw: Draw<'_>,
+    limits: Option<Images>,
+    attached: Option<&Attached<'_>>,
+) -> Result<Parsed, String> {
     let too_deep = || Err(format!("the Markdown is nested deeper than {LEVELS} levels"));
     let mut source = markdown.replace("\r\n", "\n").replace('\r', "\n");
     let mark = free_mark(&source);
@@ -91,6 +124,7 @@ pub fn parse(
         files: Files(file),
         draw: Drawer(draw),
         limits,
+        attached,
         ..Parser::default()
     };
     for node in root.descendants() {
@@ -120,10 +154,11 @@ pub fn parse(
         draw,
         drawn,
         limits,
+        attached,
         ..Parser::default()
     };
-    let blocks = parser.document(root);
-    Ok((blocks, parser.lost, parser.images))
+    let (blocks, lost) = parser.document(root);
+    Ok(Parsed { blocks, lost, images: parser.images, diagrams: parser.diagrams })
 }
 
 /// The start of what `cut` leaves in place of an SVG, `svg:{number}:`. The source has it nowhere, and as `<svg:…>` it is
@@ -575,19 +610,30 @@ struct Parser<'s> {
     /// What `draw` made of each code block.
     drawn: HashMap<CodeBlock, Option<Result<Rc<Drawing>, String>>>,
     /// The names of the images of code blocks.
-    diagrams: HashSet<String>,
+    diagrams: HashMap<String, CodeBlock>,
+    attached: Option<&'s Attached<'s>>,
     images: Vec<Image>,
     /// The names of `images` by the hash of the content.
     image_names: HashMap<u64, String>,
     depth: usize,
     /// If so, what was read is not complete.
     too_deep: bool,
+    /// What is lost since the last of `lost_of`.
     lost: Lost,
+    /// For each block of the document so far.
+    lost_of: Option<Vec<Lost>>,
 }
 
 impl Parser<'_> {
-    fn document(&mut self, root: Node<'_>) -> Vec<Block> {
+    /// The blocks, and what is lost of each.
+    fn document(&mut self, root: Node<'_>) -> (Vec<Block>, Vec<Lost>) {
+        self.lost_of = Some(Vec::new());
         let mut blocks = self.blocks(root, Place::Loose);
+        let mut lost = self.lost_of.take().unwrap_or_default();
+        if lost.len() < blocks.len() {
+            lost.push(take(&mut self.lost));
+        }
+        lost.resize_with(blocks.len(), Lost::default);
         let mut definitions = HashMap::new();
         let mut unused = 0;
         for node in root.descendants() {
@@ -607,8 +653,16 @@ impl Parser<'_> {
         }
         if !notes.is_empty() {
             blocks.push(Block::Footnotes(notes));
+            lost.push(take(&mut self.lost));
         }
-        blocks
+        // Of what comes after the last block, or has none.
+        let rest = take(&mut self.lost);
+        match lost.last_mut() {
+            Some(last) => last.extend(rest),
+            None if !rest.is_empty() => lost.push(rest),
+            None => {}
+        }
+        (blocks, lost)
     }
 
     fn blocks(&mut self, parent: Node<'_>, place: Place) -> Vec<Block> {
@@ -664,6 +718,12 @@ impl Parser<'_> {
                 Piece::End(_) => {}
                 Piece::Edge if place == Place::Line => content.apart = true,
                 Piece::Edge => content.end_line(place),
+            }
+            if self.depth == 1
+                && let Some(lost) = self.lost_of.as_mut().filter(|lost| lost.len() < content.blocks.len())
+            {
+                lost.push(take(&mut self.lost));
+                lost.resize_with(content.blocks.len(), Lost::default);
             }
         }
         self.depth -= 1;
@@ -803,9 +863,9 @@ impl Parser<'_> {
                 Block::Heading(heading.level, line)
             }
             NodeValue::CodeBlock(code) => match self.code(code, node.data().sourcepos.start.line) {
-                Ok(drawing) => {
+                Ok((drawing, block)) => {
                     self.cut_out(&drawing, content);
-                    self.diagrams.extend(self.image_names.get(&drawing.hash).cloned());
+                    self.diagrams.extend(self.image_names.get(&drawing.hash).map(|name| (name.clone(), block)));
                     return content.end_line(Place::Loose);
                 }
                 Err(block) => block,
@@ -842,11 +902,11 @@ impl Parser<'_> {
 
     /// Whether a paragraph is the image of a code block, which is no line of text.
     fn is_diagram(&self, line: &[Inline]) -> bool {
-        matches!(line, [Inline::Image { from: Source::Attachment(name), .. }] if self.diagrams.contains(name))
+        matches!(line, [Inline::Image { from: Source::Attachment(name), .. }] if self.diagrams.contains_key(name))
     }
 
     /// The image of a code block that starts at `line`, or else the block.
-    fn code(&mut self, code: &NodeCodeBlock, line: usize) -> Result<Rc<Drawing>, Block> {
+    fn code(&mut self, code: &NodeCodeBlock, line: usize) -> Result<(Rc<Drawing>, CodeBlock), Block> {
         let block = CodeBlock { info: self.clean(&code.info).trim().to_owned(), text: self.clean(&code.literal) };
         let language = block.language().to_owned();
         if language.len() < block.info.len() {
@@ -854,13 +914,20 @@ impl Parser<'_> {
         }
         let drawn = self.drawn.get(&block).cloned().unwrap_or_else(|| {
             let drawing = |svg: String| Drawing::of_code(&svg, &block, &stem(&language)).map(Rc::new);
-            let drawn = (self.draw.0)(&block);
-            let drawn = drawn.map(|svg| drawing(svg?).ok_or_else(|| "broken SVG".to_owned()));
+            let attached =
+                self.attached.and_then(|attached| attached.diagrams.iter().find(|(known, _)| *known == block));
+            let drawn = match attached {
+                Some((_, drawing)) => Some(Ok(Rc::clone(drawing))),
+                None => {
+                    let drawn = (self.draw.0)(&block);
+                    drawn.map(|svg| drawing(svg?).ok_or_else(|| "broken SVG".to_owned()))
+                }
+            };
             self.drawn.insert(block.clone(), drawn.clone());
             drawn
         });
         match drawn {
-            Some(Ok(drawing)) => return Ok(drawing),
+            Some(Ok(drawing)) => return Ok((drawing, block)),
             Some(Err(problem)) => {
                 let line = self.line_numbers.get(line - 1).copied().unwrap_or_default();
                 self.lost.add(&format!("{language} block at line {line} not drawn: {problem}"));
@@ -1141,6 +1208,9 @@ impl Parser<'_> {
     }
 
     fn picture(&mut self, url: &str, alt: String, title: String, mut width: Option<u32>, content: &mut Content) {
+        if let Some(name) = self.attached_as(url) {
+            return content.push(Inline::Image { from: Source::Attachment(name), alt, title, width });
+        }
         let from = match (self.drawing(url), self.attachment(url), scheme(url).as_deref()) {
             (Some(Ok(drawing)), ..) => {
                 width = width.or(drawing.width(self.limits));
@@ -1162,6 +1232,13 @@ impl Parser<'_> {
             }
         };
         content.push(Inline::Image { from, alt, title, width });
+    }
+
+    /// The attachment that a path stands for in a saved text. A file that has changed since is another image.
+    fn attached_as(&self, url: &str) -> Option<String> {
+        let attached = self.attached?;
+        let path = image_path(url).filter(|path| attached.names.contains(path))?;
+        (self.files.0)(&path).is_none_or(|content| (attached.is_same)(&path, &content)).then_some(path)
     }
 
     /// The image that `url` has or names. `None` is a URL of another kind.
@@ -1200,6 +1277,10 @@ impl Parser<'_> {
     fn attach(&mut self, drawing: &Drawing) -> String {
         for what in &drawing.lost {
             self.lost.add(what);
+        }
+        if self.attached.is_some_and(|attached| attached.diagrams.iter().any(|(_, known)| known.name == drawing.name)) {
+            self.image_names.insert(drawing.hash, drawing.name.clone());
+            return drawing.name.clone();
         }
         let images = &mut self.images;
         let name = self.image_names.entry(drawing.hash).or_insert_with(|| {
@@ -1278,7 +1359,9 @@ impl Parser<'_> {
     /// The name of an attachment. What is new has none yet, so the file is missing there.
     fn attachment(&mut self, url: &str) -> Option<String> {
         let name = url.strip_prefix("attachment:").filter(|name| !name.is_empty())?.replace('\n', " ");
-        self.lost.add(&format!("attachment {name}"));
+        if self.attached.is_none_or(|attached| !attached.names.contains(&name)) {
+            self.lost.add(&format!("attachment {name}"));
+        }
         Some(name)
     }
 

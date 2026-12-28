@@ -1,0 +1,515 @@
+//! A change of the Markdown of a body changes only the parts of the body that it is about.
+
+mod common;
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::time::Duration;
+
+use dc_markup::{
+    Changed, CodeBlock, File, Macros, Stored, change_storage, markdown_to_storage, storage_to_markdown, with_source,
+};
+use url::Url;
+
+use common::{THEME, UNSTYLED, time};
+
+const TOC: &str = r#"<ac:structured-macro ac:name="toc" ac:macro-id="1"><ac:parameter ac:name="maxLevel">2</ac:parameter></ac:structured-macro>"#;
+const STATUS: &str = r#"<ac:structured-macro ac:name="status"><ac:parameter ac:name="colour">Green</ac:parameter><ac:parameter ac:name="title">DONE</ac:parameter></ac:structured-macro>"#;
+/// With a text of its own it is no mention.
+const USER: &str = r#"<ac:link><ri:user ri:userkey="k1" /><ac:link-body>@k1</ac:link-body></ac:link>"#;
+
+fn base() -> Url {
+    Url::parse("https://wiki.example").expect("a URL")
+}
+
+fn read(storage: &str) -> String {
+    storage_to_markdown(storage, &base(), "DOC", &|_| None, &Macros::new(), &|_| None, &UNSTYLED)
+        .expect("Markdown")
+        .text
+}
+
+fn change(storage: &str, markdown: &str) -> Changed {
+    let base = base();
+    let old = Stored { storage, base: &base, space: "DOC", attachment: &|_| None, users: &|_| None };
+    change_storage(&old, markdown, &|_| None, &|_| None, &Macros::new(), &UNSTYLED).expect("a body")
+}
+
+/// Puts `to` in the place of `from` in the Markdown of `storage`, which must become `want` and lose `lost`.
+#[track_caller]
+fn check(storage: &str, [from, to]: [&str; 2], want: &str, lost: &str) {
+    let markdown = read(storage);
+    assert!(markdown.contains(from), "{from:?} is not in {markdown:?}");
+    let new = markdown.replacen(from, to, 1);
+    let got = change(storage, &new);
+    assert_eq!(got.body.text, want, "of {new:?}");
+    assert_eq!(got.lost.to_string(), lost);
+    assert_eq!(read(want), new);
+}
+
+/// As `check`, with the change of the storage format in the place of the whole.
+#[track_caller]
+fn check_piece(storage: &str, markdown: [&str; 2], [from, to]: [&str; 2], lost: &str) {
+    assert_eq!(storage.matches(from).count(), 1, "{from:?}");
+    check(storage, markdown, &storage.replace(from, to), lost);
+}
+
+#[test]
+fn the_same_text_leaves_the_body_as_it_is() {
+    let storage = format!(
+        "\n<ac:layout><ac:layout-section ac:type=\"single\"><ac:layout-cell><h1 class=\"x\">A &amp; b&nbsp;</h1>{TOC}<p style=\"text-align: center;\">to <b>c</b> {USER} <br/></p><p></p>\
+         <table><tbody><tr><th>1</th><td colspan=\"2\"/></tr></tbody></table></ac:layout-cell></ac:layout-section></ac:layout>\n"
+    );
+    let markdown = read(&storage);
+    let forms = [
+        markdown.clone(),
+        format!("{markdown}\n"),
+        markdown.replace('\n', "\r\n") + "\r\n",
+        markdown.replace("\n\n", "\n\n\n"),
+        // Another way to write the same.
+        markdown.replace("**c**", "__c__"),
+    ];
+    for new in forms {
+        let got = change(&storage, &new);
+        assert_eq!(got.body.text, storage, "of {new:?}");
+        assert!(got.lost.is_empty() && got.body.lost.is_empty() && got.body.images.is_empty());
+    }
+}
+
+#[test]
+fn one_word_changes_in_its_place() {
+    let red = "<p class=\"x\"><span style=\"color: red;\">one two</span> three</p>";
+    check_piece(red, ["two", "2 & 3"], ["two", "2 &amp; 3"], "");
+    check_piece(red, ["one ", ""], ["one ", ""], "");
+    check_piece(red, [" three", ""], [" three", ""], "");
+    check_piece(red, ["two", "two and"], ["two", "two and"], "");
+    check_piece(
+        red,
+        ["three", "**3** [x](https://a.example/)"],
+        ["three", "<strong>3</strong> <a href=\"https://a.example/\">x</a>"],
+        "",
+    );
+    check_piece("<h2>A&nbsp;b &amp; c</h2>", ["b & c", "b or c"], ["&amp;", "or"], "");
+    check_piece("<p>a <a class=\"x\" href=\"https://a.example/\">b c</a> d</p>", ["b c", "b, c"], ["b c", "b, c"], "");
+    check_piece(
+        "<p><ac:inline-comment-marker ac:ref=\"1\">Not</ac:inline-comment-marker> yet</p>",
+        ["Not yet", "Not now"],
+        ["yet", "now"],
+        "",
+    );
+    // The element would be left without text.
+    check(red, ["one two three", "three"], "<p class=\"x\">three</p>", "colour");
+    // White space on both sides of an end counts as one.
+    check("<p><u>a </u> b, c</p>", ["a</u> b", "a</u>"], "<p><u>a</u>, c</p>", "");
+}
+
+#[test]
+fn elements_that_show_text_by_themselves_stay_whole() {
+    let user = "<ac:link><ri:user ri:userkey=\"k1\" /></ac:link>";
+    let line = format!("<p>By {user} on <time datetime=\"2026-12-28\" /> {STATUS}</p>");
+    check_piece(&line, ["By", "From"], ["By", "From"], "");
+    check_piece(&line, ["on", "and me on"], ["on", "and me on"], "");
+    check_piece(&line, ["[DONE]", "[DONE], late"], ["</p>", ", late</p>"], "");
+    check_piece(&line, ["2026-12-28", "2027-01-15"], ["2026-12-28", "2027-01-15"], "");
+    check_piece(&line, ["DONE", "OPEN"], ["DONE", "OPEN"], "");
+    check(&line, ["2026-12-28", "soon"], &format!("<p>By {user} on soon [DONE]</p>"), "date, status");
+    check_piece(&format!("{TOC}<p>a</p>"), ["maxLevel=2", "maxLevel=3"], [">2<", ">3<"], "");
+    check(&format!("{TOC}<p>a</p>"), ["maxLevel=2", "x"], "<p>[macro toc: x]</p><p>a</p>", "macro toc");
+}
+
+#[test]
+fn blocks_change_one_by_one() {
+    let storage = format!(
+        "<ac:layout><ac:layout-section><ac:layout-cell><p>a <u style=\"color: red;\"><br/></u></p></ac:layout-cell><ac:layout-cell>{TOC}<p>{USER}</p></ac:layout-cell></ac:layout-section></ac:layout>"
+    );
+    let toc = "[macro toc: maxLevel=2]";
+    // A new block goes behind the one before it, into the same cell.
+    check_piece(&storage, [toc, &format!("## B\n\n{toc}")], ["</u></p>", "</u></p><h2>B</h2>"], "");
+    check_piece(&storage, [toc, &format!("{toc}\n\nb")], [TOC, &format!("{TOC}<p>b</p>")], "");
+    check_piece("<p>a</p>", ["a", "b\n\na"], ["<p>a", "<p>b</p><p>a"], "");
+    // One that is taken out is no loss.
+    check(&format!("<p>a</p>{TOC}<p>b</p>"), [&format!("{toc}\n\n"), ""], "<p>a</p><p>b</p>", "");
+    // If one of several is gone and another one changed, it is open which.
+    let two = format!("<p>a {USER}</p><p>b</p>");
+    check(&two, ["a @k1\n\nb", "c"], "<p>c</p>", "user link");
+    // One that is somewhere else is the same one.
+    check(
+        &format!("{TOC}<p>a</p><p>b</p>"),
+        [&format!("{toc}\n\na\n\nb"), &format!("a\n\nb\n\n{toc}")],
+        &format!("<p>a</p><p>b</p><p>{TOC}</p>"),
+        "",
+    );
+}
+
+#[test]
+fn a_line_that_moves_into_another_part_is_a_loss() {
+    let storage = format!("<ul><li>a</li><li>{USER} b</li></ul><p>c</p>");
+    check(
+        &storage,
+        ["- a\n- @k1 b\n\nc", "- a\n\nc\n\n1. @k1 b"],
+        "<ul><li>a</li></ul><p>c</p><ol><li>@k1 b</li></ol>",
+        "user link",
+    );
+    let heading = format!("<h2>{TOC}</h2><p>c</p>");
+    check(
+        &heading,
+        ["## [macro toc: maxLevel=2]\n\nc", "c\n\nSee [macro toc: maxLevel=2]"],
+        "<p>c</p><p>See [macro toc: maxLevel=2]</p>",
+        "macro toc",
+    );
+}
+
+#[test]
+fn a_macro_line_that_was_copied_is_text() {
+    let storage = format!("{TOC}<p>a</p>");
+    let toc = "[macro toc: maxLevel=2]";
+    let got = change(&storage, &format!("{toc}\n\na\n\n{toc}"));
+    assert_eq!(got.body.text, format!("{storage}<p>{toc}</p>"));
+    assert_eq!([got.lost.to_string(), got.body.lost.to_string()], ["", "macro toc"]);
+}
+
+#[test]
+fn the_body_of_a_macro_stays_without_the_macro() {
+    let storage = "<p>a</p><ac:structured-macro ac:name=\"details\"><ac:rich-text-body><p>b</p><p style=\"color: red;\">c</p></ac:rich-text-body></ac:structured-macro><p>d</p>";
+    check_piece(storage, ["b\n", "x\n"], ["<p>b", "<p>x"], "");
+    check_piece(storage, ["b\n", "b\n\ne\n"], ["<p>b</p>", "<p>b</p><p>e</p>"], "");
+    check_piece(storage, ["[macro details]\n", "[macro details]\n\ne\n"], ["<p>b</p>", "<p>e</p><p>b</p>"], "");
+    check(storage, ["[macro details]\n\n", ""], "<p>a</p><p>b</p><p style=\"color: red;\">c</p><p>d</p>", "");
+    check(
+        storage,
+        ["[macro details]\n\nb\n\nc", "b\n\nc\n\ne"],
+        "<p>a</p><p>b</p><p style=\"color: red;\">c</p><p>e</p><p>d</p>",
+        "",
+    );
+    check(
+        storage,
+        ["[macro details]", "[macro x]"],
+        "<p>a</p><p>[macro x]</p><p>b</p><p style=\"color: red;\">c</p><p>d</p>",
+        "macro details",
+    );
+}
+
+#[test]
+fn callouts_and_quotes_change_inside() {
+    let storage = format!(
+        "<ac:structured-macro ac:name=\"info\"><ac:parameter ac:name=\"icon\">false</ac:parameter><ac:parameter ac:name=\"title\">T t</ac:parameter><ac:rich-text-body><p>a</p><p>{USER}</p></ac:rich-text-body></ac:structured-macro>"
+    );
+    check_piece(&storage, ["a", "b"], ["<p>a", "<p>b"], "");
+    check_piece(&storage, ["T t", "T u"], ["T t", "T u"], "");
+    // Only the body can have a title with a style.
+    let got = change(&storage, &read(&storage).replace("T t", "**U**"));
+    assert_eq!(
+        got.body.text,
+        "<ac:structured-macro ac:name=\"info\"><ac:rich-text-body><p><strong><strong>U</strong></strong></p><p>a</p><p>@k1</p></ac:rich-text-body></ac:structured-macro>"
+    );
+    assert_eq!(got.lost.to_string(), "user link");
+}
+
+#[test]
+fn items_change_one_by_one() {
+    let storage = format!("<ul class=\"x\"><li>a</li><li>{USER} b<ul><li style=\"color: red;\">c</li></ul></li></ul>");
+    check_piece(&storage, ["- a", "- x"], ["a<", "x<"], "");
+    check_piece(&storage, ["- a", "- a\n- x"], ["<li>a</li>", "<li>a</li><li>x</li>"], "");
+    check_piece(&storage, ["  - c", "  - c\n  - d"], ["c</li>", "c</li><li>d</li>"], "");
+    check_piece(&storage, ["- a\n", ""], ["<li>a</li>", ""], "");
+    let ordered = "<ol><li>a</li></ol><p>x</p><ol start=\"2\"><li><p>b</p></li><li>c</li></ol>";
+    check_piece(ordered, ["b", "d"], ["b", "d"], "");
+}
+
+#[test]
+fn tasks_keep_their_numbers() {
+    let task = |id: u32, state: &str, body: &str| {
+        format!(
+            "<ac:task>\n<ac:task-id>{id}</ac:task-id>\n<ac:task-status>{state}</ac:task-status>\n<ac:task-body>{body}</ac:task-body>\n</ac:task>"
+        )
+    };
+    let (a, b) = (task(4, "incomplete", &format!("a {USER}")), task(2, "complete", "b"));
+    let storage = format!("<ac:task-list>\n{a}\n{b}\n</ac:task-list>");
+    check_piece(&storage, ["- [ ] a", "- [x] a"], ["incomplete", "complete"], "");
+    let new = "<ac:task><ac:task-id>5</ac:task-id><ac:task-status>incomplete</ac:task-status><ac:task-body>c</ac:task-body></ac:task>";
+    check_piece(&storage, ["- [x] b", "- [ ] c\n- [x] b"], [&a, &format!("{a}{new}")], "");
+    check_piece(&storage, ["- [x] b", "- [x] b\n- [ ] c"], [&b, &format!("{b}{new}")], "");
+}
+
+#[test]
+fn rows_and_cells_change_one_by_one() {
+    let storage = format!(
+        "<table class=\"wrapped\"><colgroup><col/><col/></colgroup><thead><tr><th>A</th><th>B</th></tr></thead><tbody><tr><td><p>1</p></td><td style=\"color: red;\">{USER}</td></tr><tr><td><ul><li>2</li><li>3</li></ul></td><td/></tr></tbody></table>"
+    );
+    check_piece(&storage, ["| 1 |", "| 5 |"], ["<p>1", "<p>5"], "");
+    check_piece(&storage, ["- 3 |  |", "- 3 | x |"], ["<td/>", "<td>x</td>"], "");
+    check_piece(&storage, ["- 3 |", "- 4 |"], ["3", "4"], "");
+    check_piece(&storage, ["| 1 |", "| 0 | 0 |\n| 1 |"], ["<tbody>", "<tbody><tr><td>0</td><td>0</td></tr>"], "");
+    check_piece(&storage, ["| B |", "| C |"], [">B<", ">C<"], "");
+    // Another number of columns is another table.
+    let got = change(&storage, "| A |\n| --- |\n| 1 |");
+    assert_eq!(got.body.text, "<table><thead><tr><th>A</th></tr></thead><tbody><tr><td>1</td></tr></tbody></table>");
+    assert_eq!(got.lost.to_string(), "colour, list in a table cell, user link");
+}
+
+#[test]
+fn a_row_that_shares_a_cell_with_another_one_stays_with_it() {
+    let storage = "<table><tbody><tr><th>A</th><th>B</th></tr><tr><td rowspan=\"2\">1</td><td>2</td></tr><tr><td>3</td></tr></tbody></table>";
+    check_piece(storage, ["| 3 |", "| 4 |"], ["3", "4"], "");
+    check(
+        storage,
+        ["|  | 3 |", "| 5 | 3 |"],
+        "<table><tbody><tr><th>A</th><th>B</th></tr><tr><td>1</td><td>2</td></tr><tr><td>5</td><td>3</td></tr></tbody></table>",
+        "merged cell",
+    );
+}
+
+#[test]
+fn a_cell_that_is_bold_as_a_whole_can_get_other_text() {
+    let storage = "<table><tbody><tr><th>A</th><th>B</th></tr><tr><th>1</th><td>2</td></tr></tbody></table>";
+    check_piece(storage, ["**1**", "**5**"], ["1", "5"], "");
+    check_piece(storage, ["**1**", "**1** or"], ["<th>1</th>", "<td><strong>1</strong> or</td>"], "");
+}
+
+#[test]
+fn code_changes_in_its_macro() {
+    let storage = "<ac:structured-macro ac:name=\"code\"><ac:parameter ac:name=\"language\">sh</ac:parameter><ac:parameter ac:name=\"title\">T</ac:parameter><ac:parameter ac:name=\"linenumbers\">true</ac:parameter><ac:plain-text-body><![CDATA[ls]]></ac:plain-text-body></ac:structured-macro>";
+    check_piece(storage, ["ls", "ls ]]>"], ["ls", "ls ]]]]><![CDATA[>"], "");
+    check_piece(storage, ["**T**", "**U**"], [">T<", ">U<"], "");
+    let got = change(storage, "```sh\nls\n```");
+    assert_eq!(got.lost.to_string(), "code title");
+}
+
+#[test]
+fn lines_without_an_element_do_not_become_one() {
+    check(
+        "<ac:layout-cell>a<h2>b</h2>c</ac:layout-cell>",
+        ["## b\n\n", ""],
+        "<ac:layout-cell>a<p>c</p></ac:layout-cell>",
+        "",
+    );
+}
+
+#[test]
+fn anchors_and_links_to_headings_stay_valid() {
+    let anchor = |name: &str| {
+        format!(
+            "<ac:structured-macro ac:name=\"anchor\" ac:macro-id=\"2\"><ac:parameter ac:name=\"\">{name}</ac:parameter></ac:structured-macro>"
+        )
+    };
+    let link = |to: &str| format!("<p>{USER} <ac:link ac:anchor=\"{to}\"><ac:link-body>x</ac:link-body></ac:link></p>");
+    // No link goes to the anchor, so it is text in Markdown.
+    let storage = format!("<h2>{}A b</h2>{}", anchor("n"), link("Ab"));
+    check_piece(&storage, ["}A b\n", "}A b\n\nc\n"], ["</h2>", "</h2><p>c</p>"], "");
+    let got = change(&storage, "### {#n}A b\n\nc");
+    assert_eq!(got.body.text, format!("<h3>{}A b</h3><p>c</p>", anchor("n").replace(" ac:macro-id=\"2\"", "")));
+    // The heading gets another name, and the link does not find it any more.
+    let got = change(&storage, "## {#n}A c\n\n@k1 [x](<#{#n}A b>)");
+    assert_eq!(got.body.text, format!("<h2>{}A c</h2><p>@k1 x</p>", anchor("n")));
+    assert_eq!(got.lost.to_string(), "user link");
+}
+
+#[test]
+fn footnotes_go_to_the_end() {
+    let storage = format!(
+        "<ac:layout><ac:layout-section><ac:layout-cell><p>a</p><p>{USER}</p></ac:layout-cell></ac:layout-section></ac:layout>"
+    );
+    let got = change(&storage, "a[^1]\n\n@k1\n\n[^1]: note");
+    assert!(
+        got.body.text.contains(&format!("<p>{USER}</p></ac:layout-cell></ac:layout-section></ac:layout><hr /><ol>")),
+        "{}",
+        got.body.text
+    );
+    assert_eq!(read(&got.body.text), "a[^1]\n\n@k1\n\n[^1]: note");
+    let next = change(&got.body.text, "a[^1]\n\nb\n\n@k1\n\n[^1]: note");
+    assert_eq!(next.body.text, got.body.text.replace("<p><ac:link><ri:user", "<p>b</p><p><ac:link><ri:user"));
+}
+
+#[test]
+fn an_element_that_would_change_a_new_block_goes() {
+    let storage = "<p style=\"text-decoration: underline;\"><ol><li style=\"color: red;\">a</li></ol>b</p>";
+    let got = change(storage, &format!("{}\n\nc", read(storage)));
+    assert_eq!(got.body.text, "<ol><li><u>a</u></li></ol><p><u>b</u></p><p>c</p>");
+    assert_eq!(got.lost.to_string(), "colour");
+}
+
+#[test]
+fn a_body_that_is_not_converted_is_replaced_as_a_whole() {
+    let got = change("<p>&unknown;</p>", "a");
+    assert_eq!(got.body.text, "<p>a</p>");
+    assert_eq!(got.lost.to_string(), "all of it, as it is not converted: unknown entity &unknown;");
+}
+
+#[test]
+fn large_bodies_take_no_long_time() {
+    let words = |count: usize, word: &str| (0..count).map(|i| format!("{word}{} ", i % 7)).collect::<String>();
+    let rows = |count: usize, word: &str| (0..count).map(|i| format!("| {word}{i} | b |\n")).collect::<String>();
+    let bodies = [
+        (format!("<p>{}</p>", words(50_000, "a")), words(50_000, "b")),
+        (words(5_000, "a").replace(' ', "<p>x</p>"), words(5_000, "b").replace(' ', "\n\n")),
+        (words(5_000, "a").replace(' ', "<p>x</p>"), words(5_000, "x\n\na")),
+        (
+            format!("<table><tbody>{}</tbody></table>", "<tr><td>a</td><td>b</td></tr>".repeat(5_000)),
+            format!("|  |  |\n| --- | --- |\n{}", rows(5_000, "a")),
+        ),
+        ("<div>".repeat(200) + "a" + &"</div>".repeat(200), "b".to_owned()),
+    ];
+    for (storage, markdown) in bodies {
+        let base = base();
+        let old = Stored { storage: &storage, base: &base, space: "DOC", attachment: &|_| None, users: &|_| None };
+        let took = time(|| {
+            change_storage(&old, &markdown, &|_| None, &|_| None, &Macros::new(), &THEME).expect("a body");
+        });
+        assert!(took < Duration::from_secs(8), "{took:?} for {}", &storage[..40]);
+    }
+}
+
+/// The change of a body whose Markdown has the names of `USERS`, the users that the body then does not mention yet, and
+/// the keys whose names were asked for.
+fn change_named(storage: &str, edit: &dyn Fn(&str) -> String) -> (Changed, Vec<String>) {
+    let name = |key: &str| USERS.iter().find(|(known, _)| *known == key).map(|(_, name)| (*name).to_owned());
+    let (base, macros) = (base(), Macros::new());
+    let text = storage_to_markdown(storage, &base, "DOC", &|_| None, &macros, &name, &UNSTYLED).expect("Markdown").text;
+    let asked = RefCell::new(Vec::new());
+    let users = |key: &str| {
+        asked.borrow_mut().push(key.to_owned());
+        name(key)
+    };
+    let old = Stored { storage, base: &base, space: "DOC", attachment: &|_| None, users: &users };
+    let got = change_storage(&old, &edit(&text), &|_| None, &|_| None, &macros, &UNSTYLED).expect("a body");
+    (got, asked.into_inner())
+}
+
+const USERS: [(&str, &str); 3] = [("k1", "kim"), ("k2", "lee"), ("k3", "park")];
+
+#[test]
+fn a_mention_is_of_the_user_and_not_of_the_name() {
+    let user = |key: &str| format!("<ac:link><ri:user ri:userkey=\"{key}\" /></ac:link>");
+    let (kim, lee, gone) = (user("k1"), user("k2"), user("k9"));
+    let red = |content: &str| format!("<p style=\"color: red;\">{content}</p>");
+    let storage = format!(
+        "<h2>By {kim}</h2>{}{}<p><ac:link ac:anchor=\"By [~kim]\"><ac:link-body>up</ac:link-body></ac:link></p><p>e</p>",
+        red(&format!("a {kim} b")),
+        red(&format!("c {lee}, {gone}")),
+    );
+    let by_name = |name: &str| format!("<ac:link><ri:user ri:username=\"{name}\" /></ac:link>");
+    for (from, to, old, new, users) in [
+        ("", "", "", String::new(), &[][..]),
+        // Another block, the line of a mention, and another form of the same one.
+        ("\n\ne", "\n\nf", "<p>e", "<p>f".to_owned(), &[]),
+        ("a [~kim] b", "a [~kim] f", " b</p>", " f</p>".to_owned(), &[]),
+        ("a [~kim]", "f [~kim]", ">a <", ">f <".to_owned(), &[]),
+        ("[~kim] b", "[~userkey:k1] f", " b</p>", " f</p>".to_owned(), &[]),
+        // Words and mentions next to a mention.
+        ("[~kim] b", "[~kim], b", " b</p>", ", b</p>".to_owned(), &[]),
+        ("9]", "9] f", &gone, format!("{gone} f"), &[]),
+        ("[~lee],", "[~lee], [~kim],", &format!("{lee},"), format!("{lee}, {kim},"), &[]),
+        ("[~kim] b", "[~kim] b [~park]", " b</p>", format!(" b {}</p>", by_name("park")), &["park"]),
+    ] {
+        let edit = |text: &str| if from.is_empty() { text.to_owned() } else { text.replacen(from, to, 1) };
+        let (got, asked) = change_named(&storage, &edit);
+        assert_eq!(got.body.text, storage.replacen(old, &new, 1), "{from:?} is {to:?}");
+        assert_eq!(got.lost.to_string(), "", "{from:?} is {to:?}");
+        let new: Vec<_> = got.body.users.iter().filter(|name| !name.starts_with("userkey:")).collect();
+        assert_eq!(new, users, "{from:?} is {to:?}");
+        let asked: std::collections::HashSet<_> = asked.iter().collect();
+        assert!(asked.len() <= 3, "{asked:?}");
+    }
+
+    // A title that is only a text has no key in it.
+    let (got, _) = change_named(&storage, &|text| format!("{text}\n\n> [!expand] By [~kim]\n> a"));
+    assert!(got.body.text.contains(">By [~kim]</ac:parameter>"), "{}", got.body.text);
+
+    // A line that is written anew keeps who is there already, and what is new has a name.
+    let (got, asked) = change_named(&storage, &|text| text.replace("a [~kim] b", "[~park] **a** [~kim]"));
+    assert!(
+        got.body.text.contains(&red(&format!("{} <strong>a</strong> {kim}", by_name("park")))),
+        "{}",
+        got.body.text
+    );
+    assert_eq!(asked, ["k1", "k2", "k9"], "each is asked for once");
+    assert!(got.body.users.contains("park") && !got.body.users.contains("kim"), "{:?}", got.body.users);
+}
+
+#[test]
+fn a_text_without_names_asks_for_none() {
+    let storage = "<p style=\"color: red;\">a <ac:link><ri:user ri:userkey=\"k1\" /></ac:link></p><p>b</p>";
+    for to in ["c", "`[~kim]`", "\\[~kim]", "[~userkey:k1]", "[~userkey:k2]"] {
+        let markdown = read(storage).replace("\n\nb", &format!("\n\n{to}"));
+        let base = base();
+        let users: &dyn Fn(&str) -> Option<String> = &|key| panic!("asks for {key}");
+        let old = Stored { storage, base: &base, space: "DOC", attachment: &|_| None, users };
+        let got = change_storage(&old, &markdown, &|_| None, &|_| None, &Macros::new(), &UNSTYLED).expect("a body");
+        assert!(got.body.text.starts_with(&storage[..storage.len() - "<p>b</p>".len()]), "{}", got.body.text);
+        assert_eq!(got.lost.to_string(), "");
+    }
+    // A name that the body has itself needs no key, and is not new.
+    let storage = "<p>a <ac:link><ri:user ri:username=\"kim\" /></ac:link></p>";
+    let (got, asked) = change_named(storage, &|text| text.replace("a ", "**b** "));
+    assert_eq!(got.body.text, storage.replace("a ", "<strong>b</strong> "));
+    assert_eq!((got.body.users.len(), asked.len()), (0, 0));
+}
+
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\nold";
+
+/// The Markdown as `storage_to_markdown` gives it with the files, and what a change of it gives. Counts the attachments
+/// that were asked for.
+fn change_saved(
+    storage: &str,
+    files: &HashMap<&str, Vec<u8>>,
+    edit: &dyn Fn(String) -> String,
+    local: &[u8],
+) -> (Changed, Vec<String>) {
+    let base = base();
+    let file = |name: &str| files.get(name).map(|content| File { path: name.to_owned(), content });
+    let saved =
+        storage_to_markdown(storage, &base, "DOC", &file, &Macros::new(), &|_| None, &UNSTYLED).expect("Markdown");
+    let asked = RefCell::new(Vec::new());
+    let attachment = |name: &str| {
+        asked.borrow_mut().push(name.to_owned());
+        files.get(name).cloned()
+    };
+    let old = Stored { storage, base: &base, space: "DOC", attachment: &attachment, users: &|_| None };
+    let got = change_storage(&old, &edit(saved.text), &|_| Some(local.to_vec()), &|_| None, &Macros::new(), &UNSTYLED);
+    (got.expect("a body"), asked.into_inner())
+}
+
+#[test]
+fn an_image_of_a_saved_text_stays_the_attachment() {
+    let storage =
+        "<p><ac:image ac:align=\"left\"><ri:attachment ri:filename=\"screenshot.png\" /></ac:image></p><p>a</p>";
+    let files = HashMap::from([("screenshot.png", PNG.to_vec())]);
+    let edit = |text: String| text.replace("\n\na", "\n\nc");
+    let (same, asked) = change_saved(storage, &files, &edit, PNG);
+    assert_eq!(same.body.text, storage.replace("<p>a", "<p>c"));
+    assert!(same.lost.is_empty() && same.body.images.is_empty());
+    assert_eq!(asked, ["screenshot.png"]);
+    // The file has changed since, so it is another image.
+    let (changed, _) = change_saved(storage, &files, &|text| text, b"\x89PNG\r\n\x1a\nnew");
+    let [image] = &changed.body.images[..] else { panic!("one image") };
+    assert_eq!(
+        changed.body.text,
+        format!("<p><ac:image><ri:attachment ri:filename=\"{}\" /></ac:image></p><p>a</p>", image.name)
+    );
+    assert_eq!(changed.lost.to_string(), "image layout");
+}
+
+#[test]
+fn an_image_of_atldc_is_known_by_its_name() {
+    let draw = |_: &CodeBlock| None;
+    let written =
+        markdown_to_storage("![](a.png)", &|_| Some(PNG.to_vec()), &draw, &Macros::new(), &UNSTYLED).expect("a body");
+    let files = HashMap::from([(written.images[0].name.as_str(), PNG.to_vec())]);
+    let (got, asked) = change_saved(&written.text, &files, &|text| text + "\n\nb", PNG);
+    assert_eq!(got.body.text, format!("{}<p>b</p>", written.text));
+    assert!(got.body.images.is_empty() && asked.is_empty());
+}
+
+#[test]
+fn a_diagram_stays_in_both_forms_of_the_text() {
+    let block = |text: &str| CodeBlock { info: "mermaid".to_owned(), text: text.to_owned() };
+    let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\"></svg>";
+    let svg = with_source(svg, &block("a --> b\n")).expect("an SVG");
+    let storage =
+        "<p style=\"text-align: right;\"><ac:image><ri:attachment ri:filename=\"d.svg\" /></ac:image></p><p>a</p>";
+    let files = HashMap::from([("d.svg", svg.into_bytes())]);
+    let (got, _) = change_saved(storage, &files, &|text| text.replace("\n\na", "\n\nb"), PNG);
+    assert_eq!(got.body.text, storage.replace("<p>a", "<p>b"));
+    assert!(got.lost.is_empty() && got.body.images.is_empty());
+    let got = change(storage, &read(storage).replace("\n\na", "\n\nb"));
+    assert_eq!(got.body.text, storage.replace("<p>a", "<p>b"));
+}

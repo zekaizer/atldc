@@ -4,8 +4,10 @@
 
 mod blocks;
 mod diagram;
+mod keep;
 mod markdown;
 mod model;
+mod origin;
 mod parse;
 mod raster;
 mod read;
@@ -15,10 +17,12 @@ mod svg;
 mod theme;
 mod wiki;
 mod wiki_read;
+mod words;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+pub use keep::{Changed, Stored, change_storage};
 pub use model::USER_KEY;
 pub use raster::has_image_ending;
 pub use read::storage_to_markdown;
@@ -86,7 +90,7 @@ pub struct Image {
 }
 
 /// What the text does not show as the input does, with how often.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Lost(BTreeMap<String, usize>);
 
 impl Lost {
@@ -97,6 +101,31 @@ impl Lost {
     /// The name of a macro may have a line break.
     fn add(&mut self, what: &str) {
         *self.0.entry(what.replace(char::is_control, " ")).or_default() += 1;
+    }
+
+    /// What is in both, of what `is_meant` is for.
+    fn common(&self, other: &Lost, is_meant: impl Fn(&str) -> bool) -> Lost {
+        let both = self.0.iter().filter(|(what, _)| is_meant(what)).filter_map(|(what, count)| {
+            let other = other.0.get(what)?;
+            Some((what.clone(), *count.min(other)))
+        });
+        Lost(both.collect())
+    }
+
+    /// As far as it is in here.
+    fn remove(&mut self, less: &Lost) {
+        for (what, count) in &less.0 {
+            if let Some(known) = self.0.get_mut(what) {
+                *known = known.saturating_sub(*count);
+            }
+        }
+        self.0.retain(|_, count| *count > 0);
+    }
+
+    fn extend(&mut self, more: Lost) {
+        for (what, count) in more.0 {
+            *self.0.entry(what).or_default() += count;
+        }
     }
 }
 

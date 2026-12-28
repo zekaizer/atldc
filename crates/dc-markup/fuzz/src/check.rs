@@ -5,8 +5,8 @@ use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use dc_markup::{
-    Body, CodeBlock, Draw, File, Files, Image, Macros, has_image_ending, is_image, markdown_to_storage, source,
-    storage_to_markdown, with_source,
+    Body, Changed, CodeBlock, Draw, File, Files, Image, Macros, Stored, Users, change_storage, has_image_ending,
+    is_image, markdown_to_storage, source, storage_to_markdown, with_source,
 };
 use url::Url;
 
@@ -54,8 +54,12 @@ fn write_with(markdown: &str, file: &dyn Fn(&str) -> Option<Vec<u8>>) -> Option<
 
 /// The Markdown of a body, and what is lost.
 fn read(storage: &str) -> Result<(String, String), String> {
+    read_with(storage, &|_| None)
+}
+
+fn read_with(storage: &str, users: Users<'_>) -> Result<(String, String), String> {
     let base = Url::parse("https://wiki.example.com").expect("URL");
-    storage_to_markdown(storage, &base, "DEV", &|_| None, &Macros::new(), &|_| None, &THEME)
+    storage_to_markdown(storage, &base, "DEV", &|_| None, &Macros::new(), users, &THEME)
         .map(|got| (got.text, got.lost.to_string()))
 }
 
@@ -516,4 +520,62 @@ pub fn files_stay(storage: &str) {
     let asked = asked.into_inner();
     let is_right = given == asked || asked.is_subset(&given) && known::changes(&nodes);
     assert!(is_right, "asks for {asked:?}, not {given:?}\n{storage}\n---\n{}", got.text);
+}
+
+/// The name for the key of the generators, which also make mentions with this name.
+fn user(_: &str) -> Option<String> {
+    Some("a".to_owned())
+}
+
+fn change(storage: &str, markdown: &str) -> Changed {
+    let base = Url::parse("https://wiki.example.com").expect("URL");
+    let old = Stored { storage, base: &base, space: "DEV", attachment: &|_| None, users: &user };
+    change_storage(&old, markdown, &|_| None, &|_| None, &Macros::new(), &THEME)
+        .unwrap_or_else(|e| panic!("{e}\n{storage}\n---\n{markdown}"))
+}
+
+/// A body whose Markdown is the same stays byte for byte.
+pub fn unchanged_stays(storage: &str) {
+    if parse(storage, DEEPEST).is_none() {
+        return;
+    }
+    let Ok((markdown, lost)) = read_with(storage, &user) else { return };
+    // Markdown can have fewer levels, and the name of a user in code is a text that nobody asks for.
+    if write(&markdown).is_none() || lost.contains("link in code") && markdown.contains("@a") {
+        return;
+    }
+    let got = change(storage, &markdown);
+    let is_same = got.body.text == storage && got.lost.is_empty() && got.body.images.is_empty();
+    assert!(is_same, "lost: {}\n{storage}\n---\n{markdown}\n---\n{}", got.lost, got.body.text);
+}
+
+/// A body with a change of its Markdown shows what the Markdown shows.
+pub fn change_shows(storage: &str, edit: impl Fn(&str) -> String) {
+    let Some(nodes) = parse(storage, DEEPEST) else { return };
+    let Ok((markdown, lost)) = read_with(storage, &user) else { return };
+    let new = edit(&markdown);
+    let none = |_: &str| None;
+    // The kept anchor of a footnote that is none any more is that of a new one with this number.
+    if new.contains("{#fn")
+        || lost.contains("text like an anchor")
+        || known::changes(&nodes)
+        || write_with(&new, &none).is_none()
+    {
+        return;
+    }
+    let got = change(storage, &new).body.text;
+    let context = || format!("{storage}\n---\n{markdown}\n---\n{new}\n---\n{got}");
+    let after = parse(&got, usize::MAX - 1).unwrap_or_else(|| panic!("not well-formed\n{}", context()));
+    // Both are read and written once more, as that makes one of the many forms of a body.
+    let settled = |body: &str| {
+        let (markdown, _) = read_with(body, &user).ok()?;
+        Some((write_with(&markdown, &none)?.text, markdown))
+    };
+    let whole = write_with(&new, &none).expect("a body").text;
+    let (Some((want, _)), Some((is, again))) = (settled(&whole), settled(&got)) else { return };
+    if known::changes(&after) || parse(&whole, DEEPEST).is_none_or(|nodes| known::changes(&nodes)) {
+        return;
+    }
+    let parsed = |body: &str| parse(body, usize::MAX - 1).unwrap_or_else(|| panic!("not well-formed\n{body}"));
+    same(&context(), &parsed(&want), &again, &is, &parsed(&is));
 }

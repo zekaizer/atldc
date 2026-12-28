@@ -8,6 +8,7 @@ use std::mem::take;
 use quick_xml::escape::{escape as escape_xml, resolve_html5_entity};
 
 use crate::model::{Align, Style, is_user, pixels};
+use crate::origin::{Origin, Span};
 use crate::parse::{SCHEMES, element, size, slugs};
 
 /// A piece of a line. White space is text.
@@ -61,6 +62,9 @@ pub(crate) struct Line {
     has_lines: bool,
     /// How often something was added.
     pub added: usize,
+    /// How many letters are in `pieces`, the white space not counted. A mention counts as one, whatever its name.
+    pub letters: usize,
+    pub spans: Vec<Span>,
     /// What is between the last piece and the next one. The space comes after the breaks.
     breaks: usize,
     space: String,
@@ -128,6 +132,7 @@ impl Line {
     }
 
     fn append(&mut self, text: &str) {
+        self.count(text);
         match self.pieces.last_mut() {
             Some(Piece::Text(last)) => last.push_str(text),
             _ => self.pieces.push(Piece::Text(text.to_owned())),
@@ -143,14 +148,20 @@ impl Line {
             return;
         }
         self.settle();
+        self.count(&text);
         match self.pieces.last_mut() {
             Some(Piece::Code(last)) => last.push_str(&text),
             _ => self.pieces.push(Piece::Code(text)),
         }
     }
 
+    fn count(&mut self, text: &str) {
+        self.letters += text.chars().filter(|c| !c.is_whitespace()).count();
+    }
+
     pub fn piece(&mut self, piece: Piece) {
         self.settle();
+        self.letters += usize::from(matches!(piece, Piece::Mention(_)));
         self.pieces.push(piece);
     }
 
@@ -1163,6 +1174,14 @@ fn has_entity(text: &str) -> bool {
 pub(crate) struct Part {
     pub shape: Shape,
     pub text: String,
+    /// Only the reader of the storage format gives it.
+    pub origin: Origin,
+}
+
+impl Part {
+    pub fn new(shape: Shape, text: String) -> Self {
+        Part { shape, text, origin: Origin::default() }
+    }
 }
 
 pub(crate) enum Shape {
@@ -1305,7 +1324,7 @@ pub(crate) fn table(mut rows: Vec<Vec<String>>, columns: &[Option<Align>]) -> St
 pub(crate) fn note(number: usize, inside: &[Part]) -> Part {
     let start = if matches!(inside.first(), Some(Part { shape: Shape::Paragraph, .. })) { " " } else { "\n    " };
     let text = format!("[^{number}]:{start}{}", indent(&join(inside, false), 4));
-    Part { shape: Shape::Paragraph, text: text.trim_end().to_owned() }
+    Part::new(Shape::Paragraph, text.trim_end().to_owned())
 }
 
 /// The name in each `{#name}` of a text. It is an anchor if a link goes to it, and else text.

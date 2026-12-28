@@ -67,6 +67,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "change"
+path = "fuzz_targets/change.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "wiki_read"
 path = "fuzz_targets/wiki_read.rs"
 test = false

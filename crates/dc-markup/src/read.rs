@@ -1,5 +1,6 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::mem::take;
+use std::ops::{Deref, Range};
 
 use quick_xml::Reader;
 use quick_xml::XmlVersion;
@@ -14,6 +15,7 @@ use crate::markdown::{
     quote, table,
 };
 use crate::model::{Align, Kind, Style, USER_KEY, is_user, pixels};
+use crate::origin::{Origin, Span};
 use crate::{Converted, Files, Lost, Macros, Theme, Users};
 
 /// The Markdown of a Confluence page. An error is a body that is not well-formed, nested too deep or with too large tables.
@@ -36,6 +38,32 @@ pub fn storage_to_markdown(
     users: Users<'_>,
     theme: &Theme,
 ) -> Result<Converted, String> {
+    outline(storage, base, space, file, macros, users, theme).map(|outline| outline.converted)
+}
+
+/// A Markdown text with where it is from.
+pub struct Outline {
+    pub converted: Converted,
+    /// Of each block. The footnotes at the end are one.
+    pub origins: Vec<Origin>,
+    /// Those of this page that the body refers to.
+    pub attachments: HashSet<String>,
+    /// The names of the anchors that the text shows as `{#name}`.
+    pub anchors: HashSet<String>,
+    /// The texts that look like one of these.
+    pub like_anchors: Lost,
+}
+
+/// As `storage_to_markdown`.
+pub fn outline(
+    storage: &str,
+    base: &Url,
+    space: &str,
+    file: Files<'_>,
+    macros: &Macros,
+    users: Users<'_>,
+    theme: &Theme,
+) -> Result<Outline, String> {
     let nodes = parse(storage)?;
     let new = || Writer {
         base,
@@ -65,16 +93,17 @@ pub fn storage_to_markdown(
         lost: Lost::default(),
     };
     let mut writer = new();
-    let mut text = writer.page(&nodes);
+    let (mut text, mut origins) = writer.page(&nodes);
     // A link can go to a heading below it, so the first reading finds the names for the second.
     if !writer.targets.is_empty() && !writer.headings.is_empty() {
         writer = Writer { names: names(&writer.headings, &writer.anchors, &writer.targets), ..new() };
-        text = writer.page(&nodes);
+        (text, origins) = writer.page(&nodes);
     }
     if writer.has_too_many_cells {
         return Err(format!("the tables have more than {MOST_CELLS} cells"));
     }
     let Writer { shown, mentioned, diagrams, anchors, like_anchors, targets, mut lost, .. } = writer;
+    origins.iter().for_each(|origin| lost.extend(origin.all_lost()));
     let count = |names: &HashMap<String, usize>, name: &String| names.get(name).copied().unwrap_or_default();
     for (name, macros) in &anchors {
         let kept = if targets.contains(name) { count(&like_anchors, name) } else { 0 };
@@ -84,7 +113,14 @@ pub fn storage_to_markdown(
         let new = count(&anchors, name)..count(&like_anchors, name);
         new.for_each(|_| lost.add("text like an anchor"));
     }
-    Ok(Converted { text, lost, files: shown, as_code: diagrams.names, users: mentioned })
+    let mut like = Lost::default();
+    for (name, macros) in &anchors {
+        (*macros..count(&like_anchors, name)).for_each(|_| like.add("text like an anchor"));
+    }
+    let mut attachments = HashSet::new();
+    collect_attachments(&nodes, &mut attachments);
+    let converted = Converted { text, lost, files: shown, as_code: diagrams.names, users: mentioned };
+    Ok(Outline { converted, origins, attachments, anchors: anchors.into_keys().collect(), like_anchors: like })
 }
 
 fn below(base: &Url, path: &[&str]) -> Url {
@@ -96,8 +132,31 @@ fn below(base: &Url, path: &[&str]) -> Url {
 }
 
 enum Node {
-    Text(String),
+    Text(Text),
     Element(Element),
+}
+
+impl Node {
+    fn place(&self) -> &Range<usize> {
+        match self {
+            Node::Text(text) => &text.place,
+            Node::Element(element) => &element.place,
+        }
+    }
+}
+
+struct Text {
+    text: String,
+    /// In the body, as the bytes of it.
+    place: Range<usize>,
+}
+
+impl Deref for Text {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.text
+    }
 }
 
 #[derive(Default)]
@@ -105,6 +164,10 @@ struct Element {
     name: String,
     attributes: Vec<(String, String)>,
     children: Vec<Node>,
+    /// In the body, as the bytes of it.
+    place: Range<usize>,
+    /// What is between its tags. `None` is an element of one tag.
+    inside: Option<Range<usize>>,
 }
 
 impl Element {
@@ -123,12 +186,26 @@ impl Element {
         self.elements().find(|element| element.name == name)
     }
 
+    /// The one that has all of its content.
+    fn only_child(&self) -> Option<&Element> {
+        let mut shown = self.children.iter().filter(|node| !is_blank(node));
+        match (shown.next(), shown.next()) {
+            (Some(Node::Element(only)), None) => Some(only),
+            _ => None,
+        }
+    }
+
+    /// Where its content starts, if it can have one.
+    fn start(&self) -> Option<usize> {
+        self.inside.as_ref().map(|inside| inside.start)
+    }
+
     /// All text inside, with its white space.
     fn text(&self) -> String {
         self.children
             .iter()
             .map(|node| match node {
-                Node::Text(text) => text.clone(),
+                Node::Text(text) => text.to_string(),
                 Node::Element(element) => element.text(),
             })
             .collect()
@@ -173,29 +250,39 @@ const DEEPEST_LIST: usize = 100;
 const MOST_CELLS: usize = 1_000_000;
 
 fn parse(storage: &str) -> Result<Vec<Node>, String> {
+    // The reader takes the mark of the byte order off and does not count it.
+    let mark = if storage.starts_with('\u{feff}') { '\u{feff}'.len_utf8() } else { 0 };
     let mut reader = Reader::from_str(storage);
     let mut open = vec![Element::default()];
     loop {
+        let start = mark + reader.buffer_position() as usize;
         let event = reader.read_event().map_err(|e| e.to_string())?;
+        let place = start..mark + reader.buffer_position() as usize;
+        let text = |text: String| Node::Text(Text { text, place: place.clone() });
         let closed = match event {
             Event::Start(tag) if open.len() > DEEPEST => {
                 return Err(format!("<{}> is nested too deeply", tag.name().as_ref()));
             }
             Event::Start(tag) => {
-                open.push(element(&tag)?);
+                open.push(Element { inside: Some(place.end..place.end), ..element(&tag, place)? });
                 continue;
             }
-            Event::Empty(tag) => Node::Element(element(&tag)?),
-            Event::End(_) => Node::Element(open.pop().unwrap_or_default()),
-            Event::Text(text) => Node::Text(text.xml10_content().into_owned()),
-            Event::CData(text) => Node::Text(text.xml10_content().into_owned()),
+            Event::Empty(tag) => Node::Element(element(&tag, place)?),
+            Event::End(_) => {
+                let mut element = open.pop().unwrap_or_default();
+                element.place.end = place.end;
+                element.inside = element.inside.map(|inside| inside.start..place.start);
+                Node::Element(element)
+            }
+            Event::Text(content) => text(content.xml10_content().into_owned()),
+            Event::CData(content) => text(content.xml10_content().into_owned()),
             Event::GeneralRef(entity) => {
                 let name = entity.xml10_content();
                 let known = match entity.resolve_char_ref().map_err(|e| e.to_string())? {
                     Some(character) => Some(character.to_string()),
                     None => resolve_html5_entity(&name).map(str::to_owned),
                 };
-                Node::Text(known.ok_or_else(|| format!("unknown entity &{name};"))?)
+                text(known.ok_or_else(|| format!("unknown entity &{name};"))?)
             }
             Event::Eof => break,
             Event::Comment(_) | Event::Decl(_) | Event::PI(_) | Event::DocType(_) => continue,
@@ -210,14 +297,14 @@ fn parse(storage: &str) -> Result<Vec<Node>, String> {
     }
 }
 
-fn element(tag: &BytesStart<'_>) -> Result<Element, String> {
+fn element(tag: &BytesStart<'_>, place: Range<usize>) -> Result<Element, String> {
     let mut attributes = Vec::new();
     for attribute in tag.attributes() {
         let attribute = attribute.map_err(|e| e.to_string())?;
         let value = attribute.normalized_value_with(XmlVersion::Implicit1_0, 1, resolve_html5_entity);
         attributes.push((attribute.key.as_ref().to_owned(), value.map_err(|e| e.to_string())?.into_owned()));
     }
-    Ok(Element { name: tag.name().as_ref().to_owned(), attributes, children: Vec::new() })
+    Ok(Element { name: tag.name().as_ref().to_owned(), attributes, children: Vec::new(), place, inside: None })
 }
 
 fn is_blank(node: &Node) -> bool {
@@ -232,6 +319,13 @@ fn is_empty(node: &Node) -> bool {
                 && element.children.iter().all(is_blank)
         }
     }
+}
+
+/// Of what is in a row, without the white space around it.
+fn place_of(nodes: &[Node]) -> Option<Range<usize>> {
+    let mut shown = nodes.iter().filter(|node| !is_blank(node));
+    let first = shown.next()?;
+    Some(first.place().start..shown.next_back().unwrap_or(first).place().end)
 }
 
 fn is_block(node: &Node) -> bool {
@@ -356,14 +450,24 @@ struct Writer<'a, 'f> {
 }
 
 impl Writer<'_, '_> {
-    fn page(&mut self, nodes: &[Node]) -> String {
+    fn page(&mut self, nodes: &[Node]) -> (String, Vec<Origin>) {
+        let all = nodes;
         let (nodes, notes) = notes(nodes).unwrap_or((nodes, Vec::new()));
         self.notes = notes.len();
         let mut parts = self.blocks(nodes, Role::Paragraph);
+        let mut origins = Vec::from_iter(parts.iter_mut().map(|part| take(&mut part.origin)));
+        let mut lost = Lost::default();
         for (note, number) in notes.iter().zip(1..) {
-            parts.push(self::note(number, &self.blocks(&note.children, Role::Paragraph)));
+            let inside = self.blocks(&note.children, Role::Paragraph);
+            inside.iter().for_each(|part| lost.extend(part.origin.all_lost()));
+            parts.push(self::note(number, &inside));
         }
-        document(&parts)
+        if !notes.is_empty()
+            && let Some(place) = place_of(&all[nodes.len()..])
+        {
+            origins.push(Origin { lost, ..Origin::of(&place) });
+        }
+        (document(&parts), origins)
     }
 
     fn blocks(&mut self, nodes: &[Node], role: Role) -> Vec<Part> {
@@ -381,30 +485,49 @@ impl Writer<'_, '_> {
     }
 
     fn add(&mut self, parts: &mut Vec<Part>, nodes: &[Node]) {
+        // Each block takes what is lost of it, so between two of them this is empty.
+        let mut outside = take(&mut self.lost);
         let mut line = self.new_line();
-        for node in nodes {
+        let mut start = 0;
+        for (i, node) in nodes.iter().enumerate() {
             match node {
                 Node::Element(element) if is_block(node) => {
                     let done = std::mem::replace(&mut line, self.new_line());
-                    self.end_paragraph(parts, done);
+                    self.end_paragraph(parts, done, place_of(&nodes[start..i]));
+                    outside.extend(take(&mut self.lost));
                     self.block(parts, element);
+                    outside.extend(take(&mut self.lost));
+                    start = i + 1;
                 }
                 _ => self.inline(&mut line, node),
             }
         }
-        self.end_paragraph(parts, line);
+        self.end_paragraph(parts, line, place_of(&nodes[start..]));
+        self.lost.extend(outside);
     }
 
-    fn end_paragraph(&mut self, parts: &mut Vec<Part>, line: Line) {
+    /// `place` is that of the line. It takes what is lost since the last block.
+    fn end_paragraph(&mut self, parts: &mut Vec<Part>, mut line: Line, place: Option<Range<usize>>) {
+        let before = parts.len();
+        let spans = take(&mut line.spans);
+        self.push_line(parts, line);
+        if let Some(part) = parts.get_mut(before) {
+            let place = place.unwrap_or_default();
+            let line = Some(place.clone());
+            part.origin = Origin { line, spans, lost: take(&mut self.lost), ..Origin::of(&place) };
+        }
+    }
+
+    fn push_line(&mut self, parts: &mut Vec<Part>, line: Line) {
         let pieces = finish(line);
         if let [Piece::Image { alt, title, width, target }] = &pieces[..]
             && let Some(name) = self.files.get(target)
             && let Some(text) = self.diagrams.code(name, [alt, title], *width, &mut self.lost)
         {
-            parts.push(Part { shape: Shape::Code, text });
+            parts.push(Part::new(Shape::Code, text));
         } else if !pieces.is_empty() {
             let role = if parts.is_empty() { self.role } else { Role::Paragraph };
-            parts.push(Part { shape: Shape::Paragraph, text: self.written(&pieces, role) });
+            parts.push(Part::new(Shape::Paragraph, self.written(&pieces, role)));
         }
     }
 
@@ -429,32 +552,56 @@ impl Writer<'_, '_> {
     }
 
     fn block(&mut self, parts: &mut Vec<Part>, element: &Element) {
+        let start = parts.len();
         if let Some(name) = element.macro_name() {
             return self.macro_block(parts, element, name);
         }
         self.note(element);
+        let shell = take(&mut self.lost);
         let children = &element.children;
+        let whole = Origin::of(&element.place);
         match element.name.as_str() {
             name @ ("h1" | "h2" | "h3" | "h4" | "h5" | "h6") => {
                 let level = name[1..].parse().unwrap_or(1);
                 let mut line = self.new_line();
                 self.heading(parts, &mut line, level, children);
+                let spans = take(&mut line.spans);
                 self.end_heading(parts, line, level);
+                match &mut parts[start..] {
+                    [part] if matches!(part.shape, Shape::Heading) => {
+                        let line = element.inside.clone();
+                        part.origin = Origin { line, spans, lost: take(&mut self.lost), shell, ..whole }
+                    }
+                    parts => self.bind(parts, element, shell),
+                }
             }
-            "ul" | "ol" | "ac:task-list" => self.list(parts, element),
+            "ul" | "ol" | "ac:task-list" => {
+                self.lost = shell;
+                self.list(parts, element);
+            }
             "pre" => {
                 let mut code = String::new();
                 self.code_text(&mut code, children);
-                parts.push(code_block("", &code));
+                let origin = Origin { lost: take(&mut self.lost), shell, ..whole };
+                parts.push(Part { origin, ..code_block("", &code) });
             }
-            "hr" => parts.push(Part { shape: Shape::Rule, text: "---".to_owned() }),
+            "hr" => {
+                let origin = Origin { shell, ..whole };
+                parts.push(Part { origin, ..Part::new(Shape::Rule, "---".to_owned()) });
+            }
             "blockquote" => {
-                let inside = self.blocks(children, Role::Quote);
+                let mut inside = self.blocks(children, Role::Quote);
                 if !inside.is_empty() {
-                    parts.push(Part { shape: Shape::Quote, text: quote(&join(&inside, false)) });
+                    let text = quote(&join(&inside, false));
+                    let inner = inside.iter_mut().map(|part| take(&mut part.origin)).collect();
+                    let origin = Origin { inner, start: element.start(), shell, ..whole };
+                    parts.push(Part { origin, ..Part::new(Shape::Quote, text) });
                 }
             }
-            "table" => self.table(parts, element),
+            "table" => {
+                self.lost = shell;
+                self.table(parts, element);
+            }
             name => {
                 let (around, in_code) = (self.around.len(), self.in_code);
                 self.around.extend(self.styles(element));
@@ -462,8 +609,31 @@ impl Writer<'_, '_> {
                 self.add(parts, children);
                 self.in_code = in_code;
                 self.around.truncate(around);
+                match &mut parts[start..] {
+                    // Without its only block the element is nothing. The cells of a layout stay.
+                    [part] if part.origin.places.len() == 1 && !name.starts_with("ac:layout") => {
+                        part.origin.places = whole.places;
+                        part.origin.after = whole.after;
+                        part.origin.shell.extend(shell);
+                    }
+                    _ => self.lost.extend(shell),
+                }
             }
         }
+    }
+
+    /// Makes one of what is from one element, and takes what is lost.
+    fn bind(&mut self, parts: &mut [Part], element: &Element, shell: Lost) {
+        let Some((last, before)) = parts.split_last_mut() else { return self.lost.extend(shell) };
+        for part in before {
+            part.origin.places = Vec::new();
+            part.origin.after = element.place.end;
+            part.origin.is_bound = true;
+        }
+        last.origin.places = vec![element.place.clone()];
+        last.origin.after = element.place.end;
+        last.origin.shell.extend(shell);
+        last.origin.shell.extend(take(&mut self.lost));
     }
 
     /// Confluence stores blocks in headings too. Those that are more than a line of text go between two headings.
@@ -518,7 +688,7 @@ impl Writer<'_, '_> {
         if !pieces.is_empty() {
             self.headings.push(plain(&pieces));
             let text = format!("{} {}", "#".repeat(level), self.written(&pieces, Role::Heading));
-            parts.push(Part { shape: Shape::Heading, text });
+            parts.push(Part::new(Shape::Heading, text));
         }
     }
 
@@ -546,22 +716,31 @@ impl Writer<'_, '_> {
         }
         let mut number = first;
         let mut items: Vec<(String, Vec<Part>)> = Vec::new();
+        let mut origins: Vec<Origin> = Vec::new();
+        let shell = take(&mut self.lost);
         let mut paragraphs = Vec::new();
         for node in children {
             let child = match node {
                 Node::Element(child) if is_item(node) => child,
                 _ => {
-                    if let Some((_, item)) = items.last_mut() {
+                    if let (Some((_, item)), Some(origin)) = (items.last_mut(), origins.last_mut()) {
                         self.add_to(item, std::slice::from_ref(node), Role::Item);
+                        origin.shell.extend(take(&mut self.lost));
+                        if !is_blank(node) {
+                            origin.after = node.place().end;
+                            origin.places[0].end = origin.after;
+                        }
                     }
                     continue;
                 }
             };
             self.note(child);
+            let mut origin = Origin::of(&child.place);
             let mut marker = if is_ordered { format!("{number}{sign}") } else { sign.to_string() };
             let mut body = child;
             if child.name == "ac:task" {
                 marker += &format!(" {}", checkbox(child));
+                origin.state = child.child("ac:task-status").and_then(|status| status.inside.clone());
                 match child.child("ac:task-body") {
                     Some(inside) => body = inside,
                     None => continue,
@@ -569,19 +748,30 @@ impl Writer<'_, '_> {
             }
             number += 1;
             let role = if child.name == "li" { Role::Item } else { Role::Task };
+            origin.start = body.start();
+            origin.shell = take(&mut self.lost);
             let inside = self.blocks(&body.children, role);
+            origin.shell.extend(take(&mut self.lost));
             if !inside.is_empty() {
                 let first = body.children.iter().find(|node| !is_blank(node));
                 paragraphs.push(matches!(first, Some(Node::Element(first)) if first.name == "p"));
             }
             items.push((marker, inside));
+            origins.push(origin);
         }
+        self.lost.extend(shell);
         if items.is_empty() {
             return;
         }
         if self.levels > DEEPEST_LIST {
             self.lost.add("deep list");
         }
+        for ((_, item), origin) in items.iter_mut().zip(&mut origins) {
+            origin.inner = item.iter_mut().map(|part| take(&mut part.origin)).collect();
+        }
+        // Text before the first item is a block of its own, and stays if the list goes.
+        let own = if place_of(outside).is_some() { origins[0].after..origins[0].after } else { list.place.clone() };
+        let place = if own.is_empty() { origins[0].places[0].start..origins[origins.len() - 1].after } else { own };
         // A blank line between two blocks of an item makes paragraphs of all items.
         let has_blank_line = |(_, parts): &(String, Vec<Part>)| {
             let without: usize = parts.iter().map(|part| part.text.len() + 1).sum();
@@ -606,18 +796,31 @@ impl Writer<'_, '_> {
                 if let Shape::List { next, .. } = &mut last.shape {
                     *next = Some(number);
                 }
+                last.origin.after = place.end;
+                last.origin.places.push(place);
+                last.origin.inner.extend(origins);
+                last.origin.shell.extend(take(&mut self.lost));
             }
-            _ => parts.push(Part { shape, text }),
+            _ => {
+                let start = Some(origins[0].places[0].start);
+                let origin = Origin { inner: origins, start, shell: take(&mut self.lost), ..Origin::of(&place) };
+                parts.push(Part { origin, ..Part::new(shape, text) });
+            }
         }
     }
 
     fn table(&mut self, parts: &mut Vec<Part>, table: &Element) {
         // Confluence stores text and captions between the rows too. They go before the table.
         let (mut trs, mut outside) = (Vec::new(), Vec::new());
+        let shell = take(&mut self.lost);
+        let first = parts.len();
         sort_out(table, &mut trs, &mut outside);
         for node in outside {
             self.add(parts, std::slice::from_ref(node));
         }
+        self.lost.extend(shell);
+        let shell = take(&mut self.lost);
+        let mut origins: Vec<Origin> = Vec::new();
         // All rows get as wide as the widest one.
         let (count, widest) = (trs.len(), self.free_cells / trs.len().max(1));
         let mut rows: Vec<Vec<String>> = Vec::new();
@@ -626,8 +829,9 @@ impl Writer<'_, '_> {
         let mut covered: Vec<usize> = Vec::new();
         // For each column, the alignment of its cells, and whether they show it.
         let mut alignments: Vec<Vec<(Option<Align>, bool)>> = Vec::new();
-        for row in trs {
+        for row in &trs {
             self.note(row);
+            let mut origin = Origin { shell: take(&mut self.lost), ..Origin::of(&row.place) };
             let is_header =
                 rows.is_empty() && row.elements().next().is_some() && row.elements().all(|c| c.name == "th");
             has_header |= is_header;
@@ -638,16 +842,18 @@ impl Writer<'_, '_> {
                     covered[cells.len()] -= 1;
                     cells.push(String::new());
                 }
+                origin.inner.resize_with(cells.len(), Origin::default);
                 let span = |name| cell.attribute(name).and_then(|n| n.parse().ok()).unwrap_or(1).clamp(1, 1000);
                 let (wide, high): (usize, usize) = (span("colspan"), span("rowspan"));
                 if wide > 1 || high > 1 {
-                    self.lost.add("merged cell");
+                    origin.shell.add("merged cell");
                 }
                 if cells.len() + wide > widest {
                     self.has_too_many_cells = true;
                     return;
                 }
-                let (mut text, align) = self.cell(cell, cell.name == "th" && !is_header);
+                let (mut text, align, inner) = self.cell(cell, cell.name == "th" && !is_header);
+                origin.inner.push(inner);
                 alignments.resize_with(alignments.len().max(cells.len() + wide), Vec::new);
                 alignments[cells.len()].push((align, !text.is_empty()));
                 for _ in 0..wide {
@@ -660,17 +866,28 @@ impl Writer<'_, '_> {
                 *rows = rows.saturating_sub(1);
             }
             rows.push(cells);
+            origin.is_bound = covered.iter().any(|rows| *rows > 0);
+            origins.push(origin);
         }
+        self.lost.extend(shell);
         let width = covered.len();
         if width == 0 {
-            return;
+            return origins.iter().for_each(|row| self.lost.extend(row.all_lost()));
         }
         self.free_cells -= count * width;
         if !has_header {
             rows.insert(0, Vec::new());
         }
         let columns: Vec<_> = alignments.iter().map(|cells| self.column(cells)).collect();
-        parts.push(Part { shape: Shape::Table, text: self::table(rows, &columns) });
+        // What is not in a row has no cell there.
+        origins.iter_mut().for_each(|row| row.inner.resize_with(width, Origin::default));
+        origins.iter_mut().last().into_iter().for_each(|row| row.is_bound = false);
+        let start = origins.first().map(|row| row.places[0].start);
+        let origin = Origin { inner: origins, start, shell: take(&mut self.lost), ..Origin::of(&table.place) };
+        parts.push(Part { origin, ..Part::new(Shape::Table, self::table(rows, &columns)) });
+        if parts.len() > first + 1 {
+            self.bind(&mut parts[first..], table, Lost::default());
+        }
     }
 
     /// The alignment that most cells of a column have.
@@ -689,7 +906,8 @@ impl Writer<'_, '_> {
     }
 
     /// A cell is one line in Markdown.
-    fn cell(&mut self, cell: &Element, is_bold: bool) -> (String, Option<Align>) {
+    fn cell(&mut self, cell: &Element, is_bold: bool) -> (String, Option<Align>, Origin) {
+        let mut origin = Origin { shell: take(&mut self.lost), ..Origin::of(&cell.place) };
         let of_paragraphs = || {
             let mut nodes = cell.children.iter().filter(|node| !is_blank(node)).map(|node| match node {
                 Node::Element(element) if element.name == "p" => alignment(element),
@@ -704,9 +922,21 @@ impl Writer<'_, '_> {
         let mut line = self.new_line();
         (self.place, self.alignment) = ("a table cell", align);
         self.flat(&mut line, &cell.children);
+        origin.lost = take(&mut self.lost);
+        // The elements that have all of the text can stay without it.
+        let mut inside = cell;
+        while let Some(only) = inside.only_child().filter(|only| matches!(only.name.as_str(), "p" | "div")) {
+            self.note(only);
+            inside = only;
+        }
+        origin.line = inside.inside.clone();
+        origin.spans = take(&mut line.spans);
+        let shell = take(&mut self.lost);
+        origin.lost.remove(&shell);
+        origin.shell.extend(shell);
         (self.place, self.alignment) = ("", None);
         self.around.truncate(around);
-        (self.written(&finish(line), Role::Cell), align)
+        (self.written(&finish(line), Role::Cell), align, origin)
     }
 
     /// Writes blocks where Markdown has only a line. Without a place of its own, a block here is text.
@@ -837,6 +1067,13 @@ impl Writer<'_, '_> {
     }
 
     fn inline(&mut self, line: &mut Line, node: &Node) {
+        let first = line.letters;
+        self.inline_node(line, node);
+        let is_text = matches!(node, Node::Text(_));
+        line.spans.push(Span { is_text, letters: first..line.letters, place: node.place().clone() });
+    }
+
+    fn inline_node(&mut self, line: &mut Line, node: &Node) {
         let element = match node {
             Node::Text(text) if self.in_code => return line.code(text),
             Node::Text(text) => {
@@ -1135,7 +1372,10 @@ impl Writer<'_, '_> {
 
     fn macro_block(&mut self, parts: &mut Vec<Part>, element: &Element, name: &str) {
         let code = element.child("ac:plain-text-body").map(Element::text);
-        let body = element.child("ac:rich-text-body").map_or(&[][..], |body| &body.children);
+        let rich = element.child("ac:rich-text-body");
+        let body = rich.map_or(&[][..], |body| &body.children);
+        let line = element.child("ac:plain-text-body").and_then(|body| body.inside.clone());
+        let (first, whole) = (parts.len(), Origin::of(&element.place));
         if let Some(code) = &code
             && let Some((language, _)) = self.macros.iter().find(|(_, known)| *known == name)
         {
@@ -1146,21 +1386,37 @@ impl Writer<'_, '_> {
                     self.lost.add(format!("macro {name} option {option}").trim_end());
                 }
             }
-            parts.push(code_block(language, code));
-            return self.add(parts, body);
+            let origin = Origin { line, shell: take(&mut self.lost), ..whole };
+            parts.push(Part { origin, ..code_block(language, code) });
+            self.add(parts, body);
+            if parts.len() > first + 1 {
+                self.bind(&mut parts[first..], element, Lost::default());
+            }
+            return;
         }
         if let Some(kind) = Kind::of_macro(name) {
             self.note(element);
-            let title = self.title(element, None).map_or(String::new(), |title| format!(" {title}"));
+            let shell = take(&mut self.lost);
+            let (title, spans) = self.title(element, None).unwrap_or_default();
+            let title = if title.is_empty() { title } else { format!(" {title}") };
+            let lost = take(&mut self.lost);
             let mut inside = Vec::from_iter(code.map(|code| code_block("", &code)));
+            for (part, body) in inside.iter_mut().zip(element.child("ac:plain-text-body")) {
+                part.origin = Origin { line: line.clone(), ..Origin::of(&body.place) };
+            }
             self.add_to(&mut inside, body, Role::Paragraph);
             let text = quote(&format!("[!{}]{title}\n{}", kind.name(), join(&inside, false)));
-            return parts.push(Part { shape: Shape::Quote, text });
+            let inner = inside.iter_mut().map(|part| take(&mut part.origin)).collect();
+            let start = rich.and_then(Element::start);
+            let line = element.title().and_then(|title| title.inside.clone());
+            let origin = Origin { inner, start, line, spans, lost, shell, ..whole };
+            return parts.push(Part { origin, ..Part::new(Shape::Quote, text) });
         }
         if is_code(name) {
-            if let Some(title) = self.title(element, Some(Style::Strong)) {
+            if let Some((title, spans)) = self.title(element, Some(Style::Strong)) {
                 self.lost.add("code title");
-                parts.push(Part { shape: Shape::Paragraph, text: title });
+                let origin = Origin { spans, shell: take(&mut self.lost), ..Origin::default() };
+                parts.push(Part { origin, ..Part::new(Shape::Paragraph, title) });
             }
             // The server writes `{code:java}` without a name for the language.
             let unnamed = || element.parameter("").filter(|_| name == "code");
@@ -1170,23 +1426,41 @@ impl Writer<'_, '_> {
             if self.macros.contains_key(language) {
                 self.lost.add(&format!("macro {name} language {language}"));
             }
-            parts.push(code_block(language, &code.unwrap_or_default()));
+            let origin = Origin { line, shell: take(&mut self.lost), ..whole };
+            parts.push(Part { origin, ..code_block(language, &code.unwrap_or_default()) });
         } else {
-            let mut line = self.new_line();
-            self.macro_inline(&mut line, element, name);
-            self.end_paragraph(parts, line);
-            parts.extend(code.map(|code| code_block("", &code)));
+            let mut shown = self.new_line();
+            self.macro_inline(&mut shown, element, name);
+            self.end_paragraph(parts, shown, None);
+            let (is_whole, end) = (code.is_none(), element.place.end);
+            for part in &mut parts[first..] {
+                let inside = rich.and_then(|rich| rich.inside.clone()).filter(|_| is_whole);
+                let (places, after) = match inside {
+                    Some(inside) => (vec![element.place.start..inside.start, inside.end..end], inside.start),
+                    None => (whole.places.clone(), end),
+                };
+                let (spans, shell) = (take(&mut part.origin.spans), take(&mut part.origin.lost));
+                part.origin = Origin { places, after, spans, shell, ..Origin::default() };
+            }
+            parts.extend(code.map(|code| Part { origin: Origin { line, ..whole }, ..code_block("", &code) }));
+            if is_whole {
+                return self.add(parts, body);
+            }
         }
         self.add(parts, body);
+        if parts.len() > first + 1 {
+            self.bind(&mut parts[first..], element, Lost::default());
+        }
     }
 
-    fn title(&mut self, element: &Element, style: Option<Style>) -> Option<String> {
+    fn title(&mut self, element: &Element, style: Option<Style>) -> Option<(String, Vec<Span>)> {
         let mut line = Line::default();
         style.into_iter().for_each(|style| line.start(style));
         self.flat(&mut line, &element.title()?.children);
+        let spans = take(&mut line.spans);
         let pieces = finish(line);
         let role = if style.is_some() { Role::Paragraph } else { Role::Title };
-        (!pieces.is_empty()).then(|| self.written(&pieces, role))
+        (!pieces.is_empty()).then(|| (self.written(&pieces, role), spans))
     }
 
     fn macro_inline(&mut self, line: &mut Line, element: &Element, name: &str) {
@@ -1335,7 +1609,7 @@ fn checkbox(task: &Element) -> &'static str {
 }
 
 fn code_block(language: &str, code: &str) -> Part {
-    Part { shape: Shape::Code, text: fence(language, &format!("{}\n", trimmed(code))) }
+    Part::new(Shape::Code, fence(language, &format!("{}\n", trimmed(code))))
 }
 
 /// Each line of code is code of its own.
@@ -1392,7 +1666,7 @@ fn names(headings: &[String], anchors: &HashMap<String, usize>, targets: &HashSe
 }
 
 /// `text` without each `{#name}` that is an anchor.
-fn without_anchors(text: &str, is_anchor: impl Fn(&str) -> bool) -> String {
+pub fn without_anchors(text: &str, is_anchor: impl Fn(&str) -> bool) -> String {
     let mut parts = text.split("{#");
     let mut rest = parts.next().unwrap_or_default().to_owned();
     for part in parts {
@@ -1440,6 +1714,18 @@ fn collect_links<'n>(nodes: &'n [Node], links: &mut HashMap<&'n str, HashSet<Str
                 links.entry(anchor).or_default().insert(element.text());
             }
             collect_links(&element.children, links);
+        }
+    }
+}
+
+/// The names of the attachments of this page that the nodes refer to.
+fn collect_attachments(nodes: &[Node], names: &mut HashSet<String>) {
+    for node in nodes {
+        if let Node::Element(element) = node {
+            if element.name == "ri:attachment" && element.elements().next().is_none() {
+                names.extend(element.attribute("ri:filename").map(str::to_owned));
+            }
+            collect_attachments(&element.children, names);
         }
     }
 }

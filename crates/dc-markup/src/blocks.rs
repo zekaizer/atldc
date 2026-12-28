@@ -115,7 +115,7 @@ impl Writer<'_> {
             }
         };
         if !text.is_empty() {
-            parts.push(Part { shape, text });
+            parts.push(Part::new(shape, text));
         }
     }
 
@@ -205,7 +205,7 @@ fn add_list(parts: &mut Vec<Part>, is_ordered: bool, items: Vec<(String, Vec<Par
         let marker = if is_ordered { format!("{number}{sign}") } else { format!("{sign}{task}") };
         item(&marker, blocks, true)
     });
-    parts.push(Part { shape, text: items.collect::<Vec<_>>().join("\n") });
+    parts.push(Part::new(shape, items.collect::<Vec<_>>().join("\n")));
 }
 
 #[cfg(test)]
