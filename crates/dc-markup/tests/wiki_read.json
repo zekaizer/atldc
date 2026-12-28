@@ -547,8 +547,8 @@
   },
   {
     "name": "user-before-a-bracket",
-    "wiki": "[~kim](a) [~kim][a] [a][~kim]",
-    "markdown": "[~kim]\\(a) [~kim][a] [a][~kim]",
+    "wiki": "[~kim](a) [~kim](#a) [~kim]([b|https://x.y]) [~kim](https://x.y) [~kim][a] [a][~kim]",
+    "markdown": "[~kim](a) [~kim]\\(#a) [~kim]([b](https://x.y)) [~kim]\\(https://x.y) [~kim][a] [a][~kim]",
     "lost": ""
   },
   {

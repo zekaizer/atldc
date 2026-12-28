@@ -916,6 +916,10 @@ fn text_has_no_backslash_that_it_does_not_need() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+const TOC: &str = "<ac:structured-macro ac:name=\"toc\" />";
+const KIM: &str = "<ac:link><ri:user ri:username=\"kim\" /></ac:link>";
+const LINK: &str = "<a href=\"https://x.y/\">https://x.y/</a>";
+
 /// What gets a backslash, and where.
 #[test]
 fn a_backslash_is_before_what_starts_a_mark() {
@@ -925,11 +929,20 @@ fn a_backslash_is_before_what_starts_a_mark() {
         ("<p>__init__.py</p>", r"\_\_init__.py"),
         ("<p>[a](b)</p>", r"[a\](b)"),
         ("<p>![x](../a.svg)</p>", r"![x\](../a.svg)"),
-        ("<p>[macro toc](b)</p>", r"[macro toc\](b)"),
+        ("<p>[macro toc](b)</p>", r"\[macro toc\](b)"),
         (
             "<p>[macro toc] [macro toc](b c) [macro toc: a=b, c=d]</p>",
             r"\[macro toc] \[macro toc](b c) \[macro toc: a=b, c=d]",
         ),
+        // Behind a real one, only what would make a link of it.
+        (&format!("<p>{TOC}(b) {TOC}(b c)</p>"), "[macro toc](b) [macro toc](b c)"),
+        (&format!("<p>{TOC}(#b) {TOC}(#b c)</p>"), r"[macro toc]\(#b) [macro toc](#b c)"),
+        (
+            &format!("<p>{TOC}({LINK}) {TOC}({LINK} b) {TOC}(b {LINK})</p>"),
+            r"[macro toc]\(https://x.y/) [macro toc](https://x.y/ b) [macro toc](b https://x.y/)",
+        ),
+        // Without the link of the second one, the first has the end of one.
+        (&format!("<p>{KIM}(#b{KIM}(#c)</p>"), r"[~kim]\(#b[~kim]\(#c)"),
         (
             "<p>[macro toc: a] [macro toc: a=`] [macro toc: a=&lt;b&gt;] [macro toc</p>",
             "[macro toc: a] [macro toc: a=`] [macro toc: a=\\<b>] [macro toc",
@@ -1515,6 +1528,8 @@ fn a_long_page_is_read_in_no_longer_than_its_length() {
         "<br />",
         "<br /><br />",
         "<u>*</u>",
+        "[~a](#b",
+        "<ac:link><ri:user ri:username=\"a\" /></ac:link>(#b)",
         "<strong>*</strong>",
         "<strong>a</strong> ",
         "<em>a</em>",

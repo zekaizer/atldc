@@ -34,7 +34,8 @@ Measured with Confluence 9.2:
 
 1. **`[macro NAME: KEY=VALUE, KEY=VALUE]` is this macro on a page and in a comment on one**, in a paragraph of its own
    and in a line, a list or a cell. It is what `read` showed before, so nobody has to learn two forms.
-   In code, in the text of a link and as `\[macro …]` it is text. For Jira it is always text.
+   In code, in the text of a link and as `\[macro …]` it is text. For Jira it is always text. Parentheses behind it are
+   as in ADR 17 (point 1).
 2. **A comma belongs to the value, unless a name and `=` follow it. A backslash always does**, so a value is what the
    server stores, as in `jqlQuery=text ~ "\"login fails\""`. There is no escape for other values, as no page needs one.
    Brackets in a value come in pairs, and it does not end with a backslash. In a table cell `\|` is a bar, as in all

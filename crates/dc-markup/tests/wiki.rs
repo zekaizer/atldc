@@ -312,6 +312,13 @@ fn a_long_line_takes_no_longer_than_its_length() {
         "[a](https://a.b)",
         "<https://a.b> ",
         "[a](https://a.b \"b\"),",
+        "[~a](b) ",
+        "[~a](",
+        "[~a](<",
+        "[~a](#b \"",
+        "[~a](#b \\\" (",
+        "[macro a: b=1](",
+        "[macro a: b=[",
         "a  \n",
         "가",
     ] {

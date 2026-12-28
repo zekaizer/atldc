@@ -2294,9 +2294,9 @@ mod tests {
     fn a_text_like_a_macro_stays_one_whatever_is_behind_it() {
         check("<p>[macro a](b</p><p>c</p>", "\\[macro a](b\n\nc");
         check("<p>[macro a](b</p><p>(c)</p>", "\\[macro a](b\n\n(c)");
-        check("<p>[macro a](b &lt;b&gt;</p><p>c</p>", "[macro a\\](b \\<b>\n\nc");
+        check("<p>[macro a](b &lt;b&gt;</p><p>c</p>", "\\[macro a\\](b \\<b>\n\nc");
         // A bracket can follow.
-        check("<p>[macro a](b <em>c</em>)</p>", "[macro a\\](b *c*)");
+        check("<p>[macro a](b <em>c</em>)</p>", "\\[macro a\\](b *c*)");
     }
 
     /// What reads as another macro is text.

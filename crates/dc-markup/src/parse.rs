@@ -14,7 +14,6 @@ use comrak::{Anchorizer, Arena, Options, ResolvedReference, parse_document};
 use quick_xml::escape::{resolve_html5_entity, unescape_with};
 use quick_xml::events::attributes::Attributes;
 
-use crate::markdown::is_target;
 use crate::model::{Align, Block, Cell, Inline, Kind, Macro, Source, Style, Target, Task, is_name, pixels, plain};
 use crate::raster::has_image_ending;
 use crate::svg::{Cut, Drawing, Start, cut, is_hash, is_in_stem, percent_decoded};
@@ -191,7 +190,7 @@ fn free_sign(source: &str) -> String {
 }
 
 /// Puts `sign` at the end of each label, and between it and what the parser would take together with it: the label of
-/// another link before or behind it, and the colon of a definition.
+/// another link before or behind it, the colon of a definition, and words in parentheses.
 ///
 /// The parser takes no label with a bracket in it, so such a bracket gets a backslash behind two signs. `clean` takes it
 /// out. A label that stays text has `sign` behind its first bracket: one in the text of a link, which would be none, and
@@ -206,12 +205,13 @@ fn mark_labels(source: &str, sign: &str) -> (String, HashSet<String>) {
     for (i, (start, label)) in labels.into_iter().enumerate() {
         let is_linked = linked.contains(&i);
         let is_behind_label = !is_linked && done < start && source[..start].ends_with(']');
-        text.extend([&source[done..start], if is_linked { "\\[" } else { "[" }]);
+        text += &source[done..start];
         let Some(label) = label else {
-            text += sign;
             done = start + "[".len();
+            text.extend([&source[start..done], sign]);
             continue;
         };
+        text += if is_linked { "\\[" } else { "[" };
         if is_behind_label {
             text.insert_str(text.len() - "[".len(), sign);
         }
@@ -225,7 +225,7 @@ fn mark_labels(source: &str, sign: &str) -> (String, HashSet<String>) {
         escaped += &label[from..];
         text.extend([&*escaped, if is_linked { "\\" } else { sign }, "]"]);
         done = start + "[]".len() + label.len();
-        text += if !is_linked && source[done..].starts_with(['[', ':']) { sign } else { "" };
+        text += if !is_linked && source[done..].starts_with(['[', ':', '(']) { sign } else { "" };
         if !is_linked {
             marked.insert(joined(&escaped.replace(sign, "")));
         }
@@ -245,10 +245,13 @@ fn linked(source: &str, labels: &[(usize, Option<&str>)], sign: &str) -> HashSet
     }
     let (mut text, mut done) = (String::new(), 0);
     for (i, (start, label)) in labels.iter().enumerate() {
-        if let Some(label) = label {
-            text.extend([&source[done..*start], sign, &i.to_string(), sign]);
-            done = start + "[]".len() + label.len();
-        }
+        let behind = start + "[".len();
+        let (from, number, end) = match label {
+            Some(label) => (*start, i.to_string(), behind + label.len() + "]".len()),
+            None => (behind, String::new(), behind),
+        };
+        text.extend([&source[done..from], sign, &number, sign]);
+        done = end;
     }
     text += &source[done..];
     let arena = Arena::new();
@@ -270,7 +273,7 @@ fn linked(source: &str, labels: &[(usize, Option<&str>)], sign: &str) -> HashSet
 }
 
 /// What is meant as a mention or a macro: where its first bracket is, and what is between its brackets. That is `None` for
-/// a macro that the notation cannot have.
+/// a macro that the notation cannot have, and for its second bracket, if words in parentheses would make a link of it.
 fn labels(text: &str) -> Vec<(usize, Option<&str>)> {
     let (mut labels, mut from) = (Vec::new(), 0);
     while let Some(start) = text[from..].find('[').map(|at| from + at) {
@@ -284,17 +287,23 @@ fn labels(text: &str) -> Vec<(usize, Option<&str>)> {
         if !is_macro && !is_mention() || is_escaped(text, start) {
             continue;
         }
+        let is_image = text[..start].ends_with('!') && !is_escaped(text, start - 1);
         match label(rest) {
             // It is the text of a link.
-            Some(label) if is_link(&rest[label.len() + 1..]) => {}
+            Some(label) if becomes_link(&rest[label.len() + 1..], is_image) => {}
             Some(label) if meant(label).is_some() => {
                 from += label.len() + 1;
                 labels.push((start, Some(label)));
             }
-            _ if is_macro => labels.push((start, None)),
+            label if is_macro => {
+                labels.push((start, None));
+                let end = label.map(|label| from + label.len()).filter(|end| text[end + 1..].starts_with('('));
+                labels.extend(end.map(|end| (end, None)));
+            }
             _ => {}
         }
     }
+    labels.sort_by_key(|(start, _)| *start);
     labels
 }
 
@@ -317,18 +326,59 @@ fn macro_name(text: &str) -> Option<&str> {
     Some(&rest[..end]).filter(|name| is_name(name))
 }
 
-/// Whether `text`, which is behind a label, can be the target of a link. That ends with the paragraph.
-fn is_link(text: &str) -> bool {
-    /// Longer than an address that a server accepts.
-    const LONGEST: usize = 10_000;
-    if !text.starts_with('(') {
-        return false;
+/// Whether `text`, which is behind a label, makes a link of it that a server can have, or an image. Other words in
+/// parentheses are a text there, like the role of somebody.
+pub(crate) fn becomes_link(text: &str, is_image: bool) -> bool {
+    destination(text).is_some_and(|url| {
+        is_image
+            || url.starts_with('#')
+            || attachment(url).is_some()
+            || scheme(url).is_some_and(|scheme| SCHEMES.contains(&scheme.as_str()))
+    })
+}
+
+/// Where the link goes to that has `text` behind its second bracket, by the rules of the parser.
+fn destination(text: &str) -> Option<&str> {
+    let space = [' ', '\t', '\n', '\u{b}', '\u{c}'];
+    let rest = text.strip_prefix('(')?.trim_start_matches(space);
+    let (url, rest) = if let Some(rest) = rest.strip_prefix('<') {
+        let (url, rest) = rest.split_at(unescaped(rest, |c| matches!(c, '<' | '>' | '\n'))?);
+        (url, rest.strip_prefix('>')?)
+    } else {
+        let mut depth = 0;
+        let end = unescaped(rest, |c| {
+            depth += i32::from(c == '(') - i32::from(c == ')');
+            c == ' ' || c.is_ascii_control() || !(0..=32).contains(&depth)
+        });
+        rest.split_at(end.filter(|_| depth <= 0)?)
+    };
+    let mut end = rest.trim_start_matches(space);
+    if end.len() < rest.len()
+        && let Some(start @ ('"' | '\'' | '(')) = end.chars().next()
+    {
+        let title = &end[1..];
+        end = &title[unescaped(title, |c| c == start || start == '(' && c == ')')?..];
+        end = end.strip_prefix(if start == '(' { ')' } else { start })?.trim_start_matches(space);
     }
-    let end = text.char_indices().nth(LONGEST).map_or(text.len(), |(at, _)| at);
-    let start = &text[..end];
-    let paragraph = start.match_indices('\n').find(|(at, _)| is_blank_line(&text[at + 1..])).map(|(at, _)| at);
-    let target: Vec<_> = text[..paragraph.unwrap_or(end)].chars().collect();
-    is_target(&target, paragraph.is_none() && end < text.len())
+    let link = &text[..text.len() - end.len()];
+    // The paragraph ends there.
+    let is_cut = link.match_indices('\n').any(|(at, _)| is_blank_line(&link[at + 1..]));
+    (end.starts_with(')') && !is_cut).then_some(url)
+}
+
+/// Where the first character is that `is_end` says yes to and that has no backslash.
+fn unescaped(text: &str, mut is_end: impl FnMut(char) -> bool) -> Option<usize> {
+    let mut is_escaped = false;
+    text.find(|c: char| {
+        let was_escaped = take(&mut is_escaped) && c.is_ascii_punctuation();
+        is_escaped = c == '\\' && !was_escaped;
+        !was_escaped && is_end(c)
+    })
+}
+
+/// The name of the file, of a target that names one.
+fn attachment(url: &str) -> Option<&str> {
+    url.strip_prefix("attachment:").filter(|name| !name.is_empty())
 }
 
 /// Whether `text` starts with a line that has nothing in it but the marks of quotes.
@@ -1597,7 +1647,7 @@ impl Parser<'_> {
 
     /// The name of an attachment. What is new has none yet, so the file is missing there.
     fn attachment(&mut self, url: &str) -> Option<String> {
-        let name = url.strip_prefix("attachment:").filter(|name| !name.is_empty())?.replace('\n', " ");
+        let name = attachment(url)?.replace('\n', " ");
         if self.present.is_none_or(|present| !present.names.contains(&name)) {
             self.lost.add(&format!("attachment {name}"));
         }

@@ -33,6 +33,8 @@ documentation of CQL for Data Center does not name this field.
 
 1. **`[~kim]` in Markdown is a mention, on Jira and on Confluence.** It is what Jira itself uses, so models know it.
    In code it stays text, and so does `\[~kim]`.
+   Words in parentheses behind it are text, like a role: `[~kim](QA)`. It is the text of a link only if they are a
+   target that atldc can link to, as in `[~kim](https://a.b)`.
 2. **`read` gives a mention in the same form**, and it is no loss. Text that only looks like one gets a backslash.
 3. **For a key, `read` asks the server for the name, once for each user.** `--json` asks for nothing.
 4. **A user without a name is `[~userkey:KEY]`**: one that the server does not have any more, and all that are left

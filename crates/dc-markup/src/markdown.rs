@@ -9,7 +9,7 @@ use quick_xml::escape::{escape as escape_xml, resolve_html5_entity};
 
 use crate::model::{Align, Macro, Style, pixels};
 use crate::origin::{Origin, Span};
-use crate::parse::{SCHEMES, element, label, meant, size, slugs};
+use crate::parse::{SCHEMES, becomes_link, element, label, meant, size, slugs};
 
 /// A piece of a line. White space is text.
 #[derive(Debug, PartialEq)]
@@ -306,6 +306,8 @@ pub(crate) fn line(pieces: &[Piece], role: Role, known: &str) -> String {
     // Whether a line of the source starts here.
     let mut is_start = true;
     let mut has_bracket = false;
+    // Where a parenthesis is behind a label.
+    let mut behind_labels = Vec::new();
     for (i, (bit, link)) in bits.iter().enumerate() {
         match bit {
             Bit::Text(text) => {
@@ -322,9 +324,12 @@ pub(crate) fn line(pieces: &[Piece], role: Role, known: &str) -> String {
                 let is_changed = match bits[..i] {
                     [(Bit::Markup(_), _)] if role == Role::Quote && *link > 0 => text.starts_with('!'),
                     [(Bit::Note(_), _)] | [.., (Bit::Break, _), (Bit::Note(_), _)] => text.starts_with(['(', ':']),
-                    [.., (Bit::Label(_) | Bit::Note(_), _)] => text.starts_with('('),
+                    [.., (Bit::Note(_), _)] => text.starts_with('('),
                     _ => false,
                 };
+                if matches!(bits[..i], [.., (Bit::Label(_), _)]) && text.starts_with('(') {
+                    behind_labels.push(out.len());
+                }
                 out.extend(is_changed.then_some('\\'));
                 let place = Place {
                     at,
@@ -352,6 +357,12 @@ pub(crate) fn line(pieces: &[Piece], role: Role, known: &str) -> String {
             Bit::Break => out.push('\n'),
         }
         is_start = matches!(bit, Bit::Break);
+    }
+    // From the last one, as a backslash there is a part of what is behind the label before it.
+    for at in behind_labels.into_iter().rev() {
+        if becomes_link(&out[at..], false) {
+            out.insert(at, '\\');
+        }
     }
     let is_block = !matches!(role, Role::Task | Role::Heading | Role::Cell);
     // Each line can begin a footnote.
@@ -951,17 +962,15 @@ fn is_macro(rest: &[char], after: Option<char>) -> bool {
     let rest = rest.iter().collect::<String>().replace('\\', "\\\\");
     // What is in it can get a backslash of its own.
     let escaped = rest.replace("[macro ", "\\[macro ").replace("[~", "\\[~");
-    // Before a target the second bracket gets the backslash.
-    let is_text = |behind: &str| is_target(&behind.chars().collect::<Vec<_>>(), after.is_some());
     let is_one = |rest: &str| match label(rest) {
-        Some(label) => meant(label).is_some() && !is_text(&rest[label.len() + 1..]),
+        Some(label) => meant(label).is_some(),
         None => after.is_some_and(|c| !"[<`".contains(c)),
     };
     is_one(&rest) || is_one(&escaped) || is_one(&escaped.replace("](", "\\]("))
 }
 
 /// Whether what follows a `]` is the target of a link. `goes_on` is whether something is after the text.
-pub(crate) fn is_target(rest: &[char], goes_on: bool) -> bool {
+fn is_target(rest: &[char], goes_on: bool) -> bool {
     let Some((&'(', rest)) = rest.split_first() else { return false };
     let skip = |rest: &[char], is: &mut dyn FnMut(&char) -> bool| rest.iter().take_while(|c| is(c)).count();
     let rest = &rest[skip(rest, &mut |c| c.is_ascii_whitespace())..];

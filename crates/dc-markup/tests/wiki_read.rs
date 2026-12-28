@@ -425,6 +425,8 @@ fn a_long_text_takes_no_longer_than_its_length() {
         ":)",
         "가 ",
         "\u{a0}",
+        "[~a](#b)",
+        "[~a](#b",
     ];
     std::thread::scope(|scope| {
         // The text after a piece can count for each of the pieces.
