@@ -217,6 +217,62 @@ fn what_is_gone_from_a_text_that_is_somewhere_else_is_lost() {
     check_gone(panel, "g", ["", "colour"]);
 }
 
+/// As `check`, with what is removed together with its text and without a loss.
+#[track_caller]
+fn check_removed(storage: &str, markdown: &str, want: &str, removed: &str) {
+    let got = change(storage, markdown);
+    assert_eq!(got.body.text, want, "of {markdown:?}");
+    assert_eq!([got.lost.to_string(), got.removed.to_string()], ["", removed], "of {markdown:?}");
+}
+
+#[test]
+fn a_changed_part_takes_the_place_of_the_one_that_it_has_its_words_of() {
+    let marked = "<ac:inline-comment-marker ac:ref=\"1\">Login is slow</ac:inline-comment-marker>";
+    let comment = "inline comment";
+    let blocks = format!("<p>{marked}</p><p>The cache is <em>full</em></p><p>c</p>");
+    check_removed(&blocks, "The cache is *empty*\n\nc", "<p>The cache is <em>empty</em></p><p>c</p>", comment);
+    let items = format!("<ul><li>{marked}</li><li class=\"x\">The cache is full</li><li>c</li></ul>");
+    check_removed(
+        &items,
+        "- The cache is empty\n- c",
+        "<ul><li class=\"x\">The cache is empty</li><li>c</li></ul>",
+        comment,
+    );
+    let row = |cells: [&str; 2]| format!("<tr><td>{}</td><td>{}</td></tr>", cells[0], cells[1]);
+    let table = |rows: &[String]| {
+        format!("<table class=\"x\"><tbody><tr><th>A</th><th>B</th></tr>{}</tbody></table>", rows.concat())
+    };
+    let [one, two, three] = [["1", marked], ["The cache", "is full"], ["3", "c"]].map(row);
+    check_removed(
+        &table(&[one, two, three.clone()]),
+        "| A | B |\n| --- | --- |\n| The cache | is empty |\n| 3 | c |",
+        &table(&[row(["The cache", "is empty"]), three]),
+        comment,
+    );
+    // The new part is before the changed one.
+    check_piece(
+        &blocks,
+        ["Login is slow", "A new text\n\nLogin is so slow"],
+        [
+            "<p><ac:inline-comment-marker ac:ref=\"1\">Login is",
+            "<p>A new text</p><p><ac:inline-comment-marker ac:ref=\"1\">Login is so",
+        ],
+        "",
+    );
+}
+
+#[test]
+fn a_new_text_gets_nothing_of_an_old_one_without_a_common_word() {
+    let red = |text: &str| format!("<p style=\"color: red;\">{text}</p>");
+    let storage = format!("{}<p>c</p>", red("One two"));
+    check(&storage, ["One two", "Three four"], "<p>Three four</p><p>c</p>", "colour");
+    check_piece(&storage, ["One two", "One four"], ["two", "four"], "");
+    // Without a word there is nothing in common that is gone.
+    let row = "<tr><td style=\"color: red;\">-</td><td/></tr>";
+    let table = format!("<table><tbody><tr><th>A</th><th>B</th></tr>{row}</tbody></table>");
+    check_piece(&table, ["| - |  |", "| 1 | 2 |"], [">-</td><td/>", ">1</td><td>2</td>"], "");
+}
+
 #[test]
 fn a_macro_line_that_was_copied_is_text() {
     let storage = format!("{TOC}<p>a</p>");

@@ -31,8 +31,10 @@ Markdown again and compare it with the new one.
    beside such a file is the attachment as long as its content is the same. A mention is compared by its user, so the
    name and the key of a user are the same (ADR 17).
 4. **The longest common sequence decides which parts are the same.** Between two of these, a changed part takes the place
-   of an old one of the same kind, in their order. A part that is the same as an old one at another place of the same list,
-   table or body is moved. Nothing is compared by similarity.
+   of an old one of the same kind. Of all pairs that keep the order, atldc takes those that have the most words in common.
+   An old part with something that Markdown cannot hold needs at least one, so that a new text does not get the comment or
+   the colour of another one. A part that is the same as an old one at another place of the same list, table or body is
+   moved.
 5. **What Markdown does not show stays**: the cells of a layout, empty paragraphs, the attributes of a list. A new part
    goes behind the one before it, into the same element.
 6. **The line `[macro NAME: …]` stands for the macro.** Without the line the macro is gone and its body stays. A changed
@@ -40,8 +42,9 @@ Markdown again and compare it with the new one.
 7. **Whatever Markdown cannot hold and the result has not any more is named.** atldc finds it by a comparison of the old
    body with the result. It is a loss, and the update is refused, unless it was in a part that is gone together with its
    text. The answer names that as `removed with its text`. The text is still there if at least half of it, by each two
-   words that are next to each other, is new somewhere else in the Markdown. If another part between the same neighbours
-   has changed, it is open which one is gone, so that is a loss too. `--allow-loss` allows the losses.
+   words that are next to each other, is new somewhere else in the Markdown. If a new part between the same
+   neighbours has no word of an old one, or as many of the one that is gone as of the one it takes the place of, it is
+   open what became of the old one, so that is a loss too. `--allow-loss` allows the losses.
 8. **The result is read again.** If it does not say what the new Markdown says, atldc converts the whole text, and all
    that is lost counts.
 
@@ -62,6 +65,8 @@ Markdown again and compare it with the new one.
 - **Only whole blocks.** One word in a line with a status would lose the status, and one in a table all colours of the table.
 - **Marks in the Markdown for the parts that it cannot hold.** Every reader would pay for them, and an agent can break
   them.
-- **Pairs by similarity.** Which part keeps its comment would depend on a limit that nobody sees.
+- **Pairs in their order only.** If a paragraph is taken out and the next one changes, the next one would get its comment.
+- **A limit for how much a pair must have in common.** Which part keeps its comment would depend on a number that nobody
+  sees.
 - **Commands for single changes, such as replacing a text.** They would need a second way to name a place, and the
   loss would stay the same for a line that has to be converted.

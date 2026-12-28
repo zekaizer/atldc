@@ -1,6 +1,7 @@
 //! Changes only those parts of a body whose Markdown has changed.
 
 use std::cell::RefCell;
+use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::mem::take;
@@ -367,11 +368,12 @@ fn line_key(line: &[Inline]) -> String {
 }
 
 /// A block, an item or a row, as `plan` compares it.
-struct Unit {
+struct Unit<'a> {
     /// Those of an old one in each form that the text can have.
     keys: Vec<String>,
     /// One that has changed takes the place of one of the same kind.
     kind: u8,
+    piece: Piece<'a>,
 }
 
 /// What becomes of the old units and where the new ones come from, in their order.
@@ -430,8 +432,131 @@ fn common(old: &[usize], new: &[usize], same: &dyn Fn(usize, usize) -> bool) -> 
     found
 }
 
+/// The old and the new units between two that have stayed.
+struct Gap<'p> {
+    olds: &'p [usize],
+    news: &'p [usize],
+    /// The numbers of the words of each, in their order.
+    old_words: Vec<Vec<usize>>,
+    new_words: Vec<Vec<usize>>,
+    /// Whether an old one has something that Markdown does not show.
+    hides: Vec<bool>,
+    /// Whether it is known by what it is bound to.
+    is_bound: Vec<bool>,
+}
+
+impl<'p> Gap<'p> {
+    /// `is_bound` is for a number in `olds`.
+    fn new(
+        is_bound: &dyn Fn(usize) -> bool,
+        origins: &[Origin],
+        old: &[Unit<'_>],
+        new: &[Unit<'_>],
+        olds: &'p [usize],
+        news: &'p [usize],
+    ) -> Self {
+        let mut numbers: HashMap<String, usize> = HashMap::new();
+        let mut words = |unit: &Unit<'_>| {
+            let mut lines = Vec::new();
+            unit.piece.add_lines(&mut lines);
+            let mut words = Vec::new();
+            for word in lines.into_iter().flatten() {
+                let next = numbers.len();
+                words.push(*numbers.entry(word).or_insert(next));
+            }
+            words.sort_unstable();
+            words
+        };
+        Gap {
+            olds,
+            news,
+            old_words: olds.iter().map(|i| words(&old[*i])).collect(),
+            new_words: news.iter().map(|j| words(&new[*j])).collect(),
+            hides: olds.iter().map(|i| !origins[*i].all_lost().is_empty()).collect(),
+            is_bound: olds.iter().map(|i| is_bound(*i)).collect(),
+        }
+    }
+
+    /// How many words both have. The numbers here and below are those in the gap.
+    fn shared(&self, a: usize, b: usize) -> usize {
+        let (old, new) = (&self.old_words[a], &self.new_words[b]);
+        let (mut i, mut j, mut count) = (0, 0, 0);
+        while i < old.len() && j < new.len() {
+            match old[i].cmp(&new[j]) {
+                Ordering::Less => i += 1,
+                Ordering::Greater => j += 1,
+                Ordering::Equal => (i, j, count) = (i + 1, j + 1, count + 1),
+            }
+        }
+        count
+    }
+
+    /// Whether the new one can have what the old one hides, if they have `shared` words in common.
+    fn can_pair(&self, a: usize, shared: usize) -> bool {
+        shared > 0 || !self.hides[a] || self.is_bound[a] || self.old_words[a].is_empty()
+    }
+
+    /// The pairs of the same kind, with both numbers rising, that share the most words. Of these, the most pairs, and then
+    /// those of which the least hide something: if two old ones are equally like a new one, it is open which it was.
+    fn pairs(&self, is_kind: &dyn Fn(usize, usize) -> bool) -> Vec<(usize, usize)> {
+        /// The most pairs to compare. The parts of a larger gap are paired in their order.
+        const MOST: usize = 1 << 20;
+        let (count, width) = (self.olds.len(), self.news.len());
+        if count * width > MOST {
+            let all = |count: usize| (0..count).collect::<Vec<_>>();
+            let has_half = |a: usize, b: usize| self.shared(a, b) * 2 >= self.old_words[a].len();
+            return common(&all(count), &all(width), &|a, b| is_kind(a, b) && (!self.hides[a] || has_half(a, b)));
+        }
+        let most = count.min(width) + 1;
+        let mut found = Vec::new();
+        let mut weights = vec![0; count * width];
+        for (at, weight) in weights.iter_mut().enumerate() {
+            let (a, b) = (at / width, at % width);
+            let shared = self.shared(a, b);
+            if is_kind(a, b) && self.can_pair(a, shared) {
+                *weight = (shared * most + 1) * most + usize::from(!self.hides[a]);
+            }
+        }
+        // The weight of the best pairs of what starts at each pair.
+        let mut best = vec![0; (count + 1) * (width + 1)];
+        let at = |a: usize, b: usize| a * (width + 1) + b;
+        for a in (0..count).rev() {
+            for b in (0..width).rev() {
+                let pair = if weights[a * width + b] > 0 { best[at(a + 1, b + 1)] + weights[a * width + b] } else { 0 };
+                best[at(a, b)] = pair.max(best[at(a + 1, b)]).max(best[at(a, b + 1)]);
+            }
+        }
+        let (mut a, mut b) = (0, 0);
+        while a < count && b < width {
+            let weight = weights[a * width + b];
+            if weight > 0 && best[at(a, b)] == best[at(a + 1, b + 1)] + weight {
+                found.push((a, b));
+                (a, b) = (a + 1, b + 1);
+            } else if best[at(a, b)] == best[at(a + 1, b)] {
+                a += 1;
+            } else {
+                b += 1;
+            }
+        }
+        found
+    }
+
+    /// Whether a new one can be what became of the old one, which is in none of the `pairs`: one that has nothing in common
+    /// with an old one, or not more with that of its pair than with this one.
+    fn is_open(&self, a: usize, pairs: &[(usize, usize)]) -> bool {
+        let mut shared = vec![0; self.news.len()];
+        pairs.iter().for_each(|(a, b)| shared[*b] = self.shared(*a, *b));
+        shared.iter().enumerate().any(|(b, shared)| self.shared(a, b) >= *shared)
+    }
+}
+
 /// `can_change` is whether an old unit that is bound to another one can become a new one in its place.
-fn plan(origins: &[Origin], old: &[Unit], new: &[Unit], can_change: &dyn Fn(usize, usize) -> bool) -> Vec<Step> {
+fn plan(
+    origins: &[Origin],
+    old: &[Unit<'_>],
+    new: &[Unit<'_>],
+    can_change: &dyn Fn(usize, usize) -> bool,
+) -> Vec<Step> {
     /// Which old one a new one is, or takes the place of.
     #[derive(Clone, Copy, PartialEq)]
     enum Match {
@@ -480,15 +605,17 @@ fn plan(origins: &[Origin], old: &[Unit], new: &[Unit], can_change: &dyn Fn(usiz
         let olds: Vec<_> = (next_old..i).filter(|i| !is_used[*i]).collect();
         let news: Vec<_> = (next_new..j).filter(|j| !is_moved[*j]).collect();
         (next_old, next_new) = (i + 1, j + 1);
-        let alike = common(&olds, &news, &|i, j| old[i].kind == new[j].kind);
-        for (i, j) in &alike {
-            from[*j] = Match::Alike(*i);
-            is_used[*i] = true;
+        if olds.is_empty() || news.is_empty() {
+            continue;
         }
-        // Whether one of several has changed or is gone is open, so what is lost of each counts.
-        let has_other = news.len() > alike.len();
-        for i in olds.into_iter().filter(|i| !is_used[*i]) {
-            counts[i] = has_other || news.iter().any(|j| new[*j].kind == old[i].kind);
+        let gap = Gap::new(&is_bound, origins, old, new, &olds, &news);
+        let alike = gap.pairs(&|a, b| old[olds[a]].kind == new[news[b]].kind);
+        for (a, b) in &alike {
+            from[news[*b]] = Match::Alike(olds[*a]);
+            is_used[olds[*a]] = true;
+        }
+        for (a, i) in olds.iter().enumerate().filter(|(a, _)| gap.hides[*a]) {
+            counts[*i] = !is_used[*i] && gap.is_open(a, &alike);
         }
     }
     // What is bound together stays as a whole, or goes.
@@ -665,16 +792,17 @@ impl Editor<'_, '_> {
     }
 
     /// `old` are the blocks of the origins in each form. `start` is where a block before the first of them goes.
-    fn blocks(
+    fn blocks<'b>(
         &mut self,
         origins: &[Origin],
-        old: &[&[Block]],
-        new: &[Block],
+        old: &[&'b [Block]],
+        new: &'b [Block],
         start: Option<usize>,
     ) -> Option<Vec<Step>> {
-        let unit = |forms: &[&Block]| Unit {
+        let unit = |forms: &[&'b Block]| Unit {
             keys: forms.iter().map(|block| self.keys.blocks(std::slice::from_ref(*block))).collect(),
             kind: kind(forms[0]),
+            piece: Piece::Block(forms[0]),
         };
         let olds: Vec<_> =
             (0..origins.len()).map(|i| unit(&old.iter().map(|form| &form[i]).collect::<Vec<_>>())).collect();
@@ -861,9 +989,14 @@ impl Editor<'_, '_> {
         }
         let key = |(done, blocks): &(Option<bool>, &[Block])| format!("{done:?}{}", self.keys.blocks(blocks));
         let olds: Vec<_> = (0..origins.len())
-            .map(|i| Unit { keys: old.iter().map(|items| key(&items[i])).collect(), kind: 0 })
+            .map(|i| Unit {
+                keys: old.iter().map(|items| key(&items[i])).collect(),
+                kind: 0,
+                piece: Piece::Item(old[0][i].1),
+            })
             .collect();
-        let news: Vec<_> = new.iter().map(|item| Unit { keys: vec![key(item)], kind: 0 }).collect();
+        let news: Vec<_> =
+            new.iter().map(|item| Unit { keys: vec![key(item)], kind: 0, piece: Piece::Item(item.1) }).collect();
         let Some(mut at) = origin.start else { return false };
         for step in plan(origins, &olds, &news, &|_, _| true) {
             match step {
@@ -924,10 +1057,9 @@ impl Editor<'_, '_> {
         // Without its header a table can only have one that is empty.
         let new_header = new_header.as_ref().or((header.is_none() && has_header).then_some(&empty));
         let new: Vec<_> = new_header.into_iter().chain(new_rows).collect();
-        let unit = |row: &Vec<Cell>, is_header: bool| Unit {
-            keys: vec![format!("{is_header}{}", row_key(row))],
-            kind: is_header.into(),
-        };
+        fn unit(row: &[Cell], is_header: bool) -> Unit<'_> {
+            Unit { keys: vec![format!("{is_header}{}", row_key(row))], kind: is_header.into(), piece: Piece::Row(row) }
+        }
         let olds: Vec<_> = old.iter().enumerate().map(|(i, row)| unit(row, i == 0 && has_header)).collect();
         let is_new_header = |j: usize| j == 0 && new_header.is_some();
         let news: Vec<_> = new.iter().enumerate().map(|(j, row)| unit(row, is_new_header(j))).collect();
