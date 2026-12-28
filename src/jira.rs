@@ -119,15 +119,16 @@ pub fn show(client: &Client<'_>, key: &str) -> Result<Value, Failure> {
     client.get(&["rest", "api", "2", "issue", key], &[("expand", "names,schema,transitions")], "key")
 }
 
-/// The issue `key` with its links to web pages. In Jira these are no field, but `read` shows them as one.
+/// The issue `key` with its links to web pages, or the reason why the server does not give them. In Jira these are no field,
+/// but `read` shows them as one.
 /// If `only` names the watchers, it has them too, and not their number alone.
 pub fn show_with_web_links(client: &Client<'_>, key: &str, only: &[String]) -> Result<Value, Failure> {
     let mut issue = show(client, key)?;
     // An issue that was moved has another key than the one that was asked for.
     let links = web_links(client, &text(&issue["key"])).or_else(|failure| match failure.status {
-        // The issue is there, so the server has links turned off.
-        Some(403) => Ok(Value::String(failure.message)),
-        _ => Err(failure),
+        // The issue is there, and what is wrong with its links must not hide it. With 403 the server has them turned off.
+        Some(_) => Ok(Value::String(failure.message)),
+        None => Err(failure),
     })?;
     issue["names"][WEB_LINKS] = json!("Web Links");
     issue["fields"][WEB_LINKS] = links;

@@ -302,17 +302,38 @@ fn links_to_web_pages_are_a_field() {
 
 /// Jira answers with 403 if an administrator has turned links off.
 #[test]
-fn an_issue_is_shown_without_its_web_links_if_the_server_refuses_them() {
-    let off = json!({"errorMessages": ["Issue linking is currently disabled."], "errors": {}});
-    let server = with_web_links(move || status(403, off.clone()));
-    let out = run("no-web-links", &lab(&server), &["read", "issue", "show", "PROJ-1"]);
-    done(&out);
-    let line = "\nWeb Links: server lab answered 403: Issue linking is currently disabled.\n";
-    assert!(out.stdout.contains(line), "{}", out.stdout);
-
-    let server = with_web_links(|| status(500, json!({"errorMessages": ["Busy"]})));
-    let out = run("no-web-links", &lab(&server), &["read", "issue", "show", "PROJ-1"]);
-    failed(&out, 1, &["server lab answered 500: Busy"]);
+fn an_issue_is_shown_without_its_web_links_if_the_server_does_not_give_them() {
+    let error = |code: u16, reason: &str| status(code, json!({"errorMessages": [reason], "errors": {}}));
+    let page = || Reply { body: b"<html>Log in</html>".into(), ..ok(Value::Null) };
+    let show = |links: Reply| {
+        let links = Mutex::new(Some(links));
+        let server = with_web_links(move || links.lock().expect("links").take().expect("one request"));
+        (run("no-web-links", &lab(&server), &["read", "issue", "show", "PROJ-1"]), server)
+    };
+    for (links, reason) in [
+        (error(403, "Issue linking is currently disabled."), "answered 403: Issue linking is currently disabled.\n"),
+        (error(404, "None"), "answered 404: None\n"),
+        (error(500, "Busy\nStatus: Done"), "answered 500: Busy Status: Done\n"),
+        (
+            error(302, "").header("Location", "https://login.example.com/x"),
+            "redirects to https://login.example.com/x; ",
+        ),
+        (page(), "is not JSON; "),
+    ] {
+        let (out, _server) = show(links);
+        done(&out);
+        let line = out.stdout.lines().find(|line| line.starts_with("Web Links: ")).expect("a line for them");
+        assert!(format!("{line}\n").contains(reason), "{line}");
+        assert!(out.stdout.contains("\nDescription ("), "{}", out.stdout);
+    }
+    let late = || error(429, "").header("Retry-After", "31");
+    for (links, code, reason) in [
+        (error(401, ""), 3, "does not accept the token"),
+        (late(), 5, "rate limit of server lab"),
+        (error(0, ""), 1, "server lab"),
+    ] {
+        failed(&show(links).0, code, &[reason]);
+    }
 }
 
 #[test]

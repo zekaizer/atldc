@@ -103,9 +103,9 @@ Measured with Jira 9.12 and Confluence 7.19 and 9.2:
    type too, such as `"causes (Incident)"`, and both commands take those.
    `issue link-url` and `issue unlink-url` do the same for web pages, such as those of Confluence. Without `--title` the
    link shows the URL: to ask Confluence for the title of a page takes another token. `read issue show` gives these links
-   as a field, also with `--json`, where it is `remotelink`. Apps make such links too, as Confluence does for a page that
-   mentions the issue. These have an id and a relationship that `link-url` cannot give, so atldc says that an app made
-   them, and does not advise to remove one for another title.
+   as a field, also with `--json`, where it is `remotelink`. If the server does not give them, the field has the reason.
+   Apps make such links too, as Confluence does for a page that mentions the issue. These have an id and a relationship
+   that `link-url` cannot give, so atldc says that an app made them, and does not advise to remove one for another title.
 5. **A value that the server does not know is refused with those that it has**: fields, options, statuses, relations and
    users. There are no commands that only list them.
 6. **`page rename`, `page move` and `page label`** change the title, the parent and the labels, and never the body.

@@ -29,7 +29,7 @@ pub struct Failure {
     pub message: String,
     /// The request was a change, and the server may have carried it out.
     pub unsure: bool,
-    /// What the server answered with, if that is the failure.
+    /// What the server answered with, if that is the failure. None if it does not take the token or asks to wait.
     pub status: Option<u16>,
 }
 
@@ -419,7 +419,8 @@ impl<'a> Client<'a> {
     }
 
     fn answer(&self, response: Response<Body>) -> Result<Value, Failure> {
-        self.parsed(&self.content(response)?)
+        let status = Some(response.status().as_u16());
+        self.parsed(&self.content(response)?).map_err(|failure| Failure { status, ..failure })
     }
 
     fn parsed(&self, content: &[u8]) -> Result<Value, Failure> {
@@ -441,7 +442,7 @@ impl<'a> Client<'a> {
         if let Some(target) = header(&response, "Location").filter(|_| (300..400).contains(&status)) {
             let target = target.split('?').next().unwrap_or_default();
             let message = format!("server {server} redirects to {target}; check its URL in the config");
-            return Err(Failure::new(Failure::OTHER, message));
+            return Err(Failure { status: Some(status), ..Failure::new(Failure::OTHER, message) });
         }
         if (200..300).contains(&status) {
             return Ok(response);
