@@ -47,33 +47,39 @@ pub enum Kind {
     Expand,
 }
 
-/// The name of each callout in Markdown, and the macro of Confluence that has the colour of the callout on GitHub. No
-/// macro is purple, so `important` is blue. Of two callouts with one macro, the first comes back. In the order of `Kind`.
-const CALLOUTS: &[(Kind, &str, &str)] = &[
-    (Kind::Note, "note", "info"),
-    (Kind::Tip, "tip", "tip"),
-    (Kind::Important, "important", "info"),
-    (Kind::Warning, "warning", "note"),
-    (Kind::Caution, "caution", "warning"),
-    (Kind::Panel, "panel", "panel"),
-    (Kind::Expand, "expand", "expand"),
-];
-
 impl Kind {
+    /// Of two callouts with one macro, the first comes back.
+    const ALL: [Kind; 7] =
+        [Kind::Note, Kind::Tip, Kind::Important, Kind::Warning, Kind::Caution, Kind::Panel, Kind::Expand];
+
+    /// The name of the callout in Markdown, and the macro of Confluence that has the colour of the callout on GitHub. No
+    /// macro is purple, so `important` is blue.
+    fn names(self) -> (&'static str, &'static str) {
+        match self {
+            Kind::Note => ("note", "info"),
+            Kind::Tip => ("tip", "tip"),
+            Kind::Important => ("important", "info"),
+            Kind::Warning => ("warning", "note"),
+            Kind::Caution => ("caution", "warning"),
+            Kind::Panel => ("panel", "panel"),
+            Kind::Expand => ("expand", "expand"),
+        }
+    }
+
     pub fn of_name(name: &str) -> Option<Self> {
-        CALLOUTS.iter().find(|(_, known, _)| *known == name).map(|(kind, ..)| *kind)
+        Self::ALL.into_iter().find(|kind| kind.name() == name)
     }
 
     pub fn of_macro(name: &str) -> Option<Self> {
-        CALLOUTS.iter().find(|(.., known)| *known == name).map(|(kind, ..)| *kind)
+        Self::ALL.into_iter().find(|kind| kind.macro_name() == name)
     }
 
     pub fn name(self) -> &'static str {
-        CALLOUTS[self as usize].1
+        self.names().0
     }
 
     pub fn macro_name(self) -> &'static str {
-        CALLOUTS[self as usize].2
+        self.names().1
     }
 }
 
