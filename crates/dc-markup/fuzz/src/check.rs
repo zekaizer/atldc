@@ -198,7 +198,7 @@ fn known(node: &Node, markdown: &str, body: &str, names: &mut HashSet<String>) {
     let scheme = |url: &str| url.split(':').next().unwrap_or_default().to_ascii_lowercase();
     let is_fine = is_known
         && match name.as_str() {
-            "ac:structured-macro" => MACROS.contains(&element.attribute("ac:name")),
+            "ac:structured-macro" => MACROS.contains(&element.attribute("ac:name")) || is_notation(element),
             "a" => SCHEMES.contains(&scheme(element.attribute("href")).as_str()),
             "ri:url" => matches!(scheme(element.attribute("ri:value")).as_str(), "http" | "https"),
             "ac:image" => {
@@ -212,6 +212,19 @@ fn known(node: &Node, markdown: &str, body: &str, names: &mut HashSet<String>) {
         names.insert(element.attribute("ri:filename").to_owned());
     }
     children.iter().for_each(|node| known(node, markdown, body, names));
+}
+
+/// Whether the writer makes this from the notation for a macro without a body.
+pub fn is_notation(element: &Element) -> bool {
+    let is_parameter = |node: &Node| match node {
+        Node::Element(child) => {
+            child.name == "ac:parameter"
+                && !child.attribute("ac:name").is_empty()
+                && !child.children.iter().any(|node| matches!(node, Node::Element(_)))
+        }
+        Node::Text(_) => false,
+    };
+    !MACROS.contains(&element.attribute("ac:name")) && element.children.iter().all(is_parameter)
 }
 
 /// Whether this is the name of an anchor that the writer makes for a footnote.
@@ -561,6 +574,57 @@ fn counts(text: &str) -> HashMap<&str, usize> {
     counts
 }
 
+/// Adds the names of the macros that have a body.
+fn add_with_body<'n>(node: &'n Node, names: &mut HashSet<&'n str>) {
+    let Node::Element(element) = node else { return };
+    if element.elements().any(|child| child.name.ends_with("-body")) {
+        names.insert(element.attribute("ac:name"));
+    }
+    element.children.iter().for_each(|node| add_with_body(node, names));
+}
+
+/// Adds how many macros of each name there are, as `Lost` names them.
+fn count_macros(node: &Node, counts: &mut HashMap<String, usize>) {
+    let Node::Element(element) = node else { return };
+    if element.name == "ac:structured-macro" {
+        *counts.entry(format!("macro {}", element.attribute("ac:name"))).or_default() += 1;
+    }
+    element.children.iter().for_each(|node| count_macros(node, counts));
+}
+
+/// In a link the notation is text. A link that the writer does not make can stay around a macro that is new.
+fn has_macro_in_a_link(node: &Node, is_inside: bool) -> bool {
+    let Node::Element(element) = node else { return false };
+    let is_link = matches!(element.name.as_str(), "a" | "ac:link");
+    is_inside && element.name == "ac:structured-macro"
+        || element.children.iter().any(|node| has_macro_in_a_link(node, is_inside || is_link))
+}
+
+/// The notation does not say that a macro had a body, so a change makes no other macro with one of these names.
+fn as_text(markdown: &str, names: &HashSet<&str>) -> String {
+    let mut text = String::new();
+    for (i, part) in markdown.split("[macro ").enumerate() {
+        if i > 0 {
+            let is_escaped = text.bytes().rev().take_while(|b| *b == b'\\').count() % 2 == 1;
+            let has_body = part.split([':', ']']).next().is_some_and(|name| names.contains(name));
+            if has_body && !is_escaped {
+                // Without the macro a mark in it is one.
+                let (label, rest) = part.split_at(part.find(']').unwrap_or(part.len()));
+                text += "\\[macro ";
+                for c in label.chars() {
+                    let is_mark = c.is_ascii_punctuation() && c != '\\' && !text.ends_with('\\');
+                    text.extend(is_mark.then_some('\\').into_iter().chain([c]));
+                }
+                text += rest;
+                continue;
+            }
+            text += "[macro ";
+        }
+        text += part;
+    }
+    text
+}
+
 /// A body with a change of its Markdown shows what the Markdown shows, and what is gone of the rest is named.
 pub fn change_shows(storage: &str, edit: impl Fn(&str) -> String) {
     let Some(nodes) = parse(storage, DEEPEST) else { return };
@@ -571,6 +635,7 @@ pub fn change_shows(storage: &str, edit: impl Fn(&str) -> String) {
     if new.contains("{#fn")
         || lost.contains("text like an anchor")
         || known::changes(&nodes)
+        || nodes.iter().any(|node| has_macro_in_a_link(node, false))
         || write_with(&new, &none).is_none()
     {
         return;
@@ -581,19 +646,31 @@ pub fn change_shows(storage: &str, edit: impl Fn(&str) -> String) {
     if let Ok((_, left)) = read_with(&got, &user) {
         let named = [refused, removed, simplified].map(|lost| lost.to_string()).join(", ");
         let [before, left, named] = [&lost, &left, &named].map(|lost| counts(lost));
+        let [macros, macros_left] = [&nodes, &after].map(|nodes| {
+            let mut counts = HashMap::new();
+            nodes.iter().for_each(|node| count_macros(node, &mut counts));
+            counts
+        });
         for (what, count) in before {
-            let gone = count.saturating_sub(left.get(what).copied().unwrap_or_default());
+            let mut gone = count.saturating_sub(left.get(what).copied().unwrap_or_default());
+            // Without a parameter that the notation cannot have, a macro is still there, but no loss.
+            if let Some(count) = macros.get(what) {
+                gone = gone.min(count.saturating_sub(macros_left.get(what).copied().unwrap_or_default()));
+            }
             // The Markdown shows an anchor.
             let is_named = what == "anchor" || named.get(what).copied().unwrap_or_default() >= gone;
             assert!(is_named, "{gone} {what} without a word: {named:?}\n{}", context());
         }
     }
     // Both are read and written once more, as that makes one of the many forms of a body.
+    let mut with_body = HashSet::new();
+    nodes.iter().for_each(|node| add_with_body(node, &mut with_body));
     let settled = |body: &str| {
         let (markdown, _) = read_with(body, &user).ok()?;
+        let markdown = as_text(&markdown, &with_body);
         Some((write_with(&markdown, &none)?.text, markdown))
     };
-    let whole = write_with(&new, &none).expect("a body").text;
+    let Some(Body { text: whole, .. }) = write_with(&as_text(&new, &with_body), &none) else { return };
     let (Some((want, _)), Some((is, again))) = (settled(&whole), settled(&got)) else { return };
     if known::changes(&after) || parse(&whole, DEEPEST).is_none_or(|nodes| known::changes(&nodes)) {
         return;

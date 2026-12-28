@@ -39,14 +39,16 @@ Markdown again and compare it with the new one.
    moved.
 5. **What Markdown does not show stays**: the cells of a layout, empty paragraphs, the attributes of a list. A new part
    goes behind the one before it, into the same element.
-6. **The line `[macro NAME: …]` stands for the macro.** Without the line the macro is gone and its body stays. A changed
-   value changes the parameter. Any other change of the line makes it text, and the macro is lost.
+6. **`[macro NAME: …]` stands for the macro.** Without the line of a macro with a body, the macro is gone and its body
+   stays. A change between the brackets changes the parameters (ADR 18). A macro with a body whose line has something
+   else in it is lost.
 7. **Whatever Markdown cannot hold and the result has not any more is named.** atldc finds it by a comparison of the old
    body with the result. It is a loss, and the update is refused, unless it was in a part that is gone together with its
    text. The answer names that as `removed with its text`. The text is still there if at least half of it, by each two
    words that are next to each other, is new somewhere else in the Markdown. If a new part between the same
    neighbours has no word of an old one, or as many of the one that is gone as of the one it takes the place of, it is
-   open what became of the old one, so that is a loss too. `--allow-loss` allows the losses.
+   open what became of the old one, so that is a loss too. `--allow-loss` allows the losses. A macro that Markdown holds
+   in full (ADR 18) is no loss, wherever its line goes, and one whose line is gone is not named.
 8. **The result is read again.** If it does not say what the new Markdown says, atldc converts the whole text, and all
    that is lost counts.
 9. **A link stays when its heading or its anchor goes**, as the paragraph with the link has not changed. The answer names
@@ -57,7 +59,7 @@ Markdown again and compare it with the new one.
 - With the same 400 pages, one word more at up to 12 places of each is refused for 10 of 4222 changes, where it was
   3130. All 10 are in code without a macro that has colours or a link.
 - The last change of 347 of the pages, made as a change of the Markdown, is refused for 31, where it was 267. Most of
-  these do lose something, such as the label of a status or a sentence with a comment.
+  these do lose something, such as the label of a status (no longer, see ADR 18) or a sentence with a comment.
 - The comparison costs up to 0.2 seconds of the processor for the largest of these pages.
 - The history of a page shows what the caller has changed, and no other differences.
 - Colours and comments stay with the words around a change. A new word gets the colour of the word before it.

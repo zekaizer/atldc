@@ -27,7 +27,7 @@ use std::fmt;
 
 pub use attached::attached_names;
 pub use keep::{Changed, Stored, change_storage};
-pub use model::{USER_KEY, is_user};
+pub use model::{Macro, USER_KEY, is_user};
 pub use raster::has_image_ending;
 pub use read::storage_to_markdown;
 pub use source::{CodeBlock, source, with_source};
@@ -37,6 +37,8 @@ pub use svg::{hash, is_image, own_images};
 pub use theme::Theme;
 pub use wiki::markdown_to_wiki;
 pub use wiki_read::wiki_to_markdown;
+
+use model::{Inline, Kind, labels};
 
 /// Draws a code block as an SVG file. `None` is one of a language that this does not draw, and an error says why it cannot
 /// draw this one.
@@ -79,9 +81,26 @@ pub struct Body {
     pub images: Vec<Image>,
     /// The macros of `Macros` that the text has.
     pub macros: BTreeSet<String>,
+    /// Those that the text has from the notation `[macro NAME: KEY=VALUE]`, without the ones that an old body has too. One
+    /// that has a body there is text here.
+    pub new_macros: Vec<NewMacro>,
     /// What the mentions of the text have between `[~` and `]`: the name of a user, or `userkey:` and the key of one that
     /// Confluence knows no name of. In a `Body` one can have a name that `is_user` says no to. Then it is only text there.
     pub users: BTreeSet<String>,
+}
+
+/// A macro without a body, or a change of the parameters of any macro.
+#[derive(Clone)]
+pub struct NewMacro {
+    pub shown: Macro,
+    /// Of a macro that the old body has, the names of the parameters that it has there. `shown` then has only the new and
+    /// the changed ones.
+    pub before: Option<Vec<String>>,
+}
+
+/// The type of the callout, like `note`, that a macro of Confluence is in Markdown.
+pub fn callout_of(macro_name: &str) -> Option<&'static str> {
+    Kind::of_macro(macro_name).map(Kind::name)
 }
 
 /// An image that the text of a body refers to by its name. The server shows it once a file of this name is attached.
@@ -106,6 +125,16 @@ impl Lost {
     /// The name of a macro may have a line break.
     fn add(&mut self, what: &str) {
         *self.0.entry(what.replace(char::is_control, " ")).or_default() += 1;
+    }
+
+    /// The mentions and the macros of a title that is only text.
+    fn add_labels(&mut self, title: &[Inline]) {
+        for label in labels(title) {
+            match label {
+                Inline::Macro(shown) => self.add(&format!("macro {}", shown.name)),
+                _ => self.add("mention in a title"),
+            }
+        }
     }
 
     /// What is in both, of what `is_meant` is for.

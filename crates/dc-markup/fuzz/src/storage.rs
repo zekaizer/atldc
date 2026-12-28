@@ -670,8 +670,14 @@ impl Choices<'_, '_> {
             "a]b",
             "view-file",
         ])?;
-        let title = match self.upto(3)? {
+        let title = match self.upto(5)? {
             0 | 1 => String::new(),
+            4 => format!(
+                "<ac:parameter ac:name=\"a\">{}</ac:parameter><ac:parameter ac:name=\"b\">{}</ac:parameter>",
+                self.of(&["", "1", "b, c", "b, c=d", "[b]", "b]", " b", "b ", "b|c", "\\", "`", "&lt;b&gt;", "*b*"])?,
+                self.letter()?
+            ),
+            5 => format!("<ac:parameter ac:name=\"b\">{}</ac:parameter>", self.letter()?),
             2 => format!("<ac:parameter ac:name=\"title\">{}</ac:parameter>", self.text()?),
             _ => format!(
                 "<ac:parameter ac:name=\"{}\">{}{}</ac:parameter>",

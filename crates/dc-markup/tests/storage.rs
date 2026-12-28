@@ -901,7 +901,7 @@ const PLAIN: &[&str] = &[
     "'a'",
     "가_나_다",
     "{a}",
-    "[macro toc]",
+    "[macro a b]",
     "x^2",
     "file.name_a_b.txt",
 ];
@@ -926,6 +926,21 @@ fn a_backslash_is_before_what_starts_a_mark() {
         ("<p>[a](b)</p>", r"[a\](b)"),
         ("<p>![x](../a.svg)</p>", r"![x\](../a.svg)"),
         ("<p>[macro toc](b)</p>", r"[macro toc\](b)"),
+        (
+            "<p>[macro toc] [macro toc](b c) [macro toc: a=b, c=d]</p>",
+            r"\[macro toc] \[macro toc](b c) \[macro toc: a=b, c=d]",
+        ),
+        (
+            "<p>[macro toc: a] [macro toc: a=`] [macro toc: a=&lt;b&gt;] [macro toc</p>",
+            "[macro toc: a] [macro toc: a=`] [macro toc: a=\\<b>] [macro toc",
+        ),
+        // The backslash in it would make it one.
+        (
+            "<p>[macro toc: a=[macro b][c]] [macro toc: a=[~b]] [macro toc: a=[b](c)]] d</p>",
+            r"\[macro toc: a=\[macro b][c]] \[macro toc: a=\[~b]] \[macro toc: a=[b\](c)]] d",
+        ),
+        ("<p>[macro toc: a=<b>b</b>]</p>", r"\[macro toc: a=**b**]"),
+        ("<p>[macro toc: a=<a href=\"https://x.y/\">b</a>]</p>", "[macro toc: a=[b](https://x.y/)]"),
         ("<p># a</p>", r"\# a"),
         ("<p>1. a</p>", r"1\. a"),
         ("<p>2026. 9. 1</p>", r"2026\. 9. 1"),
@@ -1148,7 +1163,8 @@ const ELEMENTS: &[&str] = &[
     "u",
     "ul",
 ];
-const MACROS: &[&str] = &["anchor", "code", "expand", "info", "note", "panel", "tip", "warning"];
+/// `[macro a]` is one of `PIECES`.
+const MACROS: &[&str] = &["a", "anchor", "code", "expand", "info", "note", "panel", "tip", "warning"];
 const PIECES: &[&str] = &[
     "\n",
     "\n\n",
@@ -1298,7 +1314,8 @@ fn check(markdown: &str) {
         let name = tag.trim_start_matches('/').split([' ', '/']).next().unwrap_or_default();
         assert!(ELEMENTS.contains(&name), "{markdown:?} gives <{tag}>");
         if let Some(attributes) = tag.strip_prefix("ac:structured-macro ") {
-            let name = attributes.strip_prefix("ac:name=\"").and_then(|name| name.strip_suffix('"'));
+            let name = attributes.strip_prefix("ac:name=\"").and_then(|name| name.strip_suffix(['"', '/']));
+            let name = name.map(|name| name.trim_end_matches("\" "));
             assert!(name.is_some_and(|name| MACROS.contains(&name)), "{markdown:?} gives <{tag}>");
         }
         rest = after;

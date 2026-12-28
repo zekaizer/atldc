@@ -99,7 +99,7 @@ fn a_saved_page_names_the_users_that_it_mentions() {
 fn a_page_is_saved_with_its_images() {
     let home = clean("page");
     let body = [image("구조 도.svg"), image("a.png"), image("구조 도.svg"), "<h1>End</h1><hr />".to_owned()].concat();
-    let server = page(&format!("{body}<ac:structured-macro ac:name=\"toc\" />"));
+    let server = page(&format!("{body}<p><u style=\"color: red;\">a</u></p>"));
     let out = save("page", &server, "docs/new/notes.md");
     done(&out);
     let expected = format!(
@@ -109,16 +109,15 @@ fn a_page_is_saved_with_its_images() {
 Id: 123
 Space: DEV (Development)
 Version: 7, 2026-12-25, Kim (kim)
-Body hash: 4fddec4c6f3716b5
+Body hash: a8779f312f82abc0
 
-Body (Markdown; simplified: macro toc; --json has the original, but no write takes it): saved to docs/new/notes.md
+Body (Markdown; simplified: colour; --json has the original, but no write takes it): saved to docs/new/notes.md
 Images: docs/new/a.png, docs/new/구조 도.svg
 ",
         server.url
     );
     assert_eq!(out.stdout, expected);
-    let markdown =
-        "![그림](<구조 도.svg>)\n\n![그림](a.png)\n\n![그림](<구조 도.svg>)\n\n# End\n\n---\n\n[macro toc]\n";
+    let markdown = "![그림](<구조 도.svg>)\n\n![그림](a.png)\n\n![그림](<구조 도.svg>)\n\n# End\n\n---\n\n<u>a</u>\n";
     assert_eq!(fs::read_to_string(home.join("docs/new/notes.md")).expect("Markdown"), markdown);
     assert_eq!(fs::read_to_string(home.join("docs/new/구조 도.svg")).expect("image"), SVG);
     assert_eq!(fs::read(home.join("docs/new/a.png")).expect("image"), PNG);

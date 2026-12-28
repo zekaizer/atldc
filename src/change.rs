@@ -175,8 +175,7 @@ pub fn run<'a>(
         let contents = || confluence::contents(connected()?, &found);
         let put = confluence::update(base, &found, &body.text, note);
         printer.replace(old, replace, &put, body, contents, |client| {
-            confluence::refuse_unknown(client, server, &body.macros)?;
-            confluence::refuse_unknown_users(client, &body.users)?;
+            confluence::refuse_unknown(client, server, body)?;
             let missing = confluence::missing(client, page, &body.images)?;
             attach_missing(client, &confluence::attachments_url(base, page), &missing)
         })
@@ -343,8 +342,7 @@ pub fn run<'a>(
             let parent = parent.map_or(String::new(), |parent| format!("Parent: {parent}\n"));
             let about = format!("New page\nSpace: {space}\nTitle: {title}\n{parent}{}", shown("Body", STORAGE, &body));
             let send = |client: &Client<'_>| {
-                confluence::refuse_unknown(client, server, &body.macros)?;
-                confluence::refuse_unknown_users(client, &body.users)?;
+                confluence::refuse_unknown(client, server, &body)?;
                 if body.images.is_empty() {
                     return create(client, &post);
                 }
@@ -375,8 +373,7 @@ pub fn run<'a>(
             });
             let about = format!("New comment\nPage: {page}\n{reply}{}", shown("Body", STORAGE, &body));
             let send = |client: &Client<'_>| {
-                confluence::refuse_unknown(client, server, &body.macros)?;
-                confluence::refuse_unknown_users(client, &body.users)?;
+                confluence::refuse_unknown(client, server, &body)?;
                 let missing = confluence::missing(client, &page, &body.images)?;
                 create_comment(client, &post, &confluence::attachments_url(base, &page), &missing)
             };

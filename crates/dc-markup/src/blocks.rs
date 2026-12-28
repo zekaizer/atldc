@@ -128,7 +128,7 @@ impl Writer<'_> {
     fn line(&mut self, inlines: &[Inline], role: Role) -> String {
         let mut line = Line::new(!matches!(role, Role::Heading | Role::Title | Role::Cell));
         self.add(&mut line, inlines);
-        self::line(&line.finish(), role, self.has_notes)
+        self::line(&line.finish(), role, if self.has_notes { "^" } else { "" })
     }
 
     fn add(&mut self, line: &mut Line, inlines: &[Inline]) {
@@ -180,6 +180,7 @@ impl Writer<'_> {
                     self.users.insert(name.clone());
                     line.piece(Piece::Mention(name.clone()));
                 }
+                Inline::Macro(shown) => line.exactly(&shown.to_string()),
                 Inline::Footnote { number, .. } => line.piece(Piece::Note(*number)),
             }
         }

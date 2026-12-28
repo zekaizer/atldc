@@ -7,7 +7,8 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use dc_markup::{
-    Changed, CodeBlock, File, Macros, Stored, change_storage, markdown_to_storage, storage_to_markdown, with_source,
+    Changed, CodeBlock, File, Macros, NewMacro, Stored, change_storage, markdown_to_storage, storage_to_markdown,
+    with_source,
 };
 use url::Url;
 
@@ -32,6 +33,11 @@ fn change(storage: &str, markdown: &str) -> Changed {
     let base = base();
     let old = Stored { storage, base: &base, space: "DOC", attachment: &|_| None, users: &|_| None };
     change_storage(&old, markdown, &|_| None, &|_| None, &Macros::new(), &UNSTYLED).expect("a body")
+}
+
+/// A macro without what the server adds.
+fn new(stored: &str) -> String {
+    stored.replace(" ac:macro-id=\"1\"", "")
 }
 
 /// Puts `to` in the place of `from` in the Markdown of `storage`, which must become `want` and lose `lost`.
@@ -117,12 +123,10 @@ fn elements_that_show_text_by_themselves_stay_whole() {
     let line = format!("<p>By {user} on <time datetime=\"2026-12-28\" /> {STATUS}</p>");
     check_piece(&line, ["By", "From"], ["By", "From"], "");
     check_piece(&line, ["on", "and me on"], ["on", "and me on"], "");
-    check_piece(&line, ["[DONE]", "[DONE], late"], ["</p>", ", late</p>"], "");
+    check_piece(&line, ["DONE]", "DONE], late"], ["</p>", ", late</p>"], "");
     check_piece(&line, ["2026-12-28", "2027-01-15"], ["2026-12-28", "2027-01-15"], "");
     check_piece(&line, ["DONE", "OPEN"], ["DONE", "OPEN"], "");
-    check(&line, ["2026-12-28", "soon"], &format!("<p>By {user} on soon [DONE]</p>"), "date, status");
-    check_piece(&format!("{TOC}<p>a</p>"), ["maxLevel=2", "maxLevel=3"], [">2<", ">3<"], "");
-    check(&format!("{TOC}<p>a</p>"), ["maxLevel=2", "x"], "<p>[macro toc: x]</p><p>a</p>", "macro toc");
+    check(&line, ["2026-12-28", "soon"], &format!("<p>By {user} on soon {STATUS}</p>"), "date");
 }
 
 #[test]
@@ -162,8 +166,8 @@ fn a_line_that_moves_into_another_part_is_a_loss() {
     check(
         &heading,
         ["## [macro toc: maxLevel=2]\n\nc", "c\n\nSee [macro toc: maxLevel=2]"],
-        "<p>c</p><p>See [macro toc: maxLevel=2]</p>",
-        "macro toc",
+        &format!("<p>c</p><p>See {}</p>", new(TOC)),
+        "",
     );
 }
 
@@ -174,18 +178,17 @@ fn check_gone(storage: &str, markdown: &str, [lost, removed]: [&str; 2]) {
     assert_eq!([got.lost.to_string(), got.removed.to_string()], [lost, removed], "of {markdown:?}: {}", got.body.text);
 }
 
+const RED: &str = r#"<span style="color: red;">DONE</span>"#;
 const COMMENT: &str = r#"<ac:inline-comment-marker ac:ref="1">Login works</ac:inline-comment-marker>"#;
 
 #[test]
 fn what_is_gone_with_its_text_is_told() {
-    let storage = format!("<p>{COMMENT} {STATUS}</p><p>b</p><p>c d</p>");
-    check_gone(&storage, "b\n\nc d", ["", "inline comment, status"]);
-    check_gone(&storage, "b\n\nc d e", ["", "inline comment, status"]);
-    check_gone(&storage, "Login works [DONE]\n\nc d", ["", ""]);
-    let toc = format!("{TOC}<p>b</p>");
-    check_gone(&toc, "b", ["", "macro toc"]);
-    let items = format!("<ul><li>a</li><li>{COMMENT}<ul><li>{STATUS} x</li></ul></li></ul>");
-    check_gone(&items, "- a", ["", "inline comment, status"]);
+    let storage = format!("<p>{COMMENT} {RED}</p><p>b</p><p>c d</p>");
+    check_gone(&storage, "b\n\nc d", ["", "colour, inline comment"]);
+    check_gone(&storage, "b\n\nc d e", ["", "colour, inline comment"]);
+    check_gone(&storage, "Login works DONE\n\nc d", ["", ""]);
+    let items = format!("<ul><li>a</li><li>{COMMENT}<ul><li>{RED} x</li></ul></li></ul>");
+    check_gone(&items, "- a", ["", "colour, inline comment"]);
     let rows = format!(
         "<table><tbody><tr><th>A</th><th>B</th></tr><tr><td>{COMMENT}</td><td style=\"color: red;\">1</td></tr><tr><td>2</td><td>3</td></tr></tbody></table>"
     );
@@ -202,14 +205,14 @@ fn what_is_gone_with_its_text_is_told() {
 
 #[test]
 fn what_is_gone_from_a_text_that_is_somewhere_else_is_lost() {
-    let storage = format!("<p>{COMMENT} {STATUS}</p><p>b</p><ul><li>c</li></ul>");
-    let all = ["inline comment, status", ""];
+    let storage = format!("<p>{COMMENT} {RED}</p><p>b</p><ul><li>c</li></ul>");
+    let all = ["colour, inline comment", ""];
     for text in [
         // The same line, with another word, in a line that was there, in two lines, and in capitals.
-        "b\n\n- c\n- Login works [DONE]",
-        "b\n\n- c\n\nLogin works now [DONE]",
-        "b\n\n- c Login works [DONE]",
-        "b\n\n- c\n- Login works\n- [DONE] it is",
+        "b\n\n- c\n- Login works DONE",
+        "b\n\n- c\n\nLogin works now DONE",
+        "b\n\n- c Login works DONE",
+        "b\n\n- c\n- Login works\n- DONE it is",
         "b\n\n- c\n\nThe login works: done",
     ] {
         check_gone(&storage, text, all);
@@ -224,6 +227,34 @@ fn what_is_gone_from_a_text_that_is_somewhere_else_is_lost() {
     let panel = "<ac:structured-macro ac:name=\"panel\"><ac:parameter ac:name=\"bgColor\">red</ac:parameter><ac:rich-text-body><p>a b c</p><p>d e f</p></ac:rich-text-body></ac:structured-macro><p>g</p>";
     check_gone(panel, "g\n\nd e f", ["colour", ""]);
     check_gone(panel, "g", ["", "colour"]);
+}
+
+/// The Markdown shows all of such a macro.
+#[test]
+fn a_macro_that_the_notation_has_in_full_is_no_loss() {
+    let storage = format!("<p>a {STATUS} b</p>{TOC}<ul><li>c</li></ul>");
+    let [done, toc] = ["[macro status: colour=Green, title=DONE]", "[macro toc: maxLevel=2]"];
+    for markdown in [
+        "a b\n\n- c".to_owned(),
+        "- c".to_owned(),
+        format!("a b\n\n- c\n- {toc}\n- {done}"),
+        format!("## {done}\n\na\n\n| x |\n| --- |\n| {toc} |"),
+        format!("{toc} {done}"),
+    ] {
+        check_gone(&storage, &markdown, ["", ""]);
+        let got = change(&storage, &markdown).body;
+        assert_eq!(got.text.matches("<ac:structured-macro").count(), markdown.matches("[macro ").count(), "{markdown}");
+        assert!(got.lost.is_empty() && got.new_macros.is_empty(), "{markdown}");
+    }
+    // Another macro of this name has a body, so the notation is text where it is new.
+    let body =
+        "<ac:structured-macro ac:name=\"x\"><ac:rich-text-body><p>e</p></ac:rich-text-body></ac:structured-macro>";
+    let without =
+        "<ac:structured-macro ac:name=\"x\"><ac:parameter ac:name=\"a\">1</ac:parameter></ac:structured-macro>";
+    let two = format!("<p>a {without}</p><p>b</p>{body}");
+    check_gone(&two, "a\n\nb\n\n[macro x]\n\ne", ["", ""]);
+    check_gone(&two, "a\n\nb\n\n- [macro x: a=1]\n\n[macro x]\n\ne", ["macro x", ""]);
+    check_gone(&two, "a [macro x: a=1]\n\nb", ["", "macro x"]);
 }
 
 /// As `check`, with what is removed together with its text and without a loss.
@@ -283,12 +314,25 @@ fn a_new_text_gets_nothing_of_an_old_one_without_a_common_word() {
 }
 
 #[test]
-fn a_macro_line_that_was_copied_is_text() {
+fn a_macro_line_that_was_copied_is_one_more() {
     let storage = format!("{TOC}<p>a</p>");
     let toc = "[macro toc: maxLevel=2]";
     let got = change(&storage, &format!("{toc}\n\na\n\n{toc}"));
-    assert_eq!(got.body.text, format!("{storage}<p>{toc}</p>"));
-    assert_eq!([got.lost.to_string(), got.body.lost.to_string()], ["", "macro toc"]);
+    assert_eq!(got.body.text, format!("{storage}<p>{}</p>", new(TOC)));
+    assert_eq!([got.lost.to_string(), got.body.lost.to_string()], ["", ""]);
+    // The server has it already.
+    assert!(got.body.new_macros.is_empty());
+    let new = |got: &Changed| got.body.new_macros.iter().map(|new| new.shown.to_string()).collect::<Vec<_>>();
+    // The notation says nothing of a body, so it is for the caller to refuse a new one.
+    let storage = "<ac:structured-macro ac:name=\"details\"><ac:rich-text-body><p>b</p></ac:rich-text-body></ac:structured-macro>";
+    let got = change(storage, "[macro details]\n\nb\n\n[macro details]");
+    assert_eq!(got.body.text, storage.replace("<p>b</p>", "<p>b</p><p>[macro details]</p>"));
+    assert_eq!([got.lost.to_string(), got.body.lost.to_string()], ["", "macro details"]);
+    assert_eq!(new(&got), ["[macro details]"]);
+    let got = change(storage, "b\n\nA [macro details]");
+    assert_eq!(got.body.text, "<p>b</p><p>A [macro details]</p>");
+    assert_eq!(new(&got), [""; 0]);
+    assert_eq!([got.lost.to_string(), got.body.lost.to_string()], ["macro details", ""]);
 }
 
 #[test]
@@ -307,9 +351,139 @@ fn the_body_of_a_macro_stays_without_the_macro() {
     check(
         storage,
         ["[macro details]", "[macro x]"],
-        "<p>a</p><p>[macro x]</p><p>b</p><p style=\"color: red;\">c</p><p>d</p>",
+        "<p>a</p><p><ac:structured-macro ac:name=\"x\" /></p><p>b</p><p style=\"color: red;\">c</p><p>d</p>",
         "macro details",
     );
+    // More behind the line would be behind the body.
+    let got = change(storage, &read(storage).replace("[macro details]", "[macro details] x"));
+    assert_eq!(got.body.text, "<p>a</p><p>[macro details] x</p><p>b</p><p style=\"color: red;\">c</p><p>d</p>");
+    assert_eq!(got.lost.to_string(), "macro details");
+}
+
+/// `ac:macro-id` is what the server adds, so it shows which parts are the old ones.
+#[test]
+fn a_macro_changes_by_its_parameters() {
+    let of = |parameters: &[(&str, &str)]| {
+        let parameter = |(key, value): &(&str, &str)| format!("<ac:parameter ac:name=\"{key}\">{value}</ac:parameter>");
+        parameters.iter().map(parameter).collect::<String>()
+    };
+    let toc = |inside: &str| {
+        format!(
+            "<p style=\"color: red;\">a <ac:structured-macro ac:name=\"toc\" ac:macro-id=\"1\">{inside}</ac:structured-macro> b</p>"
+        )
+    };
+    let old = toc(&of(&[("maxLevel", "2"), ("type", "a, b&amp;c")]));
+    let shown = "maxLevel=2, type=a, b&c";
+    for (changed, parameters, asked) in [
+        // Added at the end, at the start and between.
+        (
+            "maxLevel=2, type=a, b&c, minLevel=1",
+            &[("maxLevel", "2"), ("type", "a, b&amp;c"), ("minLevel", "1")][..],
+            "[macro toc: minLevel=1]",
+        ),
+        (
+            "x=<, maxLevel=2, y=2, type=a, b&c",
+            &[("x", "&lt;"), ("maxLevel", "2"), ("y", "2"), ("type", "a, b&amp;c")],
+            "[macro toc: x=<, y=2]",
+        ),
+        // Taken out.
+        ("type=a, b&c", &[("type", "a, b&amp;c")], ""),
+        ("maxLevel=2", &[("maxLevel", "2")], ""),
+        // Another value.
+        ("maxLevel=3, type=a, b&c", &[("maxLevel", "3"), ("type", "a, b&amp;c")], "[macro toc: maxLevel=3]"),
+        ("maxLevel=2, type=a, c", &[("maxLevel", "2"), ("type", "a, c")], "[macro toc: type=a, c]"),
+        ("maxLevel=, type=a, b&c", &[("maxLevel", ""), ("type", "a, b&amp;c")], "[macro toc: maxLevel=]"),
+        // Another name.
+        ("minLevel=2, type=a, b&c", &[("minLevel", "2"), ("type", "a, b&amp;c")], "[macro toc: minLevel=2]"),
+        // The order says nothing.
+        ("type=a, b&c, maxLevel=2", &[("maxLevel", "2"), ("type", "a, b&amp;c")], ""),
+        ("type=a, b&c, maxLevel=2, x=1", &[("maxLevel", "2"), ("x", "1"), ("type", "a, b&amp;c")], "[macro toc: x=1]"),
+    ] {
+        let got = change(&old, &read(&old).replace(shown, changed));
+        assert_eq!(got.body.text, toc(&of(parameters)), "{changed:?}");
+        assert_eq!([got.lost.to_string(), got.body.lost.to_string()], ["", ""], "{changed:?}");
+        let now: String = got.body.new_macros.iter().map(|new| new.shown.to_string()).collect();
+        let is_known = |new: &NewMacro| new.before.as_ref().is_some_and(|before| before == &["maxLevel", "type"]);
+        assert_eq!((now.as_str(), got.body.new_macros.iter().all(is_known)), (asked, true), "{changed:?}");
+    }
+    // No parameter is left, or there was none. The server stores that as one tag.
+    check(&old, [&format!(": {shown}"), ""], &toc(""), "");
+    let one = toc("").replace("></ac:structured-macro>", " />");
+    check(&one, ["toc", "toc: maxLevel=2, x=1"], &toc(&of(&[("maxLevel", "2"), ("x", "1")])), "");
+    let one = toc("<ac:parameter ac:name=\"type\" />");
+    check(&one, ["type=", "type=flat"], &toc(&of(&[("type", "flat")])), "");
+    // With another name it is another macro, and this is none any more.
+    let line = |inside: &str| format!("<p>a {inside} b</p>");
+    check(&line(TOC), ["toc: maxLevel=2", "children"], &line("<ac:structured-macro ac:name=\"children\" />"), "");
+    check(&line(TOC), ["maxLevel=2", "x"], &line("[macro toc: x]"), "macro toc");
+    // Only the one that has changed is another one.
+    let more = TOC.replace("\"1\"", "\"2\"").replace(">2<", ">3<");
+    let two = line(&format!("{TOC} {more} {STATUS}"));
+    check_piece(&two, ["maxLevel=3", "maxLevel=4"], [">3<", ">4<"], "");
+    check_piece(&two, ["title=DONE", "title=TODO"], [">DONE<", ">TODO<"], "");
+    check_piece(
+        &two,
+        ["DONE]", "DONE] [macro x]"],
+        [STATUS, &format!("{STATUS} <ac:structured-macro ac:name=\"x\" />")],
+        "",
+    );
+}
+
+#[test]
+fn what_the_notation_cannot_have_stays_next_to_a_changed_parameter() {
+    let tree = |inside: &str| {
+        format!(
+            "<p>a</p><p><ac:structured-macro ac:name=\"pagetree\" ac:macro-id=\"1\">{inside}</ac:structured-macro></p>"
+        )
+    };
+    let root = "<ac:parameter ac:name=\"root\"><ac:link><ri:page ri:content-title=\"A\" /></ac:link></ac:parameter>";
+    let sort = "<ac:parameter ac:name=\"sort\">x</ac:parameter>";
+    let storage = tree(&format!("{root}{sort}"));
+    let link = "root=[A](https://wiki.example/display/DOC/A)";
+    for (from, to, want) in [
+        ("sort=x", "sort=y", format!("{root}{}", sort.replace('x', "y"))),
+        (", sort=x", "", root.to_owned()),
+        ("sort=x", "sort=x, b=1", format!("{root}{sort}<ac:parameter ac:name=\"b\">1</ac:parameter>")),
+        ("root=", "b=1, root=", format!("<ac:parameter ac:name=\"b\">1</ac:parameter>{root}{sort}")),
+        (&format!("{link}, "), "", sort.to_owned()),
+    ] {
+        check(&storage, [from, to], &tree(&want), "");
+    }
+    // Another page needs an element that the notation does not have.
+    let markdown = read(&storage).replace("/DOC/A", "/DOC/B");
+    let got = change(&storage, &markdown);
+    assert_eq!(got.lost.to_string(), "macro pagetree", "{}", got.body.text);
+
+    let details = "<ac:structured-macro ac:name=\"details\" ac:macro-id=\"1\"><ac:parameter ac:name=\"id\">x</ac:parameter><ac:rich-text-body><p style=\"color: red;\">b</p></ac:rich-text-body></ac:structured-macro><p>c</p>";
+    check_piece(details, ["id=x", "id=y"], [">x<", ">y<"], "");
+    check_piece(
+        details,
+        ["id=x", "id=x, hidden=true"],
+        ["x</ac:parameter>", "x</ac:parameter><ac:parameter ac:name=\"hidden\">true</ac:parameter>"],
+        "",
+    );
+    check_piece(details, [": id=x", ""], ["<ac:parameter ac:name=\"id\">x</ac:parameter>", ""], "");
+}
+
+#[test]
+fn a_new_macro_goes_into_its_place() {
+    let red = "<p style=\"color: red;\">a b</p>";
+    let done = "[macro status: colour=Green, title=DONE]";
+    check_piece(red, ["a b", &format!("a {done} b")], ["a b", &format!("a {STATUS} b")], "");
+    check_piece(red, ["a b", &format!("a b\n\n{done}")], ["b</p>", &format!("b</p><p>{STATUS}</p>")], "");
+    let row = |cells: &str| format!("<tr>{cells}</tr>");
+    let cell = |text: &str| format!("<td>{text}</td>");
+    let rows = row(&(cell("a") + &cell(STATUS)));
+    let table = format!("<table><tbody>{}{rows}</tbody></table>", row("<th>x</th><th>y</th>"));
+    let todo = "| b | [macro status: title=TODO] |";
+    let new = row(&(cell("b")
+        + &cell(
+            "<ac:structured-macro ac:name=\"status\"><ac:parameter ac:name=\"title\">TODO</ac:parameter></ac:structured-macro>",
+        )));
+    check_piece(&table, [" |\n| a", &format!(" |\n{todo}\n| a")], ["</th></tr>", &format!("</th></tr>{new}")], "");
+    let got = change(&table, &format!("{}\n{todo}", read(&table)));
+    let new: Vec<_> = got.body.new_macros.iter().map(|new| (new.shown.to_string(), new.before.is_none())).collect();
+    assert_eq!(new, [("[macro status: title=TODO]".to_owned(), true)]);
 }
 
 #[test]

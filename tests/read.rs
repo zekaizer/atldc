@@ -1040,11 +1040,12 @@ fn page_show_says_what_the_markdown_does_not_show() {
         })
     };
     let server = with(
-        "<p><span style=\"color: red\">a</span><span style=\"color: red\">b</span></p><ac:structured-macro ac:name=\"toc\" />",
+        "<p><span style=\"color: red\">a</span><span style=\"color: red\">b</span></p><ac:structured-macro ac:name=\"toc\" />\
+         <ac:structured-macro ac:name=\"excerpt\"><ac:rich-text-body><p>c</p></ac:rich-text-body></ac:structured-macro>",
     );
     let out = run("simplified", &lab(&server), &["read", "page", "show", "123"]);
     done(&out);
-    let body = "Body (Markdown; simplified: colour (2), macro toc; --json has the original, but no write takes it):\nab\n\n[macro toc]\n";
+    let body = "Body (Markdown; simplified: colour (2), macro excerpt; --json has the original, but no write takes it):\nab\n\n[macro toc]\n\n[macro excerpt]\n\nc\n";
     assert!(out.stdout.ends_with(body), "{}", out.stdout);
 
     let server = with("<p>*a* C:\\b</p>");

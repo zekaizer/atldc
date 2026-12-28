@@ -116,7 +116,7 @@ atldc write page update 123456 --body-file notes.md --body-hash 32d2e1277b8c18e8
 `--note "..."` says in the history of the page what the change is about.
 
 Only the parts whose Markdown you have changed are replaced. The others stay as they are, with all that Markdown
-cannot hold, such as macros, colours, comments and layouts.
+cannot hold, such as colours, comments, layouts and macros with a body.
 
 If somebody has changed the page since, or if a part that you have changed loses such a thing, atldc refuses and
 says so. What goes together with a text that you have removed is named as `removed with its text`. A link whose
@@ -136,6 +136,11 @@ atldc preview page delete-unused-images 123456
 that match. With `[~Kim Lee]` you thus get the user name of somebody whose display name you know.
 On Confluence, `[~userkey:...]` stands for a user whose name the server does not give. It can be written again as
 it is.
+
+On a page, `[macro toc]` makes a table of contents, and `[macro status: colour=Green, title=DONE]` a coloured label, also
+in a list or a table cell. `read` shows the macros of a page in this form, so to change one, change its values. It works
+for each macro of the server that has no body. If the server does not know the macro, a parameter or a value, `write` sends
+nothing and names those that it knows. `\[macro toc]` is text.
 
 Confluence and Jira cannot mix checkboxes with other items in one list. atldc splits such a list where the kind
 changes, so that the checkboxes stay checkboxes, and names it as `simplified`.

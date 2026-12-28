@@ -14,8 +14,9 @@ use crate::markdown::{
     Line, Part, Piece, Role, Shape, document, fence, heading_names, item, join, like_anchors, line, note, other_sign,
     quote, table,
 };
-use crate::model::{Align, Kind, Style, USER_KEY, is_user, pixels};
+use crate::model::{Align, Kind, Macro, Style, USER_KEY, is_user, pixels};
 use crate::origin::{Origin, Span};
+use crate::parse::is_notation;
 use crate::theme::stored;
 use crate::{Converted, Files, Lost, Macros, Theme, Users};
 
@@ -53,6 +54,8 @@ pub struct Outline {
     pub anchors: HashSet<String>,
     /// What is lost if every `{#name}` of these is an anchor.
     pub lost: Lost,
+    /// The macros that the text has in their notation, and whether they have a body.
+    pub macros: Vec<(Macro, bool)>,
 }
 
 /// As `storage_to_markdown`.
@@ -74,6 +77,7 @@ pub fn outline(
         shown: BTreeSet::new(),
         users,
         mentioned: BTreeSet::new(),
+        noted: Vec::new(),
         diagrams: Diagrams::new(file, theme.images),
         macros,
         theme,
@@ -103,7 +107,7 @@ pub fn outline(
     if writer.has_too_many_cells {
         return Err(format!("the tables have more than {MOST_CELLS} cells"));
     }
-    let Writer { shown, mentioned, diagrams, anchors, like_anchors, targets, mut lost, .. } = writer;
+    let Writer { shown, mentioned, noted, diagrams, anchors, like_anchors, targets, mut lost, .. } = writer;
     origins.iter().for_each(|origin| lost.extend(origin.all_lost()));
     let mut unlinked = lost.clone();
     let count = |names: &HashMap<String, usize>, name: &String| names.get(name).copied().unwrap_or_default();
@@ -121,7 +125,14 @@ pub fn outline(
     let mut attachments = HashSet::new();
     collect_attachments(&nodes, &mut attachments);
     let converted = Converted { text, lost, files: shown, as_code: diagrams.names, users: mentioned };
-    Ok(Outline { converted, origins, attachments, anchors: anchors.into_keys().collect(), lost: unlinked })
+    Ok(Outline {
+        converted,
+        origins,
+        attachments,
+        anchors: anchors.into_keys().collect(),
+        lost: unlinked,
+        macros: noted,
+    })
 }
 
 fn below(base: &Url, path: &[&str]) -> Url {
@@ -227,6 +238,22 @@ impl Element {
         self.parameters().find(|parameter| parameter.attribute("ac:name").unwrap_or_default() == name)
     }
 
+    /// The parameters of a macro in the notation, if that can have all of them.
+    fn notation(&self, name: &str) -> Option<Macro> {
+        let text = |(key, parameter): (&str, &Element)| {
+            parameter.elements().next().is_none().then(|| (key.to_owned(), parameter.text()))
+        };
+        let parameters = self.shown_parameters().map(text).collect::<Option<_>>()?;
+        Some(Macro { name: name.to_owned(), parameters }).filter(is_notation)
+    }
+
+    /// The key and the element of each. The server drops an empty one without a key when somebody writes the page.
+    fn shown_parameters(&self) -> impl Iterator<Item = (&str, &Element)> {
+        self.parameters()
+            .map(|p| (p.attribute("ac:name").unwrap_or_default(), p))
+            .filter(|(key, p)| !key.is_empty() || !p.children.is_empty())
+    }
+
     /// What a box or code shows above its body.
     fn title(&self) -> Option<&Element> {
         let unnamed = || self.parameter("").filter(|_| self.macro_name() == Some("expand"));
@@ -306,6 +333,26 @@ fn element(tag: &BytesStart<'_>, place: Range<usize>) -> Result<Element, String>
         attributes.push((attribute.key.as_ref().to_owned(), value.map_err(|e| e.to_string())?.into_owned()));
     }
     Ok(Element { name: tag.name().as_ref().to_owned(), attributes, children: Vec::new(), place, inside: None })
+}
+
+/// Where the parameters of a macro are in its element.
+pub struct MacroPlaces {
+    /// The key of each, which can be empty, all of it, and what is between its tags. `None` is one of one tag.
+    pub parameters: Vec<(String, Range<usize>, Option<Range<usize>>)>,
+    /// Where the first one goes. `None` is a macro of one tag.
+    pub start: Option<usize>,
+}
+
+impl MacroPlaces {
+    /// `None` is a text or another element.
+    pub fn of(element: &str) -> Option<Self> {
+        let nodes = parse(element).ok()?;
+        let [Node::Element(element)] = &nodes[..] else { return None };
+        element.macro_name()?;
+        let of =
+            |(key, parameter): (&str, &Element)| (key.to_owned(), parameter.place.clone(), parameter.inside.clone());
+        Some(MacroPlaces { parameters: element.shown_parameters().map(of).collect(), start: element.start() })
+    }
 }
 
 fn is_blank(node: &Node) -> bool {
@@ -417,6 +464,8 @@ struct Writer<'a, 'f> {
     users: Users<'a>,
     /// The names in the mentions of the text.
     mentioned: BTreeSet<String>,
+    /// As in `Outline`.
+    noted: Vec<(Macro, bool)>,
     diagrams: Diagrams<'f>,
     macros: &'a Macros,
     theme: &'a Theme,
@@ -543,7 +592,7 @@ impl Writer<'_, '_> {
                 self.shown.extend(self.files.get(target).cloned());
             }
         }
-        line(pieces, role, self.notes > 0)
+        line(pieces, role, if self.notes > 0 { "^m" } else { "m" })
     }
 
     fn new_line(&self) -> Line {
@@ -1187,7 +1236,11 @@ impl Writer<'_, '_> {
                         continue;
                     }
                     let mut line = Line::default();
+                    let before = self.noted.len();
                     self.inline(&mut line, node);
+                    for (shown, _) in self.noted.drain(before..) {
+                        self.lost.add(&format!("macro {}", shown.name));
+                    }
                     if element.name == "ac:link" && line.has_target() {
                         self.lost.add("link in code");
                     }
@@ -1432,6 +1485,7 @@ impl Writer<'_, '_> {
         } else {
             let mut shown = self.new_line();
             self.macro_inline(&mut shown, element, name);
+            shown.spans.push(Span { is_text: false, letters: 0..shown.letters, place: element.place.clone() });
             self.end_paragraph(parts, shown, None);
             let (is_whole, end) = (code.is_none(), element.place.end);
             for part in &mut parts[first..] {
@@ -1466,17 +1520,6 @@ impl Writer<'_, '_> {
 
     fn macro_inline(&mut self, line: &mut Line, element: &Element, name: &str) {
         match name {
-            "status" => {
-                self.lost.add("status");
-                line.text("[");
-                // Without a title the server shows the name of the colour. Grey is the one that has no parameter.
-                let title = element.parameter("title").filter(|title| !title.text().trim().is_empty());
-                match title.or(element.parameter("colour")) {
-                    Some(text) => self.flat(line, &text.children),
-                    None => line.text("Grey"),
-                }
-                line.text("]");
-            }
             "anchor" => {
                 let anchor = element.parameter("").map(Element::text).unwrap_or_default().trim().to_owned();
                 if self.note_number(&anchor).is_none() {
@@ -1485,11 +1528,19 @@ impl Writer<'_, '_> {
                 }
             }
             _ => {
-                self.lost.add(&format!("macro {name}"));
+                let has_body = element.elements().any(|child| child.name.ends_with("-text-body"));
+                let shown = element.notation(name).filter(|_| !self.in_code && !line.in_link());
+                if has_body || shown.is_none() {
+                    self.lost.add(&format!("macro {name}"));
+                }
+                if let Some(shown) = shown {
+                    self.noted.push((shown.clone(), has_body));
+                    return line.piece(Piece::Macro(shown));
+                }
                 line.text(&format!("[macro {name}"));
-                for (i, parameter) in element.parameters().enumerate() {
+                for (i, (key, parameter)) in element.shown_parameters().enumerate() {
                     line.text(if i == 0 { ": " } else { ", " });
-                    if let Some(key) = parameter.attribute("ac:name").filter(|key| !key.is_empty()) {
+                    if !key.is_empty() {
                         line.text(&format!("{key}="));
                     }
                     for (i, node) in parameter.children.iter().enumerate() {
@@ -2111,7 +2162,7 @@ mod tests {
             (format!("<ac:link>{page}{body}</ac:link>"), "c", "link in code"),
             ("<ac:link><ri:user ri:username=\"kim\"/></ac:link>".to_owned(), "@kim", "link in code"),
             ("<time datetime=\"2026-12-27\"/>".to_owned(), "2026-12-27", "date"),
-            (macro_of("status", status), "[DONE]", "status"),
+            (macro_of("status", status), "[macro status: colour=Red, title=DONE]", "macro status"),
             (
                 macro_of("jira", "<ac:parameter ac:name=\"key\">A-1</ac:parameter>"),
                 "[macro jira: key=A-1]",
@@ -2174,14 +2225,6 @@ mod tests {
             &[("expand in a table cell", 1), ("list in a table cell", 1)],
         );
         check("<blockquote><p>a</p><p>b</p></blockquote>", "> a\n>\n> b");
-        let status =
-            "<ac:parameter ac:name=\"colour\">Green</ac:parameter><ac:parameter ac:name=\"title\">DONE</ac:parameter>";
-        check_lost(&format!("<p>It is {}.</p>", macro_of("status", status)), "It is [DONE].", &[("status", 1)]);
-        let colour = "<ac:parameter ac:name=\"colour\">Green</ac:parameter>";
-        check_lost(&macro_of("status", colour), "[Green]", &[("status", 1)]);
-        check_lost(&macro_of("status", ""), "[Grey]", &[("status", 1)]);
-        let blank = format!("{colour}<ac:parameter ac:name=\"title\"> </ac:parameter>");
-        check_lost(&macro_of("status", &blank), "[Green]", &[("status", 1)]);
         check_lost(
             "<ac:layout><ac:layout-section ac:type=\"two_equal\"><ac:layout-cell><p>a</p></ac:layout-cell><ac:layout-cell><p>b</p></ac:layout-cell></ac:layout-section></ac:layout>",
             "a\n\nb",
@@ -2190,12 +2233,45 @@ mod tests {
     }
 
     #[test]
-    fn a_macro_that_only_the_server_can_draw_is_named() {
-        check_lost(
-            &format!("<p>{}</p>", macro_of("toc", "<ac:parameter ac:name=\"maxLevel\">3</ac:parameter>")),
-            "[macro toc: maxLevel=3]",
-            &[("macro toc", 1)],
+    fn a_macro_without_a_body_is_in_the_notation() {
+        let of = |parameters: &[(&str, &str)]| {
+            let parameter =
+                |(key, value): &(&str, &str)| format!("<ac:parameter ac:name=\"{key}\">{value}</ac:parameter>");
+            macro_of("m", &parameters.iter().map(parameter).collect::<String>())
+        };
+        check(&format!("<p>{}</p>", macro_of("toc", "")), "[macro toc]");
+        check(&format!("<h2>a {}: b</h2>", of(&[("a", "1")])), "## a [macro m: a=1]: b");
+        // The editor makes a parameter without a name, which the server does not keep.
+        check(&format!("{}: b", of(&[("a", "x"), ("", ""), ("b", "")])), "[macro m: a=x, b=]\\: b");
+        check(
+            &of(&[("q", "cf[1] in (a, b) AND c = \"*d_\" "), ("n", "2")]),
+            "[macro m: q=cf[1] in (a, b) AND c = \"*d_\" , n=2]",
         );
+        let cell = format!("<table><tbody><tr><td>{}</td></tr></tbody></table>", of(&[("a", "b|c")]));
+        check(&cell, "|  |\n| --- |\n| [macro m: a=b\\|c] |");
+        // In a link and in code there is none.
+        let link = format!("<p><a href=\"https://x.y/\">{}</a> <code>{}</code></p>", of(&[]), of(&[]));
+        check_lost(&link, "[\\[macro m\\]](https://x.y/) \\[macro m]", &[("macro m", 2)]);
+    }
+
+    /// What reads as another macro is text.
+    #[test]
+    fn a_macro_that_the_notation_cannot_have_is_named() {
+        let of = |parameters: &str| macro_of("m", parameters);
+        let named = |value: &str| of(&format!("<ac:parameter ac:name=\"a\">{value}</ac:parameter>"));
+        for (storage, expected) in [
+            (of("<ac:parameter ac:name=\"\">b</ac:parameter>"), "[macro m: b]"),
+            (named("b, c=d"), "\\[macro m: a=b, c=d]"),
+            (named(" b"), "\\[macro m: a= b]"),
+            (named("b]"), "\\[macro m: a=b]]"),
+            (named("b\nc"), "\\[macro m: a=b c]"),
+            (named("a\\"), "\\[macro m: a=a\\\\]"),
+            (named("`"), "[macro m: a=`]"),
+            (named("&lt;b&gt;"), "[macro m: a=\\<b>]"),
+            (named("[b](c)"), "[macro m: a=[b\\](c)]"),
+        ] {
+            check_lost(&storage, expected, &[("macro m", 1)]);
+        }
         let include =
             "<ac:parameter ac:name=\"\"><ac:link><ri:page ri:content-title=\"A b\" /></ac:link></ac:parameter>";
         check_lost(
@@ -2233,9 +2309,9 @@ mod tests {
             check_lost(&of(inner), &format!("[macro m: p={expected}]"), &[("macro m", 1)]);
         }
         let users = "<ri:user ri:userkey=\"2c92\" /><ri:user ri:username=\"kim\" />";
-        check_lost(&of(users), "[macro m: p=@2c92 @kim]", &[("macro m", 1), ("user link", 2)]);
+        check_lost(&of(users), "\\[macro m: p=@2c92 @kim]", &[("macro m", 1), ("user link", 2)]);
         let unknown = "<ri:shortcut ri:key=\"jira\" ri:parameter=\"A-1\" />";
-        check_lost(&of(unknown), "[macro m: p=ri:shortcut jira A-1]", &[("macro m", 1), ("ri:shortcut", 1)]);
+        check_lost(&of(unknown), "\\[macro m: p=ri:shortcut jira A-1]", &[("macro m", 1), ("ri:shortcut", 1)]);
     }
 
     /// Pages that were last changed in Confluence 4 or 5 have it.

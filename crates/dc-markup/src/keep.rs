@@ -10,15 +10,15 @@ use std::rc::Rc;
 
 use url::Url;
 
-use crate::model::{Align, Block, Cell, Inline, Kind, Source, Style, Task, USER_KEY, plain};
+use crate::model::{Align, Block, Cell, Inline, Kind, Macro, Source, Style, Task, USER_KEY};
 use crate::origin::Origin;
 use crate::parse::{Parsed, Present, parse_with};
 use crate::read::{Outline, outline};
 use crate::source::source;
 use crate::storage::{Writer, status};
 use crate::svg::{Drawing, hash, own_images};
-use crate::words::{Token, changes, line_key, links};
-use crate::{Body, CodeBlock, Draw, File, Files, Image, Lost, Macros, Theme, Users};
+use crate::words::{Token, changes, line_key, links, tokens};
+use crate::{Body, CodeBlock, Draw, File, Files, Lost, Macros, Theme, Users};
 
 /// The body of a page or a comment that is on a server.
 pub struct Stored<'a> {
@@ -75,7 +75,7 @@ pub fn change_storage(
             let mut lost = Lost::default();
             lost.add(&format!("all of it, as it is not converted: {problem}"));
             return Ok(Changed {
-                body: body(whole(&parsed, HashSet::new(), macros, theme), parsed.images),
+                body: whole(&parsed, HashSet::new(), HashSet::new(), macros, theme).body(parsed.images),
                 lost,
                 removed: Lost::default(),
                 broken_links: BTreeSet::new(),
@@ -161,20 +161,22 @@ pub fn change_storage(
     }
     // Of text that reads in another way than it was meant, the origins say nothing.
     forms.retain(|form| form.blocks.len() == before.origins.len());
-    let whole = whole(&parsed, before.anchors.clone(), macros, theme);
+    let with_body = with_body(&before);
+    let whole = whole(&parsed, before.anchors.clone(), with_body.clone(), macros, theme);
     // A link whose heading is gone can name it in two ways, so the old text is asked too.
     let parse_new = |text: &str| {
         parse_with(text, &|_| None, &|_| None, theme.images, Some(present)).map(|parsed| with_keys(parsed).blocks).ok()
     };
-    // What a body says, and what is lost of it.
+    // What a body says, what is lost of it, and all its macros.
     let says = |storage: &str| {
-        let Outline { converted, lost, .. } = read(storage, &|_| None).ok()?;
+        let Outline { converted, lost, macros, .. } = read(storage, &|_| None).ok()?;
         let mut text = converted.text;
         // The levels of a list in a cell are spaces, which only an element keeps.
         while text.contains("<br> ") {
             text = text.replace("<br> ", "<br>");
         }
-        Some((keys.blocks(&parse_new(&text)?), lost))
+        let macros = all_macros(&lost, &macros);
+        Some((keys.blocks(&parse_new(&text)?), lost, macros))
     };
     let mut links = HashMap::new();
     if let Some(form) = forms.first().filter(|_| !new.is_empty()) {
@@ -190,22 +192,43 @@ pub fn change_storage(
     let changed = if new.is_empty() { None } else { change(old, &before, links, &forms, &parsed, macros, theme) };
     let (all, part) = (says(&whole.text), changed.as_ref().and_then(|(writer, _)| says(&writer.text)));
     // An element around a new part can change what it says, so the result has to say what the whole text does.
-    let is_same = part.as_ref().map(|(said, _)| said) == all.as_ref().map(|(said, _)| said);
+    let is_same = part.as_ref().map(|(said, ..)| said) == all.as_ref().map(|(said, ..)| said);
     let (mut writer, mut removed, has) = match changed.filter(|_| is_same) {
         Some((writer, removed)) => (writer, removed, part),
         None => (whole, Lost::default(), all),
     };
     // Whatever the old body has and the new one has not is lost, but for what is gone with its text.
+    let (left, macros_left) = has.map(|(_, lost, macros)| (lost, macros)).unwrap_or_default();
+    let mut gone = all_macros(&before.lost, &before.macros);
+    gone.remove(&macros_left);
     let mut lost = before.lost;
-    lost.remove(&has.map(|(_, lost)| lost).unwrap_or_default());
-    // What stands for a macro is text where it is new. If such a macro is gone, the text was to be the macro.
-    let as_text = lost.common(&writer.lost, |what| what.starts_with("macro "));
+    lost.remove(&left);
+    // Without a parameter that the notation cannot have, a macro is no loss any more, but still there.
+    let mut still = all_macros(&lost, &[]);
+    still.remove(&gone);
+    lost.remove(&still);
+    // The notation of some macros is text where it is new. If such a macro is gone, the text was to be the macro. It can
+    // be one without a body, which is no loss by itself.
+    let mut as_text = gone.common(&writer.lost, |_| true);
+    let mut more = as_text.clone();
+    more.remove(&lost);
+    lost.extend(more);
     writer.lost.remove(&as_text);
     removed.remove(&as_text);
     let removed = removed.common(&lost, |_| true);
     lost.remove(&removed);
-    let mut body = body(writer, parsed.images);
+    let mut body = writer.body(parsed.images);
     body.users.retain(|user| !users.contains(user));
+    let key = |shown: &Macro| line_key(&[Inline::Macro(shown.clone())]);
+    let known: HashSet<_> = before.macros.iter().map(|(shown, _)| key(shown)).collect();
+    body.new_macros.retain(|new| {
+        if !with_body.contains(&new.shown.name) {
+            return new.before.is_some() || !known.contains(&key(&new.shown));
+        }
+        // The loss names it already.
+        let count = as_text.0.get_mut(&format!("macro {}", new.shown.name)).filter(|count| **count > 0);
+        new.before.is_some() || count.map(|count| *count -= 1).is_none()
+    });
     Ok(Changed { body, lost, removed, broken_links })
 }
 
@@ -253,18 +276,32 @@ fn mentions(blocks: &mut [Block]) -> Vec<(&mut String, bool)> {
     found
 }
 
+/// The names of the macros whose notation is not all of them.
+fn with_body(before: &Outline) -> HashSet<String> {
+    before.macros.iter().filter(|(_, has_body)| *has_body).map(|(shown, _)| shown.name.clone()).collect()
+}
+
+/// As in `Lost`: the macros of a body, those that are `lost` and those that the notation has in full.
+fn all_macros(lost: &Lost, noted: &[(Macro, bool)]) -> Lost {
+    let mut macros = lost.common(lost, |what| what.starts_with("macro "));
+    noted.iter().filter(|(_, has_body)| !has_body).for_each(|(shown, _)| macros.add(&format!("macro {}", shown.name)));
+    macros
+}
+
 /// The writer of all blocks of a text.
-fn whole<'a>(parsed: &Parsed, anchors: HashSet<String>, macros: &'a Macros, theme: &'a Theme) -> Writer<'a> {
+fn whole<'a>(
+    parsed: &Parsed,
+    anchors: HashSet<String>,
+    with_body: HashSet<String>,
+    macros: &'a Macros,
+    theme: &'a Theme,
+) -> Writer<'a> {
     let mut writer = Writer::new(macros, theme, 0);
     writer.anchors = anchors;
+    writer.with_body = with_body;
     writer.blocks(&parsed.blocks);
     parsed.lost.iter().for_each(|lost| writer.lost.extend(lost.clone()));
     writer
-}
-
-fn body(writer: Writer<'_>, mut images: Vec<Image>) -> Body {
-    images.retain(|image| writer.attachments.contains(&image.name));
-    Body { text: writer.text, lost: writer.lost, images, macros: writer.shown, users: writer.users }
 }
 
 /// The writer with the body, and what is gone with its text. `None` is a body that only changes as a whole.
@@ -284,6 +321,7 @@ fn change<'a>(
     let mut writer = Writer::new(macros, theme, ids.max().unwrap_or_default());
     writer.anchors = before.anchors.clone();
     writer.links = Rc::new(links);
+    writer.with_body = with_body(before);
     let mut editor = Editor {
         storage: old.storage,
         keys: Keys(&parsed.diagrams),
@@ -906,6 +944,10 @@ impl Editor<'_, '_> {
             let all = |count: usize| (0..count).collect::<Vec<_>>();
             common(&all(old.len()), &all(new.len()), &|i, j| old[i] == new[j])
         };
+        // Behind a macro with a body its line has no place for more.
+        if origin.line.is_none() && is_macro(old) && !is_macro(new) {
+            return None;
+        }
         changes(self.storage, origin, old, new, &pairs, writer)
     }
 
@@ -1247,6 +1289,7 @@ fn add_line_words(line: &[Inline], words: &mut Vec<String>) {
             Inline::Image { from: Source::Url(name) | Source::Attachment(name), .. } | Inline::Mention(name) => {
                 words.push(name.clone());
             }
+            Inline::Macro(shown) => add_words(&shown.to_string(), words),
             Inline::Break | Inline::Footnote { .. } => {}
         }
     }
@@ -1263,13 +1306,18 @@ fn is_code_in_place(origin: &Origin, old: &Block, new: &Block) -> bool {
     language(old) == language(new) && origin.line.is_some()
 }
 
+/// Whether a line is only one macro.
+fn is_macro(line: &[Inline]) -> bool {
+    matches!(tokens(line)[..], [Token::Macro(_)])
+}
+
 /// Blocks of one kind can take the place of each other.
 fn kind(block: &Block) -> u8 {
     match block {
         // The line that stands for a macro is none of text, and neither is an image.
         Block::Paragraph(line) | Block::Plain(line) => match &line[..] {
             [Inline::Image { .. }] => 18,
-            _ => plain(line).starts_with("[macro ").into(),
+            _ => is_macro(line).into(),
         },
         Block::Heading(..) => 2,
         Block::Code { .. } => 3,

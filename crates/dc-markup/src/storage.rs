@@ -5,16 +5,16 @@ use std::mem::take;
 use std::rc::Rc;
 use std::slice::from_ref;
 
-use crate::model::{Align, Block, Cell, Inline, Kind, Source, Style, Target, Task, USER_KEY, is_user, mentions, plain};
+use crate::model::{Align, Block, Cell, Inline, Kind, Source, Style, Target, Task, USER_KEY, is_user, plain};
 use crate::parse::parse;
 use crate::read::without_anchors;
 use crate::theme::Css;
 use crate::words::line_key;
-use crate::{Body, CodeBlock, Draw, Lost, Macros, Theme};
+use crate::{Body, CodeBlock, Draw, Image, Lost, Macros, NewMacro, Theme};
 
 /// The body of a Confluence page or comment in storage format. An error is Markdown that is nested too deep.
 ///
-/// The result is well-formed whatever the text, and no text becomes a macro.
+/// The result is well-formed whatever the text. `[macro NAME: KEY=VALUE]` is a macro without a body.
 ///
 /// `file` gives the content of an image file that the Markdown shows by a relative path, if there is such a file.
 /// A code block that `draw` draws is an image that has the code block in it, as `docs/svg-source.md` says. One of a
@@ -29,13 +29,11 @@ pub fn markdown_to_storage(
     theme: &Theme,
 ) -> Result<Body, String> {
     let draw = |block: &CodeBlock| if macros.contains_key(block.language()) { None } else { draw(block) };
-    let (blocks, lost, mut images) = parse(markdown, file, &draw, theme.images)?;
+    let (blocks, lost, images) = parse(markdown, file, &draw, theme.images)?;
     let mut writer = Writer::new(macros, theme, 0);
     writer.lost = lost;
     writer.blocks(&blocks);
-    // The title of `expand` has only the text of an image.
-    images.retain(|image| writer.attachments.contains(&image.name));
-    Ok(Body { text: writer.text, lost: writer.lost, images, macros: writer.shown, users: writer.users })
+    Ok(writer.body(images))
 }
 
 #[derive(Clone)]
@@ -47,6 +45,8 @@ pub struct Writer<'a> {
     pub shown: BTreeSet<String>,
     /// As in `Body`.
     pub users: BTreeSet<String>,
+    /// As in `Body`.
+    pub new_macros: Vec<NewMacro>,
     /// The number of the last task: a page cannot have two tasks of one number.
     tasks: usize,
     /// The names that `text` has.
@@ -57,6 +57,8 @@ pub struct Writer<'a> {
     pub links: Rc<HashMap<String, &'a str>>,
     /// The anchors that the page had before. A text such as `{#name}` stands for them.
     pub anchors: HashSet<String>,
+    /// The names of the macros that the page had with a body before. The notation has no body, so it is text for these.
+    pub with_body: HashSet<String>,
     pub lost: Lost,
 }
 
@@ -69,13 +71,23 @@ impl<'a> Writer<'a> {
             theme,
             shown: BTreeSet::new(),
             users: BTreeSet::new(),
+            new_macros: Vec::new(),
             tasks,
             attachments: HashSet::new(),
             unplaced: HashSet::new(),
             links: Rc::default(),
             anchors: HashSet::new(),
+            with_body: HashSet::new(),
             lost: Lost::default(),
         }
+    }
+
+    /// `images` can have more than the text shows.
+    pub fn body(self, mut images: Vec<Image>) -> Body {
+        // The title of `expand` has only the text of an image.
+        images.retain(|image| self.attachments.contains(&image.name));
+        let Writer { text, lost, shown: macros, new_macros, users, .. } = self;
+        Body { text, lost, images, macros, new_macros, users }
     }
 
     pub fn blocks(&mut self, blocks: &[Block]) {
@@ -170,8 +182,8 @@ impl<'a> Writer<'a> {
         // `expand` hides its body, so a title there would not show.
         let in_body = formatted && kind != Kind::Expand;
         if formatted && !in_body {
-            (0..mentions(title)).for_each(|_| self.lost.add("mention in a title"));
-            if !title.iter().all(|inline| matches!(inline, Inline::Text(_) | Inline::Mention(_))) {
+            self.lost.add_labels(title);
+            if !title.iter().all(|inline| matches!(inline, Inline::Text(_) | Inline::Mention(_) | Inline::Macro(_))) {
                 self.lost.add("title formatting");
             }
             add_notes(title, &mut self.unplaced);
@@ -325,6 +337,22 @@ impl<'a> Writer<'a> {
                         name.strip_prefix(USER_KEY).map_or(("username", name.as_str()), |key| ("userkey", key));
                     self.text += &format!("<ac:link><ri:user ri:{attribute}=\"{}\" /></ac:link>", escape(value));
                 }
+                Inline::Macro(shown) if self.with_body.contains(&shown.name) => {
+                    self.new_macros.push(NewMacro { shown: shown.clone(), before: None });
+                    self.lost.add(&format!("macro {}", shown.name));
+                    self.escaped(&shown.to_string());
+                }
+                Inline::Macro(shown) => {
+                    self.new_macros.push(NewMacro { shown: shown.clone(), before: None });
+                    let tag = format!("ac:structured-macro ac:name=\"{}\"", escape(&shown.name));
+                    if shown.parameters.is_empty() {
+                        self.text += &format!("<{tag} />");
+                    } else {
+                        self.element(&tag, |w| {
+                            shown.parameters.iter().for_each(|(key, value)| w.parameter(key, value))
+                        });
+                    }
+                }
                 Inline::Footnote { number, first } => {
                     if *first || self.unplaced.remove(number) {
                         self.anchor(&format!("fnref-{number}"));
@@ -333,6 +361,11 @@ impl<'a> Writer<'a> {
                 }
             }
         }
+    }
+
+    /// Of a macro.
+    pub fn parameter(&mut self, key: &str, value: &str) {
+        self.element(&format!("ac:parameter ac:name=\"{}\"", escape(key)), |w| w.escaped(value));
     }
 
     /// `anchor` is the name of an anchor or the text of a heading.

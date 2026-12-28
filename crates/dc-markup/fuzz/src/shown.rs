@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+use crate::check;
 use crate::tree::{Element, Node};
 
 /// A part of what a body shows. Two bodies with the same parts look the same.
@@ -162,6 +163,10 @@ impl Shown {
                     // The server does not show empty lines around the code.
                     self.block(Part::Code(format!("{language} {:?}", code.trim_matches('\n'))));
                 }
+                _ if check::is_notation(element) => {
+                    let formats = self.formats();
+                    self.inline(Part::Thing(format!("{element:?} {formats}")));
+                }
                 _ => {
                     self.block(Part::Start(attributes()));
                     self.nodes(&element.children, false);
@@ -284,10 +289,7 @@ fn find(node: &Node, parent: &Element, place: &Place, found: &mut Vec<(char, Pla
         "ac:structured-macro" | "ac:macro" => match name {
             // Only the title of these has a form in Markdown.
             "ac:parameter" => {
-                let has_form = macro_name == "code"
-                    || macro_name == "noformat"
-                    || macro_name == "status"
-                    || BOXES.contains(&macro_name);
+                let has_form = macro_name == "code" || macro_name == "noformat" || BOXES.contains(&macro_name);
                 let is_titled = parent.elements().any(|child| child.attribute("ac:name") == "title");
                 let is_unnamed = element.attribute("ac:name").is_empty();
                 !has_form

@@ -6,7 +6,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::mem;
 
-use crate::model::{Block, Cell, Inline, Kind, Source, Style, Target, is_user, lines, mentions, plain, tasks};
+use crate::model::{Block, Cell, Inline, Kind, Source, Style, Target, is_user, lines, plain, tasks};
 use crate::parse::parse;
 use crate::theme::Colour;
 use crate::{Body, Draw, Image, Lost, Theme, wiki_read};
@@ -39,7 +39,7 @@ fn write(blocks: Vec<Block>, lost: Lost, mut images: Vec<Image>, theme: &Theme) 
             writer.lost.add("checkbox");
         }
     }
-    Body { text: writer.text, lost: writer.lost, images, macros: BTreeSet::new(), users: writer.users }
+    Body { text: writer.text, lost: writer.lost, images, users: writer.users, ..Body::default() }
 }
 
 /// How the names of images end.
@@ -304,8 +304,8 @@ impl<'a> Writer<'a> {
             }
             return self.quote(body);
         }
-        (0..mentions(&title)).for_each(|_| self.lost.add("mention in a title"));
-        if title.iter().any(|inline| !matches!(inline, Inline::Text(_) | Inline::Mention(_))) {
+        self.lost.add_labels(&title);
+        if title.iter().any(|inline| !matches!(inline, Inline::Text(_) | Inline::Mention(_) | Inline::Macro(_))) {
             self.lost.add("title format");
         }
         let title = self.line(&[Inline::Text(plain(&title))], Place::Title);
@@ -444,6 +444,10 @@ impl<'a> Writer<'a> {
                 Inline::Mention(name) => {
                     self.users.insert(name.clone());
                     pieces.push(Piece { what: What::Mention(format!("[~{name}]")), within });
+                }
+                Inline::Macro(shown) => {
+                    self.lost.add(&format!("macro {}", shown.name));
+                    pieces.extend(characters(&shown.to_string(), within));
                 }
                 Inline::Footnote { number, .. } => {
                     let link = format!("[{number}|#fn{number}]");

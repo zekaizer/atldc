@@ -7,9 +7,9 @@ use std::mem::take;
 
 use quick_xml::escape::{escape as escape_xml, resolve_html5_entity};
 
-use crate::model::{Align, Style, pixels};
+use crate::model::{Align, Macro, Style, pixels};
 use crate::origin::{Origin, Span};
-use crate::parse::{SCHEMES, element, size, slugs};
+use crate::parse::{SCHEMES, element, is_link as is_link_text, label, meant, size, slugs};
 
 /// A piece of a line. White space is text.
 #[derive(Debug, PartialEq)]
@@ -37,6 +37,8 @@ pub(crate) enum Piece {
     },
     /// Of the user with this name, for which `is_user` says yes. It is never in a link.
     Mention(String),
+    /// One for which `is_notation` says yes. It is never in a link.
+    Macro(Macro),
     /// A reference to the footnote of this number.
     Note(usize),
 }
@@ -62,7 +64,7 @@ pub(crate) struct Line {
     has_lines: bool,
     /// How often something was added.
     pub added: usize,
-    /// How many letters are in `pieces`, the white space not counted. A mention counts as one, whatever its name.
+    /// How many letters are in `pieces`, the white space not counted. A mention or a macro counts as one.
     pub letters: usize,
     pub spans: Vec<Span>,
     /// What is between the last piece and the next one. The space comes after the breaks.
@@ -161,7 +163,7 @@ impl Line {
 
     pub fn piece(&mut self, piece: Piece) {
         self.settle();
-        self.letters += usize::from(matches!(piece, Piece::Mention(_)));
+        self.letters += usize::from(matches!(piece, Piece::Mention(_) | Piece::Macro(_)));
         self.pieces.push(piece);
     }
 
@@ -209,6 +211,7 @@ impl Line {
             Piece::Break => " ".to_owned(),
             Piece::Image { alt, .. } => alt.clone(),
             Piece::Mention(name) => format!("@{name}"),
+            Piece::Macro(shown) => shown.to_string(),
             Piece::Note(number) => format!("[{number}]"),
             Piece::Start(_) | Piece::End(_) | Piece::LinkStart | Piece::LinkEnd { .. } => String::new(),
         };
@@ -295,10 +298,10 @@ pub(crate) enum Role {
 /// The Markdown of a line that `Line` made.
 ///
 /// The pieces start and end with neither white space nor a break. No text is next to another one, and no white space is
-/// next to the inside of a mark. `has_notes` is whether the document has footnotes.
-pub(crate) fn line(pieces: &[Piece], role: Role, has_notes: bool) -> String {
+/// next to the inside of a mark. `known` has a `^` if the document has footnotes, and an `m` if it can have macros.
+pub(crate) fn line(pieces: &[Piece], role: Role, known: &str) -> String {
     let bits = bits(pieces, role);
-    let partners = partners(&bits, has_notes);
+    let partners = partners(&bits, known);
     let mut out = String::new();
     // Whether a line of the source starts here.
     let mut is_start = true;
@@ -314,12 +317,12 @@ pub(crate) fn line(pieces: &[Piece], role: Role, has_notes: bool) -> String {
                     Role::Item => At::Item,
                     Role::Task | Role::Heading | Role::Cell => At::Inside,
                 };
-                // With these the note or the mention would be a link or, at the start of a line, the note a definition, and
+                // With these the note or the label would be a link or, at the start of a line, the note a definition, and
                 // the link a callout.
                 let is_changed = match bits[..i] {
                     [(Bit::Markup(_), _)] if role == Role::Quote && *link > 0 => text.starts_with('!'),
                     [(Bit::Note(_), _)] | [.., (Bit::Break, _), (Bit::Note(_), _)] => text.starts_with(['(', ':']),
-                    [.., (Bit::Mention(_) | Bit::Note(_), _)] => text.starts_with('('),
+                    [.., (Bit::Label(_) | Bit::Note(_), _)] => text.starts_with('('),
                     _ => false,
                 };
                 out.extend(is_changed.then_some('\\'));
@@ -344,7 +347,7 @@ pub(crate) fn line(pieces: &[Piece], role: Role, has_notes: bool) -> String {
             }
             Bit::Mark(mark, _) => out += mark,
             Bit::Markup(text) => out += text,
-            Bit::Mention(name) => out += &format!("[~{name}]"),
+            Bit::Label(text) => out += text,
             Bit::Note(number) => out += &format!("[^{number}]"),
             Bit::Break => out.push('\n'),
         }
@@ -371,8 +374,8 @@ pub(crate) fn line(pieces: &[Piece], role: Role, has_notes: bool) -> String {
     };
     let mut out = out.split('\n').zip(links).enumerate().map(line).collect::<Vec<_>>().join("\n");
     if is_block && is_definition(&out) {
-        // With a backslash before its bracket a mention would be none.
-        let start = if let Some((Bit::Mention(name), _)) = bits.first() { name.len() + "[~]".len() } else { 0 };
+        // With a backslash before its bracket a label would be none.
+        let start = if let Some((Bit::Label(text), _)) = bits.first() { text.len() } else { 0 };
         out.insert(start, '\\');
     }
     if role == Role::Cell { out.replace('|', "\\|") } else { out }
@@ -403,7 +406,8 @@ enum Bit<'p> {
     Mark(&'static str, bool),
     Markup(String),
     Url(&'p str),
-    Mention(&'p str),
+    /// A mention or a macro.
+    Label(String),
     Note(usize),
     /// The end of a line of the source.
     Break,
@@ -415,7 +419,7 @@ impl Bit<'_> {
             Bit::Text(text) | Bit::Mark(text, _) => text.chars().next(),
             Bit::Markup(text) => text.chars().next(),
             Bit::Url(_) => Some('<'),
-            Bit::Mention(_) | Bit::Note(_) => Some('['),
+            Bit::Label(_) | Bit::Note(_) => Some('['),
             Bit::Break => Some('\n'),
         }
     }
@@ -425,7 +429,7 @@ impl Bit<'_> {
             Bit::Text(text) | Bit::Mark(text, _) => text.chars().next_back(),
             Bit::Markup(text) => text.chars().next_back(),
             Bit::Url(_) => Some('>'),
-            Bit::Mention(_) | Bit::Note(_) => Some(']'),
+            Bit::Label(_) | Bit::Note(_) => Some(']'),
             Bit::Break => Some('\n'),
         }
     }
@@ -497,7 +501,8 @@ fn bits(pieces: &[Piece], role: Role) -> Vec<(Bit<'_>, usize)> {
                 let place = Place { before: Some('['), after, marks: "`", in_link: true, ..Place::default() };
                 bits.push((Bit::Markup(format!("![{}{width}]({})", escape(alt, place), target(url, title))), link));
             }
-            Piece::Mention(name) => bits.push((Bit::Mention(name), link)),
+            Piece::Mention(name) => bits.push((Bit::Label(format!("[~{name}]")), link)),
+            Piece::Macro(shown) => bits.push((Bit::Label(shown.to_string()), link)),
             Piece::Note(number) => bits.push((Bit::Note(*number), link)),
         }
     }
@@ -590,8 +595,8 @@ fn side<'p>(pieces: impl Iterator<Item = &'p Piece>, is_reverse: bool, skips: bo
 }
 
 /// For each text what `Place::marks` needs.
-fn partners(bits: &[(Bit<'_>, usize)], has_notes: bool) -> Vec<String> {
-    let mut partners = vec![if has_notes { "^" } else { "" }.to_owned(); bits.len()];
+fn partners(bits: &[(Bit<'_>, usize)], known: &str) -> Vec<String> {
+    let mut partners = vec![known.to_owned(); bits.len()];
     let mut add = |i: usize, sign: char, is_seen: bool| {
         if is_seen && !partners[i].contains(sign) {
             partners[i].push(sign);
@@ -699,7 +704,7 @@ pub(crate) struct Place<'p> {
     pub before: Option<char>,
     pub after: Option<char>,
     /// Those of ``*_~`[`` that stand elsewhere in the paragraph, as marks or in other texts, and could make a pair with
-    /// one here. `^` stands for footnotes in the document, and `@` for code after the text that can end a mail address.
+    /// one here. `^` stands for footnotes in the document, `m` for macros in it, and `@` for code after the text that can end a mail address.
     pub marks: &'p str,
     /// The text of a link or an image.
     pub in_link: bool,
@@ -730,10 +735,12 @@ pub(crate) fn escape(text: &str, place: Place<'_>) -> String {
     let has_target = |(i, c): (usize, &char)| *c == ']' && is_target(&line[i + 1..], true);
     // The first of these brackets gets a backslash, so the other needs one too.
     let has_note = |(i, c): (usize, &char)| *c == '[' && place.marks.contains('^') && is_note(&line[i + 1..]);
-    let has_user = |(i, c): (usize, &char)| *c == '[' && is_mention(&line[i + 1..], place.after);
+    let is_label =
+        |rest: &[char]| is_mention(rest, place.after) || place.marks.contains('m') && is_macro(rest, place.after);
+    let has_label = |(i, c): (usize, &char)| *c == '[' && is_label(&line[i + 1..]);
     let is_unbalanced = place.in_link
         && (!is_balanced(&line)
-            || line.iter().enumerate().any(|sign| has_target(sign) || has_note(sign) || has_user(sign)));
+            || line.iter().enumerate().any(|sign| has_target(sign) || has_note(sign) || has_label(sign)));
     let last_end = line.iter().rposition(|c| *c == '>');
     // The last character that a mail address cannot have.
     let last_other = line.iter().rposition(|c| !c.is_ascii_graphic());
@@ -746,7 +753,7 @@ pub(crate) fn escape(text: &str, place: Place<'_>) -> String {
             '\\' => after.is_some_and(|c| c.is_ascii_punctuation() || c == '\n'),
             '[' => {
                 opened = true;
-                is_unbalanced || is_note(rest) && place.marks.contains('^') || is_mention(rest, place.after)
+                is_unbalanced || is_note(rest) && place.marks.contains('^') || is_label(rest)
             }
             ']' => is_unbalanced || opened && is_target(rest, place.after.is_some()),
             '!' => rest.is_empty() && after == Some('['),
@@ -936,8 +943,24 @@ fn is_mention(rest: &[char], after: Option<char>) -> bool {
     first.is_some_and(|c| !c.is_whitespace() && !matches!(c, '~' | ']')) && (name.contains(&']') || after.is_some())
 }
 
+/// Whether what follows a `[` can make it a macro. What is after the text can be a part of the notation, if it does not
+/// have what the notation cannot have.
+fn is_macro(rest: &[char], after: Option<char>) -> bool {
+    if !rest.starts_with(&['m', 'a', 'c', 'r', 'o', ' ']) {
+        return false;
+    }
+    let rest = rest.iter().collect::<String>().replace('\\', "\\\\");
+    // What is in it can get a backslash of its own.
+    let escaped = rest.replace("[macro ", "\\[macro ").replace("[~", "\\[~");
+    let is_one = |rest: &str| match label(rest) {
+        Some(label) => !is_link_text(&rest[label.len() + 1..]) && meant(label).is_some(),
+        None => after.is_some_and(|c| !"[<`".contains(c)),
+    };
+    is_one(&rest) || is_one(&escaped) || is_one(&escaped.replace("](", "\\]("))
+}
+
 /// Whether what follows a `]` is the target of a link. `goes_on` is whether something is after the text.
-fn is_target(rest: &[char], goes_on: bool) -> bool {
+pub(crate) fn is_target(rest: &[char], goes_on: bool) -> bool {
     let Some((&'(', rest)) = rest.split_first() else { return false };
     let skip = |rest: &[char], is: &mut dyn FnMut(&char) -> bool| rest.iter().take_while(|c| is(c)).count();
     let rest = &rest[skip(rest, &mut |c| c.is_ascii_whitespace())..];

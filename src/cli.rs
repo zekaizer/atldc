@@ -155,6 +155,9 @@ Options:
                        would show as plain text. SVG, PNG, JPEG, GIF, WebP and BMP files that it shows by a relative path
                        are attached. A ```mermaid block is attached as an image of the diagram.
                        On a page, a block in a language of confluence_macros in config.toml is sent as that macro instead.
+                       On a page, [macro toc] makes a table of contents and [macro status: colour=Green, title=DONE] a
+                       coloured label, also in a list or a table cell. [macro NAME: KEY=VALUE, KEY=VALUE] is any other
+                       macro without a body. write refuses what the server does not know, and names what it knows.
                        [~kim] mentions the user kim, who is notified. The name is the one in brackets where read prints
                        a user, as in Kim Lee (kim). write refuses a name that no user has, with the users that match: if
                        you know only the display name, write [~Kim Lee] in full to get the user name. \\[~kim] mentions

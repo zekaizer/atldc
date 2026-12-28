@@ -1488,6 +1488,199 @@ fn a_read_only_server_is_not_asked_for_a_macro() {
     assert_eq!(server.lines(), [""; 0]);
 }
 
+/// What the macro browser says of a macro. Each parameter is its name, its type and its values.
+fn described(name: &str, body: &str, parameters: &[(&str, &str, &[&str])]) -> Reply {
+    let parameter = |(key, kind, values): &(&str, &str, &[&str])| {
+        let aliases = if *key == "colour" { vec!["color"] } else { vec![] };
+        let values = if values.is_empty() { Value::Null } else { json!(values) };
+        json!({"name": key, "type": {"name": kind}, "enumValues": values, "aliases": aliases, "multiple": *key == "include", "required": true})
+    };
+    let parameters: Vec<_> = parameters.iter().map(parameter).collect();
+    let body = if body.is_empty() { Value::Null } else { json!({"bodyType": body}) };
+    ok(
+        json!({"details": {"macroName": name, "formDetails": {"macroName": name, "schemaVersion": 1, "body": body, "parameters": parameters}}}),
+    )
+}
+
+/// As `attaching`, for a server that describes its macros. `web-widget` is another name of one of them.
+fn with_described_macros() -> Server {
+    attaching(|path| {
+        let Some((_, name)) = path.split_once("/plugins/macrobrowser/browse-macros-details.action?id=") else {
+            return (path == CONVERT).then(macro_missing);
+        };
+        Some(match name {
+            "toc" => described(name, "NONE", &[("maxLevel", "int", &[]), ("type", "enum", &["list", "flat"])]),
+            "status" => described(
+                name,
+                "NONE",
+                &[("title", "string", &[]), ("colour", "enum", &["Grey", "Red\nGreen", "Blue"])],
+            ),
+            "contributors" => described(name, "NONE", &[("include", "enum", &["authors", "comments", "labels"])]),
+            "pagetree" => described(
+                name,
+                "NONE",
+                &[("root", "confluence-content", &[]), ("spaces", "spacekey", &[]), ("sort", "string", &[])],
+            ),
+            "include" => described(name, "NONE", &[("", "confluence-content", &[])]),
+            "jira" => described(name, "", &[("server", "string", &[]), ("key", "string", &[])]),
+            "info" | "details" => described(name, "RICH_TEXT", &[("title", "string", &[])]),
+            "code" | "plantuml" => described(name, "PLAIN_TEXT", &[]),
+            _ => ok(json!({"details": null})),
+        })
+    })
+}
+
+/// The macros that a server was asked for.
+fn asked_macros(server: &Server) -> Vec<String> {
+    let lines = server.lines();
+    lines.iter().filter_map(|line| Some(line.split_once("-details.action?id=")?.1.to_owned())).collect()
+}
+
+#[test]
+fn a_macro_is_sent_once_the_server_knows_it() {
+    let text = "[macro toc]\n\n| a |\n| --- |\n| [macro status: color=Blue, title=A, B] |\n\n- [macro toc: type=flat]\n\n\
+                [macro contributors: include=authors, labels] [macro jira: key=A-1, columns=key,type] `[macro x]` \\[macro y]\n";
+    let body = file("own-macro", text);
+    for args in [&PAGE[..], &PAGE_COMMENT] {
+        let server = with_described_macros();
+        let call = |grade| run("own-macro", &lab(&server), &[&[grade], args, &[&body, "--json"]].concat());
+        let preview = json_of(&call("preview"));
+        assert_eq!((server.lines(), &preview["simplified"]), (vec![], &Value::Null));
+        let stored = &preview["request"]["body"]["body"];
+        let shown = stored["storage"]["value"].as_str().expect("body");
+        for part in [
+            "<p><ac:structured-macro ac:name=\"toc\" /></p>",
+            "<td><ac:structured-macro ac:name=\"status\"><ac:parameter ac:name=\"color\">Blue</ac:parameter>\
+             <ac:parameter ac:name=\"title\">A, B</ac:parameter></ac:structured-macro></td>",
+            ">[macro x]</code> [macro y]</p>",
+        ] {
+            assert!(shown.contains(part), "{part} not in {shown}");
+        }
+        done(&call("write"));
+        assert_eq!(asked_macros(&server), ["toc", "status", "contributors", "jira"]);
+        assert_eq!(changes(&server), [DRAFT]);
+        assert_eq!(sent_to(&server, "POST /rest/api/content")["body"], *stored);
+    }
+}
+
+#[test]
+fn a_macro_that_the_server_cannot_show_stops_the_write() {
+    let refused = |text: &str, config: &dyn Fn(&Server) -> String, problems: &[&str]| {
+        let body = drawn("bad-macro", &format!("{text}\n\n![a](그림.svg)\n"));
+        for args in [&PAGE[..], &PAGE_COMMENT] {
+            let server = with_described_macros();
+            let out = run("bad-macro", &config(&server), &[&["write"], args, &[&body]].concat());
+            failed(&out, 2, &[]);
+            let end = "\\[macro \u{2026}] stays text; nothing was sent\n";
+            assert_eq!(out.stderr, format!("error: {}; {end}", problems.join("; ")));
+            assert!(changes(&server).iter().all(|path| path == CONVERT), "{:?}", changes(&server));
+        }
+    };
+    let plain: &dyn Fn(&Server) -> String = &|server| lab(server);
+    for (text, problem) in [
+        ("[macro tok]", "server lab has no macro tok"),
+        ("[macro toc: maxlevel=2, type=flat]", "the macro toc has no parameter maxlevel (it has maxLevel, type)"),
+        (
+            "[macro status: colour=green]",
+            "the macro status does not take colour=green (it takes Grey, Red Green, Blue)",
+        ),
+        (
+            "[macro contributors: include=authors, editors]",
+            "the macro contributors does not take include=authors, editors (it takes authors, comments, labels)",
+        ),
+        (
+            "[macro pagetree: root=A]",
+            "the parameter root of the macro pagetree is a page, which [macro \u{2026}] cannot name",
+        ),
+        (
+            "[macro pagetree: spaces=A]",
+            "the parameter spaces of the macro pagetree is a space, which [macro \u{2026}] cannot name",
+        ),
+        ("[macro include: page=A]", "the macro include has no parameter page (it has one without a name)"),
+        (
+            "[macro jira: jql=x]",
+            "the macro jira has no parameter jql (it has server, key, columns, columnIds, maximumIssues, count)",
+        ),
+        ("[macro info]", "the macro info needs a body (> [!note] makes it)"),
+        ("[macro code: a=b]", "the macro code needs a body (a code block makes it)"),
+        ("[macro details]", "the macro details needs a body"),
+        ("[macro plantuml]", "the macro plantuml needs a body"),
+    ] {
+        refused(text, plain, &[problem]);
+    }
+    refused(
+        "[macro plantuml]",
+        &|server| lab_with_macros(server),
+        &["the macro plantuml needs a body (a puml code block makes it)"],
+    );
+    refused(
+        "[macro tok] [macro toc: a=1, type=x] [macro tok: a=1] [macro toc: a=2]",
+        plain,
+        &[
+            "server lab has no macro tok",
+            "the macro toc has no parameter a (it has maxLevel, type)",
+            "the macro toc does not take type=x (it takes list, flat)",
+        ],
+    );
+}
+
+/// The macro browser says nothing of a macro by its other name, and an old server may not have this action.
+#[test]
+fn a_macro_without_a_description_only_has_to_be_there() {
+    let body = file("no-description", "[macro web-widget: a=b]\n");
+    let none: [fn() -> Reply; 2] =
+        [|| ok(json!({"details": null})), || status(404, json!({"message": "No such action"}))];
+    for description in none {
+        for (there, code) in [(macro_there as fn() -> Reply, 0), (macro_missing, 2)] {
+            let server = attaching(move |path| match path {
+                CONVERT => Some(there()),
+                path => path.contains("macrobrowser").then(description),
+            });
+            let out = run("no-description", &lab(&server), &[&["write"], &PAGE[..], &[&body]].concat());
+            let question =
+                json!({"value": "<ac:structured-macro ac:name=\"web-widget\" />", "representation": "storage"});
+            assert_eq!(sent_to(&server, &format!("POST {CONVERT}")), question);
+            if code == 0 {
+                done(&out);
+                assert_eq!(changes(&server), [CONVERT, DRAFT]);
+            } else {
+                failed(&out, code, &["server lab has no macro web-widget"]);
+                assert_eq!(changes(&server), [CONVERT]);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_question_for_the_description_of_a_macro_that_fails_stops_the_write() {
+    type Case = (fn() -> Reply, i32, &'static str);
+    let body = file("description", "[macro toc]\n");
+    let busy = || status(429, json!({"message": "Rate limit exceeded"})).header("Retry-After", "0");
+    let cases: [Case; 4] = [
+        (|| status(500, json!({"message": "Boom"})), 1, "500: Boom"),
+        (refusal, 4, "403: No permission"),
+        (|| status(401, json!({})), 3, "does not accept the token"),
+        (busy, 5, "rate limit"),
+    ];
+    for (reply, code, reason) in cases {
+        let server = attaching(move |path| path.contains("macrobrowser").then(reply));
+        let out = run("description", &lab(&server), &[&["write"], &PAGE[..], &[&body]].concat());
+        failed(&out, code, &["server lab", reason, "; nothing was sent"]);
+        assert_eq!(changes(&server), [""; 0]);
+    }
+}
+
+/// It has no such notation, so the brackets are text there.
+#[test]
+fn a_macro_in_a_text_for_jira_is_text() {
+    let body = file("jira-macro", "[macro toc]\n");
+    for args in [&ISSUE[..], &ISSUE_COMMENT] {
+        let server = with_described_macros();
+        done(&run("jira-macro", &lab(&server), &[&["write"], args, &[&body]].concat()));
+        assert_eq!(asked_macros(&server), [""; 0]);
+    }
+}
+
 const TEXTS: [&[&str]; 4] = [&PAGE, &PAGE_COMMENT, &ISSUE, &ISSUE_COMMENT];
 
 /// As `attaching`, for a server that has the user `kim` and one with the name `Lee Min`.

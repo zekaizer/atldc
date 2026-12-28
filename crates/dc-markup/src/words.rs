@@ -6,9 +6,11 @@ use std::mem::take;
 use std::ops::Range;
 use std::slice::from_ref;
 
-use crate::model::{Inline, Source};
+use crate::NewMacro;
+use crate::model::{Inline, Macro, Source, is_name};
 use crate::origin::{Origin, Span};
-use crate::storage::Writer;
+use crate::read::MacroPlaces;
+use crate::storage::{Writer, escape};
 
 /// Two are equal if they say the same.
 pub enum Token<'a> {
@@ -19,8 +21,38 @@ pub enum Token<'a> {
     Start(&'a Inline),
     End,
     Mention(&'a Inline),
+    Macro(Shown<'a>),
     /// A line break, an image or a footnote.
     Whole(&'a Inline),
+}
+
+/// A macro, or the text `[macro NAME: …]` of one that the notation cannot have.
+pub struct Shown<'a> {
+    name: String,
+    /// The key of each, and which of `tokens` its value has. What comes before the first key has an empty one.
+    parameters: Vec<(String, Range<usize>)>,
+    tokens: Vec<Token<'a>>,
+    /// As in `Token::text`.
+    text: String,
+    /// `None` is a text.
+    inline: Option<&'a Inline>,
+}
+
+impl<'a> Shown<'a> {
+    fn of(shown: &Macro, inline: &'a Inline) -> Self {
+        let mut tokens = Vec::new();
+        let add = |(key, value): &(String, String)| {
+            let start = tokens.len();
+            add_text(&mut tokens, value);
+            (key.clone(), start..tokens.len())
+        };
+        let parameters = shown.parameters.iter().map(add).collect();
+        Shown { name: shown.name.clone(), parameters, tokens, text: "@".to_owned(), inline: Some(inline) }
+    }
+
+    fn value(&self, key: &str) -> Option<&[Token<'a>]> {
+        self.parameters.iter().find(|(known, _)| known == key).map(|(_, value)| &self.tokens[value.clone()])
+    }
 }
 
 impl Token<'_> {
@@ -29,6 +61,7 @@ impl Token<'_> {
         match self {
             Token::Word(text) | Token::Space(text) => text,
             Token::Mention(_) => "@",
+            Token::Macro(shown) => &shown.text,
             _ => "",
         }
     }
@@ -47,6 +80,15 @@ impl fmt::Debug for Token<'_> {
                 write!(f, "attachment {name:?} {alt:?} {title:?} {width:?}")
             }
             Token::Mention(inline) | Token::Whole(inline) => write!(f, "{inline:?}"),
+            // Their order says nothing.
+            Token::Macro(shown) => {
+                let value = |(key, value): &(String, Range<usize>)| {
+                    (key.clone(), format!("{:?}", &shown.tokens[value.clone()]))
+                };
+                let mut parameters: Vec<_> = shown.parameters.iter().map(value).collect();
+                parameters.sort();
+                write!(f, "macro {} {parameters:?}", shown.name)
+            }
         }
     }
 }
@@ -55,7 +97,84 @@ impl fmt::Debug for Token<'_> {
 pub fn tokens(line: &[Inline]) -> Vec<Token<'_>> {
     let mut tokens = Vec::new();
     add_line(&mut tokens, line);
-    tokens
+    with_macros(tokens)
+}
+
+/// Makes one token of each text that stands for a macro.
+fn with_macros(tokens: Vec<Token<'_>>) -> Vec<Token<'_>> {
+    let (mut places, mut at) = (Vec::new(), 0);
+    while at < tokens.len() {
+        let shown = shown_at(&tokens[at..]);
+        let next = at + shown.as_ref().map_or(1, |(length, ..)| *length);
+        places.extend(shown.map(|shown| (at, shown)));
+        at = next;
+    }
+    let (mut found, mut rest, mut at) = (Vec::new(), tokens.into_iter(), 0);
+    for (start, (length, name, parameters)) in places {
+        found.extend(rest.by_ref().take(start - at));
+        at = start + length;
+        let tokens: Vec<_> = rest.by_ref().take(length).collect();
+        let text = tokens.iter().map(Token::text).collect();
+        found.push(Token::Macro(Shown { name, parameters, tokens, text, inline: None }));
+    }
+    found.extend(rest);
+    found
+}
+
+/// The text `[macro NAME: …]` at the start of a line: how many tokens it has, the name, and the key of each parameter with
+/// where its value is.
+type ShownAt = (usize, String, Vec<(String, Range<usize>)>);
+
+fn shown_at(tokens: &[Token<'_>]) -> Option<ShownAt> {
+    let is = |at: usize, sign: &str| matches!(tokens.get(at), Some(Token::Word(word)) if word == sign);
+    let is_start = |at| is(at, "[") && is(at + 1, "macro") && matches!(tokens.get(at + 2), Some(Token::Space(_)));
+    if !is_start(0) {
+        return None;
+    }
+    // A name from there, and where it ends.
+    let name = |start: usize| {
+        let is_name = |token: &&Token<'_>| matches!(token, Token::Word(word) if is_name(word));
+        let words: Vec<_> = tokens[start..].iter().take_while(is_name).map(Token::text).collect();
+        (words.concat(), start + words.len())
+    };
+    let (of, after) = name(3);
+    if of.is_empty() || !is(after, ":") && !is(after, "]") {
+        return None;
+    }
+    let mut parameters: Vec<(String, Range<usize>)> = Vec::new();
+    let (mut brackets, mut elements) = (0, 0);
+    let mut at = after;
+    loop {
+        if elements == 0 && (at == after && is(at, ":") || !parameters.is_empty() && is(at, ",")) {
+            let start = at + 1 + usize::from(matches!(tokens.get(at + 1), Some(Token::Space(_))));
+            let (key, end) = name(start);
+            if !key.is_empty() && is(end, "=") {
+                let start = end + 1 + usize::from(matches!(tokens.get(end + 1), Some(Token::Space(_))));
+                parameters.push((key, start..start));
+                at = start;
+                continue;
+            } else if at == after {
+                parameters.push((String::new(), start..start));
+                at = start;
+                continue;
+            }
+        }
+        match tokens.get(at)? {
+            Token::Start(_) => elements += 1,
+            Token::End if elements == 0 => return None,
+            Token::End => elements -= 1,
+            _ if is_start(at) => return None,
+            _ if elements > 0 => {}
+            _ if is(at, "[") => brackets += 1,
+            _ if is(at, "]") && brackets == 0 => return Some((at + 1, of, parameters)),
+            _ if is(at, "]") => brackets -= 1,
+            _ => {}
+        }
+        at += 1;
+        if let Some((_, value)) = parameters.last_mut() {
+            value.end = at;
+        }
+    }
 }
 
 fn add_line<'a>(tokens: &mut Vec<Token<'a>>, line: &'a [Inline]) {
@@ -84,6 +203,7 @@ fn add_line<'a>(tokens: &mut Vec<Token<'a>>, line: &'a [Inline]) {
                 tokens.push(Token::End);
             }
             Inline::Mention(_) => tokens.push(Token::Mention(inline)),
+            Inline::Macro(shown) => tokens.push(Token::Macro(Shown::of(shown, inline))),
             _ => tokens.push(Token::Whole(inline)),
         }
     }
@@ -137,6 +257,13 @@ fn write(writer: &mut Writer<'_>, tokens: &[Token<'_>]) {
     let mut text = String::new();
     for token in tokens {
         match token {
+            Token::Macro(shown) if open == 0 => {
+                writer.line(&[Inline::Text(take(&mut text))]);
+                match shown.inline {
+                    Some(inline) => writer.line(from_ref(inline)),
+                    None => write(writer, &shown.tokens),
+                }
+            }
             Token::Word(more) | Token::Space(more) if open == 0 => text += more,
             Token::Start(inline) | Token::Mention(inline) | Token::Whole(inline) if open == 0 => {
                 writer.line(&[Inline::Text(take(&mut text))]);
@@ -283,7 +410,8 @@ pub fn changes(
     let mut before = vec![0];
     old.iter().for_each(|token| before.push(before[before.len() - 1] + letters(token.text()).count()));
     // What has letters, so that a place next to it is known.
-    let is_word = |token: Option<&Token<'_>>| matches!(token, Some(Token::Word(_) | Token::Mention(_)));
+    let is_word =
+        |token: Option<&Token<'_>>| matches!(token, Some(Token::Word(_) | Token::Mention(_) | Token::Macro(_)));
     let is_space = |token: &Token<'_>| matches!(token, Token::Space(_));
     let place = |gone: Range<usize>, come: &[Token<'_>]| -> Option<Range<usize>> {
         let (start, end) = (before[gone.start], before[gone.end]);
@@ -322,7 +450,16 @@ pub fn changes(
     let is_in_item =
         |place: &Range<usize>| start.and_then(|start| storage.get(start..place.start)).is_some_and(is_in_item);
     let mut changes = Vec::new();
-    let mut pairs = common(&old, &new);
+    let mut pairs = with_names(common(&old, &new), &old, &new);
+    let mut written = Vec::new();
+    for (i, j) in &pairs {
+        if let (Token::Macro(was), Token::Macro(is)) = (&old[*i], &new[*j])
+            && format!("{:?}", old[*i]) != format!("{:?}", new[*j])
+        {
+            let place = found[before[*i]].start?..found[before[*i + 1] - 1].end?;
+            written.extend(parameters(storage, place, was, is, writer)?);
+        }
+    }
     pairs.push((old.len(), new.len()));
     let (mut next_old, mut next_new, mut least) = (0, 0, 0);
     for (i, j) in pairs {
@@ -377,9 +514,90 @@ pub fn changes(
             return None;
         }
     }
-    let written = changes.into_iter().map(|(place, come)| {
+    written.extend(changes.into_iter().map(|(place, come)| {
         write(writer, &new[come]);
         (place, take(&mut writer.text))
-    });
-    Some(written.collect())
+    }));
+    Some(written)
+}
+
+/// `pairs` with those of the macros between them that have the same name.
+fn with_names(pairs: Vec<(usize, usize)>, old: &[Token<'_>], new: &[Token<'_>]) -> Vec<(usize, usize)> {
+    let mut found = Vec::new();
+    let (mut next_old, mut next_new) = (0, 0);
+    for (i, j) in pairs.into_iter().chain([(old.len(), new.len())]) {
+        for (at, token) in new.iter().enumerate().take(j).skip(next_new) {
+            let Token::Macro(is) = token else { continue };
+            let is_same = |at: &usize| matches!(&old[*at], Token::Macro(was) if was.name == is.name);
+            if let Some(was) = (next_old..i).find(is_same) {
+                found.push((was, at));
+                next_old = was + 1;
+            }
+        }
+        found.push((i, j));
+        (next_old, next_new) = (i + 1, j + 1);
+    }
+    found.pop();
+    found
+}
+
+/// What takes the place of what to make the parameters of the macro at `place` those of `new`. The others stay as they
+/// are, also those that the notation cannot have. `None` is a macro that has other ones than `old`, or a value that is more
+/// than text.
+fn parameters(
+    storage: &str,
+    place: Range<usize>,
+    old: &Shown<'_>,
+    new: &Shown<'_>,
+    writer: &mut Writer<'_>,
+) -> Option<Vec<(Range<usize>, String)>> {
+    let stored = MacroPlaces::of(&storage[place.clone()])?;
+    let is_double = |i: usize| stored.parameters[..i].iter().any(|(key, ..)| *key == stored.parameters[i].0);
+    let is_known = stored.parameters.iter().map(|(key, ..)| key).eq(old.parameters.iter().map(|(key, _)| key));
+    if !is_known || (0..stored.parameters.len()).any(is_double) {
+        return None;
+    }
+    let moved = |range: &Range<usize>| place.start + range.start..place.start + range.end;
+    let (mut changes, mut changed) = (Vec::new(), Vec::new());
+    // Where a new one goes. A macro of one tag gets an end, with all of them before it.
+    let mut at = stored.start;
+    let mut inside = String::new();
+    for (key, value) in &new.parameters {
+        let known = stored.parameters.iter().find(|(known, ..)| known == key);
+        let value = &new.tokens[value.clone()];
+        let is_same = |old: &[Token<'_>]| format!("{old:?}") == format!("{value:?}");
+        if !old.value(key).is_some_and(is_same) {
+            let is_text = |token: &Token<'_>| matches!(token, Token::Word(_) | Token::Space(_));
+            if !value.iter().all(is_text) || known.is_none() && key.is_empty() {
+                return None;
+            }
+            let value: String = value.iter().map(Token::text).collect();
+            writer.parameter(key, &value);
+            let whole = take(&mut writer.text);
+            match (known, at) {
+                (Some((.., Some(place))), _) => changes.push((moved(place), escape(&value))),
+                (Some((_, place, None)), _) => changes.push((moved(place), whole)),
+                (None, Some(at)) => changes.push((moved(&(at..at)), whole)),
+                (None, None) => inside += &whole,
+            }
+            changed.push((key.clone(), value));
+        }
+        at = known.map_or(at, |(_, place, _)| Some(place.end));
+    }
+    let is_gone = |key: &str| new.value(key).is_none();
+    let gone = stored.parameters.iter().filter(|(key, ..)| is_gone(key));
+    changes.extend(gone.map(|(_, place, _)| (moved(place), String::new())));
+    if !inside.is_empty() {
+        let tag = storage[place.clone()].strip_suffix("/>")?.trim_end();
+        let name = tag[1..].split_whitespace().next()?;
+        changes.push((place.start + tag.len()..place.end, format!(">{inside}</{name}>")));
+    }
+    // One without a key is of a macro that the notation cannot have.
+    changed.retain(|(key, _)| !key.is_empty());
+    if !changed.is_empty() {
+        let before = stored.parameters.iter().map(|(key, ..)| key.clone()).collect();
+        let shown = Macro { name: new.name.clone(), parameters: changed };
+        writer.new_macros.push(NewMacro { shown, before: Some(before) });
+    }
+    Some(changes)
 }

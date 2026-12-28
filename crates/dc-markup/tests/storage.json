@@ -348,18 +348,6 @@
     "lost": "mention in a link"
   },
   {
-    "name": "bracket-before-a-mention-in-code",
-    "markdown": "[a `[~b` c] [~d]\n\n> [~Kim\n> Lee]",
-    "storage": "<p>[a <code>[~b</code> c] <ac:link><ri:user ri:username=\"d\" /></ac:link></p><blockquote><p><ac:link><ri:user ri:username=\"Kim Lee\" /></ac:link></p></blockquote>",
-    "lost": ""
-  },
-  {
-    "name": "no-name-before-an-escaped-bracket",
-    "markdown": "[~\\](\nb]",
-    "storage": "<p>[~](<br />b]</p>",
-    "lost": ""
-  },
-  {
     "name": "mentions-in-blocks",
     "markdown": "## [~kim]\n\n- [ ] [~kim] a\n\n> [!note] [~kim] b\n> c\n\n| [~kim] |\n| --- |\n| [~lee]: d |",
     "storage": "<h2><ac:link><ri:user ri:username=\"kim\" /></ac:link></h2><ac:task-list><ac:task><ac:task-id>1</ac:task-id><ac:task-status>incomplete</ac:task-status><ac:task-body><ac:link><ri:user ri:username=\"kim\" /></ac:link> a</ac:task-body></ac:task></ac:task-list><ac:structured-macro ac:name=\"info\"><ac:rich-text-body><p><strong><ac:link><ri:user ri:username=\"kim\" /></ac:link> b</strong></p><p>c</p></ac:rich-text-body></ac:structured-macro><table><thead><tr><th><ac:link><ri:user ri:username=\"kim\" /></ac:link></th></tr></thead><tbody><tr><td><ac:link><ri:user ri:username=\"lee\" /></ac:link>: d</td></tr></tbody></table>",
@@ -690,10 +678,52 @@
     "lost": ""
   },
   {
-    "name": "read-macro",
-    "markdown": "[macro toc] [macro jira: key=A-1, server=x]",
-    "storage": "<p>[macro toc] [macro jira: key=A-1, server=x]</p>",
-    "lost": "macro jira, macro toc"
+    "name": "macros",
+    "markdown": "[macro toc]\n\n[macro toc: maxLevel=3, minLevel=2]\n\nIt is [macro status: colour=Green, title=R & D] **[macro status:title= \"b\"]**, [macro x-y] [macro toc](the main one).",
+    "storage": "<p><ac:structured-macro ac:name=\"toc\" /></p><p><ac:structured-macro ac:name=\"toc\"><ac:parameter ac:name=\"maxLevel\">3</ac:parameter><ac:parameter ac:name=\"minLevel\">2</ac:parameter></ac:structured-macro></p><p>It is <ac:structured-macro ac:name=\"status\"><ac:parameter ac:name=\"colour\">Green</ac:parameter><ac:parameter ac:name=\"title\">R &amp; D</ac:parameter></ac:structured-macro> <strong><ac:structured-macro ac:name=\"status\"><ac:parameter ac:name=\"title\">&quot;b&quot;</ac:parameter></ac:structured-macro></strong>, <ac:structured-macro ac:name=\"x-y\" /> <ac:structured-macro ac:name=\"toc\" />(the main one).</p>",
+    "lost": ""
+  },
+  {
+    "name": "macros-in-blocks",
+    "markdown": "# A [macro status: title=B]\n\n- [macro toc]\n- [ ] [macro status]\n\n> [macro toc]\n\n> [!note] A [macro status]\n> [macro children: sort=title]\n\n| [macro status] |\n| --- |\n| [macro status: colour=Red, title=a\\|b] c |\n\n<div>[macro toc] <code>[macro toc]</code></div>",
+    "storage": "<h1>A <ac:structured-macro ac:name=\"status\"><ac:parameter ac:name=\"title\">B</ac:parameter></ac:structured-macro></h1><ul><li><ac:structured-macro ac:name=\"toc\" /></li></ul><ac:task-list><ac:task><ac:task-id>1</ac:task-id><ac:task-status>incomplete</ac:task-status><ac:task-body><ac:structured-macro ac:name=\"status\" /></ac:task-body></ac:task></ac:task-list><blockquote><p><ac:structured-macro ac:name=\"toc\" /></p></blockquote><ac:structured-macro ac:name=\"info\"><ac:rich-text-body><p><strong>A <ac:structured-macro ac:name=\"status\" /></strong></p><p><ac:structured-macro ac:name=\"children\"><ac:parameter ac:name=\"sort\">title</ac:parameter></ac:structured-macro></p></ac:rich-text-body></ac:structured-macro><table><thead><tr><th><ac:structured-macro ac:name=\"status\" /></th></tr></thead><tbody><tr><td><ac:structured-macro ac:name=\"status\"><ac:parameter ac:name=\"colour\">Red</ac:parameter><ac:parameter ac:name=\"title\">a|b</ac:parameter></ac:structured-macro> c</td></tr></tbody></table><p><ac:structured-macro ac:name=\"toc\" /> <code>[macro toc]</code></p>",
+    "lost": "<div>, list with checkboxes and other items"
+  },
+  {
+    "name": "macros-with-signs",
+    "markdown": "[macro jira: jqlQuery=cf[12] in (a, b) AND c = \"*d*\" , maximumIssues=20][macro toc]: a [macro status: title=x\n  y] ![macro toc] [macro x: a=\\[b\\] \\_c\\_]",
+    "storage": "<p><ac:structured-macro ac:name=\"jira\"><ac:parameter ac:name=\"jqlQuery\">cf[12] in (a, b) AND c = &quot;*d*&quot; </ac:parameter><ac:parameter ac:name=\"maximumIssues\">20</ac:parameter></ac:structured-macro><ac:structured-macro ac:name=\"toc\" />: a <ac:structured-macro ac:name=\"status\"><ac:parameter ac:name=\"title\">x y</ac:parameter></ac:structured-macro> !<ac:structured-macro ac:name=\"toc\" /> <ac:structured-macro ac:name=\"x\"><ac:parameter ac:name=\"a\">[b] _c_</ac:parameter></ac:structured-macro></p>",
+    "lost": ""
+  },
+  {
+    "name": "no-macros",
+    "markdown": "[macro] [macro a b] [macro ] \\[macro toc] \\[macro toc: a=1\\] `[macro toc]` [Macro toc] [macro toc](https://a.b) ![macro toc](https://a.b/c.png)\n\n    [macro toc]",
+    "storage": "<p>[macro] [macro a b] [macro ] [macro toc] [macro toc: a=1] <code>[macro toc]</code> [Macro toc] <a href=\"https://a.b\">macro toc</a> <ac:image ac:alt=\"macro toc\"><ri:url ri:value=\"https://a.b/c.png\" /></ac:image></p><ac:structured-macro ac:name=\"code\"><ac:parameter ac:name=\"language\">text</ac:parameter><ac:plain-text-body><![CDATA[[macro toc]]]></ac:plain-text-body></ac:structured-macro>",
+    "lost": ""
+  },
+  {
+    "name": "macros-that-the-notation-cannot-have",
+    "markdown": "[macro a: b] [macro b:] [macro c: d=1, d=2] [macro d: a=`b`] [macro e: a=<b>] [macro f: [A](https://x.y/)] [macro g: a=[~kim]]",
+    "storage": "<p>[macro a: b] [macro b:] [macro c: d=1, d=2] [macro d: a=<code>b</code>] [macro e: a=&lt;b&gt;] [macro f: <a href=\"https://x.y/\">A</a>] [macro g: a=<ac:link><ri:user ri:username=\"kim\" /></ac:link>]</p>",
+    "lost": "macro a, macro b, macro c, macro d, macro e, macro f, macro g"
+  },
+  {
+    "name": "bracket-before-a-mention-in-code",
+    "markdown": "[a `[~b` c] [~d]\n\n> [~Kim\n> Lee]",
+    "storage": "<p>[a <code>[~b</code> c] <ac:link><ri:user ri:username=\"d\" /></ac:link></p><blockquote><p><ac:link><ri:user ri:username=\"Kim Lee\" /></ac:link></p></blockquote>",
+    "lost": ""
+  },
+  {
+    "name": "no-name-before-an-escaped-bracket",
+    "markdown": "[~\\](\nb]",
+    "storage": "<p>[~](<br />b]</p>",
+    "lost": ""
+  },
+  {
+    "name": "macro-in-a-link",
+    "markdown": "[see [macro toc]](https://a.b) [**[macro status: title=B]**][r]\n\n> [!expand] A [macro status: title=B]\n> c\n\n[r]: https://a.b",
+    "storage": "<p><a href=\"https://a.b\">see [macro toc]</a> <a href=\"https://a.b\"><strong>[macro status: title=B]</strong></a></p><ac:structured-macro ac:name=\"expand\"><ac:parameter ac:name=\"title\">A [macro status: title=B]</ac:parameter><ac:rich-text-body><p>c</p></ac:rich-text-body></ac:structured-macro>",
+    "lost": "macro status (2), macro toc"
   },
   {
     "name": "read-anchor",
@@ -1060,12 +1090,6 @@
     "markdown": "<pre>\na\n  b &lt;c&gt;\n</pre>",
     "storage": "<p>a<br />b &lt;c&gt;</p>",
     "lost": "<pre>"
-  },
-  {
-    "name": "macro-in-other-places",
-    "markdown": "[macro] [macro a b] [macro include: [A](https://x.y/)] `[macro toc]`\n\n<p>[macro toc]</p>",
-    "storage": "<p>[macro] [macro a b] [macro include: <a href=\"https://x.y/\">A</a>] <code>[macro toc]</code></p><p>[macro toc]</p>",
-    "lost": "<p>, macro include, macro toc"
   },
   {
     "name": "break-tag-at-the-end-of-a-line",

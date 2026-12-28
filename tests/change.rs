@@ -558,6 +558,65 @@ fn a_macro_that_the_server_does_not_have_stops_the_update() {
     assert!(!changes(&server).iter().any(|line| line.starts_with("PUT ")), "{:?}", server.lines());
 }
 
+/// What is there already needs no check, only what the change adds.
+#[test]
+fn only_a_new_macro_or_parameter_is_checked_for_an_update() {
+    const OLD: &str = "<p style=\"color: red;\">a <ac:structured-macro ac:name=\"toc\" ac:macro-id=\"1\">\
+        <ac:parameter ac:name=\"old\">1</ac:parameter></ac:structured-macro></p>\
+        <ac:structured-macro ac:name=\"gone\" ac:macro-id=\"2\"><ac:parameter ac:name=\"b\">2</ac:parameter>\
+        <ac:rich-text-body><p>c</p></ac:rich-text-body></ac:structured-macro>";
+    let bodies = Bodies { page: OLD, page_comment: OLD, ..plain() };
+    let text = "a [macro toc: old=1]\n\n[macro gone: b=2]\n\nc\n";
+    let more = "1</ac:parameter><ac:parameter ac:name=\"maxLevel\">2</ac:parameter>";
+    let again =
+        "<ac:structured-macro ac:name=\"toc\"><ac:parameter ac:name=\"old\">1</ac:parameter></ac:structured-macro>";
+    type Case = (&'static str, &'static str, &'static [&'static str], Result<String, &'static str>);
+    let cases: [Case; 7] = [
+        ("a", "b", &[], Ok(OLD.replace(">a <", ">b <"))),
+        ("a", "a [macro toc: old=1]", &[], Ok(OLD.replace(">a <", &format!(">a {again} <")))),
+        ("old=1", "old=1, maxLevel=2", &["toc"], Ok(OLD.replace("1</ac:parameter>", more))),
+        ("old=1", "old=1, x=2", &["toc"], Err("the macro toc has no parameter x (it has maxLevel)")),
+        // The description of a macro does not name each parameter that a page has.
+        ("old=1", "old=2", &["toc"], Ok(OLD.replace(">1<", ">2<"))),
+        // The app of a macro can be gone.
+        ("b=2", "b=3", &["gone"], Ok(OLD.replace(">2<", ">3<"))),
+        ("a", "a [macro gone: b=4]", &["gone"], Err("server lab has no macro gone")),
+    ];
+    for command in &UPDATES[..2] {
+        for (from, to, asked, result) in &cases {
+            let answers = bodies.clone();
+            let server = Server::by_line(move |line, _| match line {
+                "GET /plugins/macrobrowser/browse-macros-details.action?id=toc" => {
+                    let level = json!({"name": "maxLevel", "type": {"name": "int"}, "enumValues": null, "aliases": []});
+                    let form = json!({"body": {"bodyType": "NONE"}, "parameters": [level]});
+                    ok(json!({"details": {"formDetails": form}}))
+                }
+                line if line.starts_with("GET /plugins/") => ok(json!({"details": null})),
+                "POST /rest/api/contentbody/convert/view" => {
+                    ok(json!({"value": "<img class=\"wysiwyg-unknown-macro\" />"}))
+                }
+                _ => answers.answer(line),
+            });
+            let (body, hash) = (file("macro-change", text.replacen(from, to, 1)), hash(OLD));
+            let args = [&["write"], *command, &["--body-file", &body, "--body-hash", &hash]].concat();
+            let out = run("macro-change", &lab(&server), &args);
+            let lines = server.lines();
+            let lines = lines.iter().filter_map(|line| Some(line.split_once("details.action?id=")?.1));
+            assert_eq!(lines.collect::<Vec<_>>(), *asked, "{to}");
+            match result {
+                Ok(want) => {
+                    done(&out);
+                    assert_eq!(sent(&server)["body"]["storage"]["value"], json!(want), "{to}");
+                }
+                Err(problem) => {
+                    failed(&out, 2, &[problem, "nothing was sent", "was not changed"]);
+                    assert!(!changes(&server).iter().any(|line| line.starts_with("PUT ")), "{:?}", changes(&server));
+                }
+            }
+        }
+    }
+}
+
 const MENTIONS: &str = "<p style=\"color: red;\">Ask <ac:link><ri:user ri:userkey=\"k1\" /></ac:link> or \
     <ac:link><ri:user ri:userkey=\"k2\" /></ac:link> first</p><p>End</p>";
 

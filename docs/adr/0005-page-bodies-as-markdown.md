@@ -26,9 +26,9 @@ table of contents, only on the server, and Markdown has no colours and no merged
    description, the environment, the custom fields with several lines of text, and the comments.
    `--json` still has each body as stored.
 2. **What the Markdown does not show is named above it, with its count**, for example
-   `simplified: colour (2), macro toc`. A macro that atldc cannot draw stays in its place as
-   `[macro NAME: PARAMETERS]`, followed by its body. The colour of normal text is not in the list, as a page
-   looks the same without it. It comes along when text is pasted.
+   `simplified: colour (2), macro details`. A macro that atldc cannot draw stays in its place as
+   `[macro NAME: PARAMETERS]`, followed by its body. Without a body it can be written again (ADR 18). The colour of
+   normal text is not in the list, as a page looks the same without it. It comes along when text is pasted.
 3. **Links to pages are URLs that `read page show` accepts.**
 4. **What was read can be written again as it is.** What gets lost on the way is in that list.
 5. **A backslash stands only before a character that would start a form or a link.** `a_b*` reads as

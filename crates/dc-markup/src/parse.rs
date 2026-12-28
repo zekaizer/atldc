@@ -14,7 +14,8 @@ use comrak::{Anchorizer, Arena, Options, ResolvedReference, parse_document};
 use quick_xml::escape::{resolve_html5_entity, unescape_with};
 use quick_xml::events::attributes::Attributes;
 
-use crate::model::{Align, Block, Cell, Inline, Kind, Source, Style, Target, Task, pixels, plain};
+use crate::markdown::is_target;
+use crate::model::{Align, Block, Cell, Inline, Kind, Macro, Source, Style, Target, Task, is_name, pixels, plain};
 use crate::raster::has_image_ending;
 use crate::svg::{Cut, Drawing, Start, cut, is_hash, is_in_stem, percent_decoded};
 use crate::theme::Images;
@@ -107,24 +108,24 @@ pub fn parse_with(
         }
     }
     let sign = free_sign(&source);
-    let (source, marked) = mark_mentions(&source, &sign);
+    let (source, marked) = mark_labels(&source, &sign);
     let source = keep_text(&source, &mark);
     let arena = Arena::new();
     let mut options = options();
-    let to_user = |link: BrokenLinkReference<'_>| {
+    let resolve = |link: BrokenLinkReference<'_>| {
         let label = link.original.strip_suffix(&sign)?.replace(&sign, "");
-        // The first bracket of a mention can be in code. The parser then takes one before it.
-        marked.contains(&joined(&label)).then(|| ResolvedReference::new(format!("{sign}{}", user(&label)), ""))
+        // The first bracket of a label can be in code. The parser then takes one before it.
+        marked.contains(&joined(&label)).then(|| ResolvedReference::new(format!("{sign}{label}"), ""))
     };
-    options.parse.broken_link_callback = Some(Arc::new(to_user));
+    options.parse.broken_link_callback = Some(Arc::new(resolve));
     let root = parse_document(&arena, &source, &options);
     if depth(root) > LEVELS {
         return too_deep();
     }
-    let is_mention = |node: &Node<'_>| matches!(&node.data().value, NodeValue::Link(link) | NodeValue::Image(link) if link.url.starts_with(&sign));
-    // What is inside is the name again, with the formats that its signs make.
-    for mention in root.descendants().filter(is_mention).collect::<Vec<_>>() {
-        mention.children().collect::<Vec<_>>().into_iter().for_each(|child| child.detach());
+    let is_label = |node: &Node<'_>| matches!(&node.data().value, NodeValue::Link(link) | NodeValue::Image(link) if link.url.starts_with(&sign));
+    // What is inside is the label again, with the formats that its signs make.
+    for label in root.descendants().filter(is_label).collect::<Vec<_>>() {
+        label.children().collect::<Vec<_>>().into_iter().for_each(|child| child.detach());
     }
     let lines: Vec<_> = source.split('\n').collect();
     let line_numbers = line_numbers(&lines, &mark, &cuts);
@@ -189,39 +190,44 @@ fn free_sign(source: &str) -> String {
     "\u{fdd0}".repeat(longest + 1)
 }
 
-/// Puts `sign` at the end of each mention, and between it and what the parser would take together with it: the label of
-/// another link before or behind it, and the colon of a definition. A bracket behind a backslash starts none.
+/// Puts `sign` at the end of each label, and between it and what the parser would take together with it: the label of
+/// another link before or behind it, and the colon of a definition.
 ///
 /// The parser takes no label with a bracket in it, so such a bracket gets a backslash behind two signs. `clean` takes it
-/// out. In the text of a link a mention is text, as the link would be none. It then has the sign behind its `~`.
+/// out. A label that stays text has `sign` behind its first bracket: one in the text of a link, which would be none, and
+/// one of a macro that the notation cannot have.
 ///
-/// Also gives the labels of the others, as `joined` has them.
-fn mark_mentions(source: &str, sign: &str) -> (String, HashSet<String>) {
+/// Also gives the others, as `joined` has them.
+fn mark_labels(source: &str, sign: &str) -> (String, HashSet<String>) {
     let mut marked = HashSet::new();
-    let starts = source.match_indices("[~").map(|(at, _)| at).filter(|at| !is_escaped(source, *at));
-    let labels = starts.filter_map(|start| Some((start, mention(&source[start + 1..])?)));
-    let end = |start: usize, label: &str| start + "[]".len() + label.len();
-    // Before a target the label is the text of a link.
-    let labels: Vec<_> = labels.filter(|(start, label)| !source[end(*start, label)..].starts_with('(')).collect();
+    let labels = labels(source);
     let linked = linked(source, &labels, sign);
     let (mut text, mut done) = (String::new(), 0);
     for (i, (start, label)) in labels.into_iter().enumerate() {
         let is_linked = linked.contains(&i);
         let is_behind_label = !is_linked && done < start && source[..start].ends_with(']');
-        text.extend([&source[done..start], if is_behind_label { sign } else { "" }]);
-        done = end(start, label);
+        text.extend([&source[done..start], if is_linked { "\\[" } else { "[" }]);
+        let Some(label) = label else {
+            text += sign;
+            done = start + "[".len();
+            continue;
+        };
+        if is_behind_label {
+            text.insert_str(text.len() - "[".len(), sign);
+        }
+        text += if is_linked { sign } else { "" };
         let escape = if is_linked { "\\".to_owned() } else { format!("{sign}{sign}\\") };
-        text.extend(if is_linked { ["\\[~", sign] } else { ["[~", ""] });
-        let (mut escaped, mut from) = (String::new(), "~".len());
+        let (mut escaped, mut from) = (String::new(), 0);
         for (at, _) in label.match_indices(['[', ']']).filter(|(at, _)| !is_escaped(label, *at)) {
             escaped.extend([&label[from..at], &escape]);
             from = at;
         }
         escaped += &label[from..];
         text.extend([&*escaped, if is_linked { "\\" } else { sign }, "]"]);
+        done = start + "[]".len() + label.len();
         text += if !is_linked && source[done..].starts_with(['[', ':']) { sign } else { "" };
         if !is_linked {
-            marked.insert(joined(&format!("~{escaped}").replace(sign, "")));
+            marked.insert(joined(&escaped.replace(sign, "")));
         }
     }
     (text + &source[done..], marked)
@@ -233,14 +239,16 @@ fn joined(label: &str) -> String {
 }
 
 /// The numbers of those of `labels` that are in the text of a link.
-fn linked(source: &str, labels: &[(usize, &str)], sign: &str) -> HashSet<usize> {
+fn linked(source: &str, labels: &[(usize, Option<&str>)], sign: &str) -> HashSet<usize> {
     if labels.first().is_none_or(|(start, _)| !source[*start..].contains("](") && !source[*start..].contains("][")) {
         return HashSet::new();
     }
     let (mut text, mut done) = (String::new(), 0);
     for (i, (start, label)) in labels.iter().enumerate() {
-        text.extend([&source[done..*start], sign, &i.to_string(), sign]);
-        done = start + "[]".len() + label.len();
+        if let Some(label) = label {
+            text.extend([&source[done..*start], sign, &i.to_string(), sign]);
+            done = start + "[]".len() + label.len();
+        }
     }
     text += &source[done..];
     let arena = Arena::new();
@@ -261,24 +269,63 @@ fn linked(source: &str, labels: &[(usize, &str)], sign: &str) -> HashSet<usize> 
     found
 }
 
+/// What is meant as a mention or a macro: where its first bracket is, and what is between its brackets. That is `None` for
+/// a macro that the notation cannot have.
+fn labels(text: &str) -> Vec<(usize, Option<&str>)> {
+    let (mut labels, mut from) = (Vec::new(), 0);
+    while let Some(start) = text[from..].find('[').map(|at| from + at) {
+        from = start + 1;
+        let rest = &text[from..];
+        let is_macro = macro_name(rest).is_some();
+        let is_mention = || {
+            let is_name = |name: &str| !name.starts_with(['~', ']', ' ', '\t', '\n']) && !name.starts_with("\\]");
+            rest.strip_prefix('~').is_some_and(is_name)
+        };
+        if !is_macro && !is_mention() || is_escaped(text, start) {
+            continue;
+        }
+        match label(rest) {
+            // It is the text of a link.
+            Some(label) if is_link(&rest[label.len() + 1..]) => {}
+            Some(label) if meant(label).is_some() => {
+                from += label.len() + 1;
+                labels.push((start, Some(label)));
+            }
+            _ if is_macro => labels.push((start, None)),
+            _ => {}
+        }
+    }
+    labels
+}
+
+/// The name of the macro that `text` stands for, which is behind a bracket.
+fn macro_name(text: &str) -> Option<&str> {
+    let rest = text.strip_prefix("macro ")?;
+    let end = rest.find([':', ']'])?;
+    Some(&rest[..end]).filter(|name| is_name(name))
+}
+
+/// Whether `text`, which is behind a label, can be the target of a link.
+pub(crate) fn is_link(text: &str) -> bool {
+    /// Longer than an address that a server accepts.
+    const LONGEST: usize = 10_000;
+    text.starts_with('(') && is_target(&text.chars().take(LONGEST).collect::<Vec<_>>(), true)
+}
+
 fn is_escaped(text: &str, at: usize) -> bool {
     text[..at].bytes().rev().take_while(|b| *b == b'\\').count() % 2 == 1
 }
 
-/// The label at the start of `text`, which is behind a bracket, if it is meant as a mention. It can have pairs of brackets
-/// in it, but no link, note or mention.
-fn mention(text: &str) -> Option<&str> {
-    let name = text.strip_prefix('~')?;
-    if name.starts_with(|c: char| c.is_whitespace() || matches!(c, '~' | ']')) || name.starts_with("\\]") {
-        return None;
-    }
+/// The label at the start of `text`, which is behind a bracket. It can have pairs of brackets in it, but no link, note or
+/// other label.
+pub(crate) fn label(text: &str) -> Option<&str> {
     let (mut depth, mut is_escaped) = (0, false);
     for (at, c) in text.char_indices() {
         let rest = &text[at + c.len_utf8()..];
         match c {
             _ if is_escaped => is_escaped = false,
             '\\' => is_escaped = true,
-            '[' if rest.starts_with(['~', '^']) => return None,
+            '[' if rest.starts_with(['~', '^']) || rest.starts_with("macro ") => return None,
             '[' => depth += 1,
             ']' if depth == 0 => return Some(&text[..at]),
             ']' if rest.starts_with(['(', '[']) => return None,
@@ -291,15 +338,34 @@ fn mention(text: &str) -> Option<&str> {
     None
 }
 
-/// The name in the label of a mention.
-fn user(label: &str) -> String {
-    let mut name = String::new();
-    let mut chars = label["~".len()..].chars().peekable();
+/// The mention or the macro of a label.
+pub(crate) fn meant(label: &str) -> Option<Inline> {
+    let mut text = String::new();
+    let mut chars = label.chars().peekable();
     while let Some(c) = chars.next() {
-        let escaped = if c == '\\' { chars.next_if(char::is_ascii_punctuation) } else { None };
-        name.push(escaped.unwrap_or(c));
+        match c {
+            '\\' => text.push(chars.next_if(char::is_ascii_punctuation).unwrap_or(c)),
+            // The white space around the end of a line is one space.
+            '\n' => {
+                text.truncate(text.trim_end().len());
+                text.push(' ');
+                while chars.next_if(|c| c.is_whitespace()).is_some() {}
+            }
+            _ => text.push(c),
+        }
     }
-    name.lines().map(str::trim).collect::<Vec<_>>().join(" ")
+    match text.strip_prefix('~') {
+        Some(name) => Some(Inline::Mention(name.trim().to_owned())),
+        None => Macro::read(&text).map(Inline::Macro),
+    }
+}
+
+/// Whether the notation for `shown` is that macro again.
+pub(crate) fn is_notation(shown: &Macro) -> bool {
+    let text = shown.to_string();
+    label(&text[1..]).is_some_and(|label| {
+        label.len() + "[]".len() == text.len() && matches!(meant(label), Some(Inline::Macro(read)) if read == *shown)
+    })
 }
 
 fn svg_starts(source: &str) -> Vec<Start> {
@@ -866,9 +932,9 @@ impl Parser<'_> {
         match style {
             _ if line.is_empty() => {}
             Some(style) => content.line.push(Inline::Styled(style, line)),
-            None if line
-                .iter()
-                .all(|inline| matches!(inline, Inline::Text(_) | Inline::Code(_) | Inline::Mention(_))) =>
+            None if line.iter().all(|inline| {
+                matches!(inline, Inline::Text(_) | Inline::Code(_) | Inline::Mention(_) | Inline::Macro(_))
+            }) =>
             {
                 content.line.push(Inline::Code(plain(&line)))
             }
@@ -942,19 +1008,19 @@ impl Parser<'_> {
         for (i, line) in text.split('\n').enumerate() {
             content.apart |= i > 0;
             let starts = content.apart || content.line.is_empty();
-            let mut rest = if starts { line.trim_start_matches([' ', '\t']) } else { line };
+            let line = self.clean(if starts { line.trim_start_matches([' ', '\t']) } else { line });
             // The parser finds no labels in a block of HTML.
-            let mut from = 0;
-            while let Some(start) = rest[from..].find("[~").map(|at| from + at) {
-                let Some(label) = mention(&rest[start + 1..]).filter(|_| !is_escaped(rest, start)) else {
-                    from = start + 1;
-                    continue;
-                };
-                self.text(&rest[..start], content);
-                content.push(Inline::Mention(user(&self.clean(label))));
-                (rest, from) = (&rest[start + "[]".len() + label.len()..], 0);
+            let mut done = 0;
+            for (start, label) in labels(&line) {
+                if let Some(label) = label {
+                    self.text(&line[done..start], content);
+                    meant(label).into_iter().for_each(|inline| content.push(inline));
+                    done = start + "[]".len() + label.len();
+                } else if let Some(name) = macro_name(&line[start + 1..]) {
+                    self.lost.add(&format!("macro {name}"));
+                }
             }
-            self.text(rest, content);
+            self.text(&line[done..], content);
         }
     }
 
@@ -1195,12 +1261,12 @@ impl Parser<'_> {
                 content.push(Inline::Text("~".to_owned()));
             }
             value @ (NodeValue::Link(link) | NodeValue::Image(link))
-                if let Some(name) = link.url.strip_prefix(&self.sign) =>
+                if let Some(label) = link.url.strip_prefix(&self.sign) =>
             {
                 if matches!(value, NodeValue::Image(_)) {
                     content.push(Inline::Text("!".to_owned()));
                 }
-                content.push(Inline::Mention(self.clean(name)));
+                meant(&self.clean(label)).into_iter().for_each(|inline| content.push(inline));
             }
             NodeValue::Link(link) | NodeValue::Image(link) if let Some(drawing) = self.cut(&link.url) => {
                 // `[a](<svg></svg>)` became a link only by the cut.
@@ -1274,6 +1340,10 @@ impl Parser<'_> {
                 Inline::Mention(name) => {
                     self.lost.add("mention in a link");
                     found.push(Inline::Text(format!("[~{name}]")));
+                }
+                Inline::Macro(shown) => {
+                    self.lost.add(&format!("macro {}", shown.name));
+                    found.push(Inline::Text(shown.to_string()));
                 }
                 Inline::Styled(style, line) => found.push(Inline::Styled(style, self.unlinked(line))),
                 inline => found.push(inline),
@@ -1483,10 +1553,10 @@ impl Parser<'_> {
                     NodeValue::FootnoteReference(reference) => alt += &format!("[^{}]", reference.name),
                     NodeValue::Subscript => alt.push('~'),
                     value @ (NodeValue::Link(link) | NodeValue::Image(link))
-                        if let Some(name) = link.url.strip_prefix(&self.sign) =>
+                        if let Some(label) = link.url.strip_prefix(&self.sign) =>
                     {
-                        let sign = if matches!(value, NodeValue::Image(_)) { "!" } else { "" };
-                        alt += &format!("{sign}[~{name}]");
+                        alt += if matches!(value, NodeValue::Image(_)) { "!" } else { "" };
+                        alt.extend(meant(label).map(|inline| plain(&[inline])));
                     }
                     _ => {}
                 },
@@ -1506,18 +1576,16 @@ impl Parser<'_> {
         Some(name)
     }
 
-    /// `[macro NAME: …]` and `{#name}` are how the reader of page bodies writes a macro and an anchor.
+    /// `{#name}` is how the reader of page bodies writes an anchor.
     fn text(&mut self, text: &str, content: &mut Content) {
-        let in_links = text.matches(&format!("[~{}", self.sign)).count();
-        (0..in_links).for_each(|_| self.lost.add("mention in a link"));
-        let text = self.clean(text).replace('\n', " ");
-        for rest in text.split("[macro ").skip(1) {
-            if let Some(end) =
-                rest.find([':', ']', '[', ' ']).filter(|end| *end > 0 && rest[*end..].starts_with([':', ']']))
-            {
-                self.lost.add(&format!("macro {}", &rest[..end]));
+        for label in text.split(&format!("[{}", self.sign)).skip(1) {
+            match macro_name(label) {
+                Some(name) => self.lost.add(&format!("macro {name}")),
+                None if label.starts_with('~') => self.lost.add("mention in a link"),
+                None => {}
             }
         }
+        let text = self.clean(text).replace('\n', " ");
         let mut parts = text.split("{#");
         let mut line = parts.next().unwrap_or_default().to_owned();
         for part in parts {
@@ -1538,7 +1606,7 @@ impl Parser<'_> {
         }
     }
 
-    /// Leaves out what XML cannot have, which an entity like `&#8;` can bring in, and the marks of `cut` and `mark_mentions`.
+    /// Leaves out what XML cannot have, which an entity like `&#8;` can bring in, and the marks of `cut` and `mark_labels`.
     fn clean(&mut self, text: &str) -> String {
         let restored;
         let mut text = text;
