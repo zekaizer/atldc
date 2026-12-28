@@ -134,14 +134,6 @@ impl Writer<'_> {
     }
 
     fn callout(&mut self, kind: Kind, title: &[Inline], body: &[Block]) {
-        let name = match kind {
-            Kind::Info => "info",
-            Kind::Tip => "tip",
-            Kind::Note => "note",
-            Kind::Warning => "warning",
-            Kind::Panel => "panel",
-            Kind::Expand => "expand",
-        };
         let text = plain(title);
         let formatted = title.iter().any(|inline| !matches!(inline, Inline::Text(_)));
         // `expand` hides its body, so a title there would not show.
@@ -150,7 +142,7 @@ impl Writer<'_> {
             self.lost.add("title formatting");
             add_notes(title, &mut self.unplaced);
         }
-        self.element(&format!("ac:structured-macro ac:name=\"{name}\""), |w| {
+        self.element(&format!("ac:structured-macro ac:name=\"{}\"", kind.macro_name()), |w| {
             if !in_body && !text.trim().is_empty() {
                 w.element("ac:parameter ac:name=\"title\"", |w| w.escaped(text.trim()));
             }

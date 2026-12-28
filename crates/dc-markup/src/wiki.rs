@@ -40,9 +40,14 @@ fn write(blocks: Vec<Block>, lost: Lost, mut images: Vec<Image>) -> Body {
     Body { text: writer.text, lost: writer.lost, images, macros: BTreeSet::new() }
 }
 
-/// The colours of the panels that callouts become. `Info` has that of `Note`, which comes back for both, as VS Code and
-/// Obsidian show `note` and only one of them `info`.
-pub const COLOURS: &[(Kind, &str)] = &[(Kind::Note, "#deebff"), (Kind::Tip, "#e3fcef"), (Kind::Warning, "#ffebe6")];
+/// The colours of the panels that callouts become, which are pale forms of those on GitHub.
+pub const COLOURS: &[(Kind, &str)] = &[
+    (Kind::Note, "#deebff"),
+    (Kind::Tip, "#e3fcef"),
+    (Kind::Important, "#eae6ff"),
+    (Kind::Warning, "#fffae6"),
+    (Kind::Caution, "#ffebe6"),
+];
 
 /// How the names of images end.
 pub const IMAGES: &[&str] = &["apng", "avif", "bmp", "gif", "ico", "jpeg", "jpg", "png", "svg", "tif", "tiff", "webp"];
@@ -291,7 +296,6 @@ impl Writer {
             self.lost.add("title format");
         }
         let title = self.line(&[Inline::Text(plain(&title))], Place::Title);
-        let kind = if kind == Kind::Info { Kind::Note } else { kind };
         let colour = COLOURS.iter().find(|(known, _)| *known == kind);
         let colour = colour.map(|(_, colour)| format!("bgColor={colour}")).unwrap_or_default();
         let title = if title.is_empty() { title } else { format!("title={title}") };
@@ -1147,10 +1151,11 @@ mod tests {
     #[test]
     fn a_callout_is_a_panel() {
         for (kind, start, lost) in [
-            (Kind::Info, "{panel:title=참고|bgColor=#deebff}", ""),
             (Kind::Note, "{panel:title=참고|bgColor=#deebff}", ""),
             (Kind::Tip, "{panel:title=참고|bgColor=#e3fcef}", ""),
-            (Kind::Warning, "{panel:title=참고|bgColor=#ffebe6}", ""),
+            (Kind::Important, "{panel:title=참고|bgColor=#eae6ff}", ""),
+            (Kind::Warning, "{panel:title=참고|bgColor=#fffae6}", ""),
+            (Kind::Caution, "{panel:title=참고|bgColor=#ffebe6}", ""),
             (Kind::Panel, "{panel:title=참고}", ""),
             (Kind::Expand, "{panel:title=참고}", "<details>"),
         ] {

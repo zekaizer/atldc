@@ -192,9 +192,7 @@ pub fn is_written(markdown: &str) {
     for (c, place) in letters(&before) {
         let Some(now) = after.get(&c) else { panic!("{c} is gone when it is read, {}", context()) };
         assert!(place.formats == now.formats, "{c} has {:?}, not {:?}, {}", now.formats, place.formats, context());
-        // Both have the colour of a note.
-        let blocks = |place: &Place| place.blocks.iter().map(|name| name.replace("info", "note")).collect::<Vec<_>>();
-        assert!(blocks(&place) == blocks(now), "{c} is in {:?}, not {:?}, {}", now.blocks, place.blocks, context());
+        assert!(place.blocks == now.blocks, "{c} is in {:?}, not {:?}, {}", now.blocks, place.blocks, context());
     }
 }
 

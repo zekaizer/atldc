@@ -7,7 +7,7 @@ use crate::markdown::{
     Line, Part, Piece, Role, Shape, document, fence, heading_names, item, join, like_anchors, line, note, other_sign,
     quote, table,
 };
-use crate::model::{Block, Cell, Inline, Kind, Source, Target, Task, lines, plain};
+use crate::model::{Block, Cell, Inline, Source, Target, Task, lines, plain};
 use crate::read::relative_url;
 use crate::{Converted, Files, Lost};
 
@@ -81,18 +81,10 @@ impl Writer<'_> {
             }
             Block::Quote(blocks) => (Shape::Quote, quote(&join(&self.blocks(blocks, Role::Quote), false))),
             Block::Callout { kind, title, body } => {
-                let name = match kind {
-                    Kind::Info => "info",
-                    Kind::Tip => "tip",
-                    Kind::Note => "note",
-                    Kind::Warning => "warning",
-                    Kind::Panel => "panel",
-                    Kind::Expand => "expand",
-                };
                 let title = self.line(title, Role::Title);
                 let title = if title.is_empty() { title } else { format!(" {title}") };
                 let body = join(&self.blocks(body, Role::Paragraph), false);
-                (Shape::Quote, quote(&format!("[!{name}]{title}\n{body}")))
+                (Shape::Quote, quote(&format!("[!{}]{title}\n{body}", kind.name())))
             }
             Block::List { ordered, items } => {
                 let items = items.iter().map(|item| (String::new(), self.blocks(item, Role::Item)));
@@ -210,7 +202,7 @@ fn add_list(parts: &mut Vec<Part>, is_ordered: bool, items: Vec<(String, Vec<Par
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Align, Style};
+    use crate::model::{Align, Kind, Style};
     use crate::parse::parse;
 
     fn write(blocks: &[Block]) -> String {
@@ -326,8 +318,15 @@ mod tests {
                 3 => Block::Heading(random.below(6) as u8 + 1, random.paragraph()),
                 4 => Block::Quote(random.blocks(levels - 1)),
                 5 => {
-                    const KINDS: &[Kind] =
-                        &[Kind::Info, Kind::Tip, Kind::Note, Kind::Warning, Kind::Panel, Kind::Expand];
+                    const KINDS: &[Kind] = &[
+                        Kind::Note,
+                        Kind::Tip,
+                        Kind::Important,
+                        Kind::Warning,
+                        Kind::Caution,
+                        Kind::Panel,
+                        Kind::Expand,
+                    ];
                     let title = Inline::Text(random.text());
                     let kind = KINDS[random.below(KINDS.len())];
                     Block::Callout { kind, title: vec![title], body: random.blocks(levels - 1) }

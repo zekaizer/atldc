@@ -13,7 +13,7 @@ use crate::markdown::{
     Line, Part, Piece, Role, Shape, document, fence, heading_names, item, join, like_anchors, line, note, other_sign,
     quote, table,
 };
-use crate::model::{Align, Style, pixels};
+use crate::model::{Align, Kind, Style, pixels};
 use crate::{Converted, Files, Lost, Macros};
 
 /// The Markdown of a Confluence page. An error is a body that is not well-formed, nested too deep or with too large tables.
@@ -251,7 +251,7 @@ fn is_code(name: &str) -> bool {
 
 /// The macros that `markdown_to_storage` makes from callouts.
 fn is_box(name: &str) -> bool {
-    matches!(name, "info" | "tip" | "note" | "warning" | "panel" | "expand")
+    Kind::of_macro(name).is_some()
 }
 
 fn has_code(name: &str) -> bool {
@@ -714,10 +714,11 @@ impl Writer<'_, '_> {
         let mut lost = |what: &str| self.lost.add(&format!("{what} in {place}"));
         let children = &element.children;
         if let Some(name) = element.macro_name() {
-            if is_code(name) || is_box(name) {
+            let kind = Kind::of_macro(name);
+            if is_code(name) || kind.is_some() {
                 lost(if is_code(name) { "code" } else { name });
-                if is_box(name) {
-                    line.exactly(&format!("[!{name}]"));
+                if let Some(kind) = kind {
+                    line.exactly(&format!("[!{}]", kind.name()));
                     line.text(" ");
                 }
                 self.flat(line, element.title().map_or(&[], |title| &title.children));
@@ -1115,12 +1116,12 @@ impl Writer<'_, '_> {
             parts.push(code_block(language, code));
             return self.add(parts, body);
         }
-        if is_box(name) {
+        if let Some(kind) = Kind::of_macro(name) {
             self.note(element);
             let title = self.title(element, None).map_or(String::new(), |title| format!(" {title}"));
             let mut inside = Vec::from_iter(code.map(|code| code_block("", &code)));
             self.add_to(&mut inside, body, Role::Paragraph);
-            let text = quote(&format!("[!{name}]{title}\n{}", join(&inside, false)));
+            let text = quote(&format!("[!{}]{title}\n{}", kind.name(), join(&inside, false)));
             return parts.push(Part { shape: Shape::Quote, text });
         }
         if is_code(name) {
@@ -1497,7 +1498,7 @@ mod tests {
     fn a_macro_that_the_reader_knows_can_be_the_one_of_a_language() {
         let macros = Macros::from([("log".to_owned(), "noformat".to_owned()), ("box".to_owned(), "info".to_owned())]);
         let base = Url::parse("https://wiki.example.com/c").expect("URL");
-        let markdown = "```log\na\n```\n\n```box\nb\n```\n\n> [!info]\n> c";
+        let markdown = "```log\na\n```\n\n```box\nb\n```\n\n> [!note]\n> c";
         let body = markdown_to_storage(markdown, &|_| None, &|_| None, &macros).expect("storage format");
         let got = storage_to_markdown(&body.text, &base, "DEV", &|_| None, &macros).expect("Markdown");
         assert_eq!((got.text.as_str(), got.lost.to_string()), (markdown, String::new()), "{}", body.text);
@@ -1732,7 +1733,7 @@ mod tests {
                 "info",
                 &format!("<ac:rich-text-body>{}</ac:rich-text-body>", macro_of("code", &body("a  \n b"))),
             ),
-            "> [!info]\n> ```\n> a  \n>  b\n> ```",
+            "> [!note]\n> ```\n> a  \n>  b\n> ```",
         );
         check(&macro_of("code", java), "```java\n\n```");
         let titled = format!("<ac:parameter ac:name=\"title\">a.sh</ac:parameter>{}", body("<![CDATA[ls]]>"));
@@ -1807,7 +1808,9 @@ mod tests {
     #[test]
     fn boxes_and_quotes() {
         let body = "<ac:rich-text-body><p>a</p><ul><li>b</li></ul></ac:rich-text-body>";
-        check(&macro_of("info", body), "> [!info]\n> a\n>\n> - b");
+        for (name, kind) in [("info", "note"), ("note", "warning"), ("warning", "caution"), ("panel", "panel")] {
+            check(&macro_of(name, body), &format!("> [!{kind}]\n> a\n>\n> - b"));
+        }
         let titled = format!("<ac:parameter ac:name=\"title\">More</ac:parameter>{body}");
         check(&macro_of("expand", &titled), "> [!expand] More\n> a\n>\n> - b");
         check(&macro_of("tip", "<ac:parameter ac:name=\"title\">T</ac:parameter>"), "> [!tip] T");
@@ -2261,7 +2264,7 @@ mod tests {
                     "<ac:parameter ac:name=\"title\">g</ac:parameter><ac:rich-text-body><p>h</p></ac:rich-text-body>"
                 )
             ),
-            "|  |  |  |\n| --- | --- | --- |\n| x<br>- a<br>  1. c<br>- b | **d**<br>`e`<br><br>``  `f\\|`` | [!info] g<br>h |",
+            "|  |  |  |\n| --- | --- | --- |\n| x<br>- a<br>  1. c<br>- b | **d**<br>`e`<br><br>``  `f\\|`` | [!note] g<br>h |",
             &[
                 ("code in a table cell", 1),
                 ("heading in a table cell", 1),
