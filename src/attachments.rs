@@ -12,6 +12,17 @@ use crate::confluence::{self, Page};
 use crate::http::{Client, Failure, Request, below};
 use crate::jira;
 
+/// The servers choose the kind of such a file by its name.
+pub const ANY_TYPE: &str = "application/octet-stream";
+
+/// Whether a server gives an attached file this name, and no part of it. Jira ends a name at `";` and drops the spaces
+/// around it. So does Confluence, which also drops what is before a `/`.
+pub fn is_kept(name: &str) -> bool {
+    !name.is_empty()
+        && !name.contains(|c: char| c.is_control() || matches!(c, '"' | '/'))
+        && name.trim_matches(' ') == name
+}
+
 /// Reads the files, each under the name that it has without its folder.
 pub fn read(paths: &[PathBuf]) -> Result<Vec<Image>, Failure> {
     paths.iter().map(|path| read_one(path)).collect()
@@ -23,17 +34,13 @@ fn read_one(path: &Path) -> Result<Image, Failure> {
     if !path.metadata().map_err(unread)?.is_file() {
         return Err(Failure::refused(format!("{path:?} is no file; {UNCHANGED}")));
     }
-    // Jira ends a name at `";` and drops the spaces around it.
-    let is_kept = |name: &&str| !name.contains(|c: char| c.is_control() || c == '"') && name.trim_matches(' ') == *name;
-    let Some(name) = path.file_name().and_then(|name| name.to_str()).filter(is_kept) else {
+    let Some(name) = path.file_name().and_then(|name| name.to_str()).filter(|name| is_kept(name)) else {
         return Err(Failure::refused(format!(
             "a server may change the name of {path:?}; rename it, without quotes, control characters and spaces at its \
              ends, and in UTF-8; {UNCHANGED}"
         )));
     };
-    // The servers choose the kind by the name then.
-    let media_type = "application/octet-stream".into();
-    Ok(Image { name: name.to_owned(), media_type, content: fs::read(path).map_err(unread)? })
+    Ok(Image { name: name.to_owned(), media_type: ANY_TYPE.into(), content: fs::read(path).map_err(unread)? })
 }
 
 /// Attaches the files to the issue `key`.

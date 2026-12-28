@@ -2,6 +2,7 @@ mod attachments;
 mod change;
 mod cli;
 mod confluence;
+mod copy;
 mod fields;
 mod history;
 mod http;

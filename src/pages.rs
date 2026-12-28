@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 
 use serde_json::{Value, json};
+use url::Url;
 
 use crate::change::Steps;
 use crate::cli::Labels;
@@ -14,11 +15,21 @@ fn steps(client: &Client<'_>, page: &Value, steps: Vec<(String, Request)>) -> St
     Steps { name: confluence::name(page), url: confluence::page_link(client, &text(&page["id"])), steps }
 }
 
+pub fn refuse_blank(title: &str) -> Result<(), Failure> {
+    if title.trim().is_empty() { Err(Failure::refused("the new title is empty".to_owned())) } else { Ok(()) }
+}
+
+/// Refuses a blog post, which is above and below no page.
+pub fn refuse_outside_tree(page: &Value) -> Result<(), Failure> {
+    if page["type"] == "page" {
+        return Ok(());
+    }
+    Err(Failure::refused(format!("{} has no place in the tree of pages", confluence::name(page))))
+}
+
 /// Gives the page the title `title`.
 pub fn rename(client: &Client<'_>, page: &Page, title: &str) -> Result<Steps, Failure> {
-    if title.trim().is_empty() {
-        return Err(Failure::refused("the new title is empty".to_owned()));
-    }
+    refuse_blank(title)?;
     let found = confluence::find_page(client, page, "space,version")?;
     // The title of a blog post has to differ only from those of the same day.
     if found["type"] == "page" {
@@ -36,9 +47,8 @@ pub fn move_below(client: &Client<'_>, page: &Page, parent: &Page) -> Result<Ste
     let found = confluence::find_page(client, page, "space,version,ancestors")?;
     let parent = confluence::find_page(client, parent, "space,ancestors")?;
     let (name, parent_name) = (confluence::name(&found), confluence::name(&parent));
-    if let Some(post) = [&found, &parent].into_iter().find(|page| page["type"] != "page") {
-        return Err(Failure::refused(format!("{} has no place in the tree of pages", confluence::name(post))));
-    }
+    refuse_outside_tree(&found)?;
+    refuse_outside_tree(&parent)?;
     if parent["id"] == found["id"] {
         return Err(Failure::refused(format!("{name} cannot be below itself")));
     }
@@ -51,6 +61,16 @@ pub fn move_below(client: &Client<'_>, page: &Page, parent: &Page) -> Result<Ste
     let old = confluence::parent(&found).unwrap_or_else(|| "-".to_owned());
     let new = confluence::id_and_title(&parent);
     Ok(steps(client, &found, vec![(format!("Parent: {old} -> {new} (the pages below move along)\n"), put)]))
+}
+
+/// Adds the labels to the page `id`.
+pub fn add_labels(base: &Url, id: &str, labels: impl IntoIterator<Item = impl AsRef<str>>) -> Request {
+    let global = labels.into_iter().map(|label| json!({"prefix": "global", "name": label.as_ref()})).collect();
+    Request::act(labels_url(base, id), global, |made| made["results"].is_array())
+}
+
+fn labels_url(base: &Url, id: &str) -> Url {
+    below(base, &["rest", "api", "content", id, "label"])
 }
 
 /// Adds the labels with one request, and removes them with one for each.
@@ -66,19 +86,18 @@ pub fn label(client: &Client<'_>, page: &Page, labels: &Labels) -> Result<Steps,
         let name = confluence::name(&found);
         return Err(Failure::refused(format!("{name} has no label {missing}; it has: {}", shown(&now))));
     }
-    let url = below(client.base, &["rest", "api", "content", &text(&found["id"]), "label"]);
+    let id = text(&found["id"]);
     let mut changes = Vec::new();
     if !add.is_empty() {
         let old = shown(&now);
-        let global = add.iter().map(|label| json!({"prefix": "global", "name": label})).collect();
+        let post = add_labels(client.base, &id, &add);
         now.extend(add.into_iter().filter(|label| !now.contains(label)).cloned().collect::<Vec<_>>());
-        let post = Request::act(url.clone(), global, |made| made["results"].is_array());
         changes.push((format!("Labels: {old} -> {}\n", shown(&now)), post));
     }
     for label in remove {
         let old = shown(&now);
         now.retain(|known| known != label);
-        let mut url = url.clone();
+        let mut url = labels_url(client.base, &id);
         url.query_pairs_mut().append_pair("name", label);
         changes.push((format!("Labels: {old} -> {}\n", shown(&now)), Request::delete(url)));
     }

@@ -89,6 +89,11 @@ Commands:
   atldc <preview|write> issue delete-unused-images <ISSUE>
                                      Attached by atldc and shown in no text of the issue, for good
   atldc <preview|write> page create --space <KEY> --title <TEXT> [--parent <PAGE>] --body-file <FILE>
+  atldc <preview|write> page copy <PAGE> --title <TEXT> [--space <KEY>] [--parent <PAGE>] [--allow-loss]
+                                     A new page like this one, such as a template or the last report. It keeps macros,
+                                     layout, attachments and labels; page update then changes parts. It goes beside this
+                                     page, below --parent, or without a parent into --space. If the copy would lose a
+                                     restriction of who can view the page, it is refused without --allow-loss
   atldc <preview|write> page comment <PAGE> --body-file <FILE> [--reply-to <COMMENT>]
   atldc <preview|write> page update <PAGE> --body-file <FILE> --body-hash <HASH> [--allow-loss] [--note <TEXT>]
                                      Change the body. FILE has all of it, and only the parts whose Markdown differs are
@@ -152,7 +157,8 @@ Options:
                        server has another hash by now, nothing is changed
   --allow-loss         Replace a body although it has something that Markdown cannot hold, which is then gone. Without
                        this it is refused, with a list of what that is. Of a page or a comment on it, that counts only
-                       in the parts that are replaced
+                       in the parts that are replaced. With page copy: copy a page to where more people can view it, as
+                       the copy loses a restriction of the page or of one above it
   --set <FIELD=VALUE>  Give a field this value, both as issue show prints them: \"Priority=High\", \"Labels=a, b\". A user is
                        given by the user name, or as currentUser(), and a sprint by its name or id. \"Assignee=\" empties the
                        field, and \"Sprint=\" moves the issue to the backlog
@@ -642,6 +648,25 @@ pub enum ChangePage {
         #[command(flatten)]
         common: Common,
     },
+    /// A new page with the body, the attachments and the labels of another one
+    Copy {
+        /// Page id or URL of the page to copy
+        page: String,
+        /// The title of the new page
+        #[arg(long, value_name = "TEXT")]
+        title: String,
+        /// The space of the new page; if not given, that of its parent
+        #[arg(long, value_name = "KEY")]
+        space: Option<String>,
+        /// Page id or URL of the parent; if not given, that of the copied page, but none in another space
+        #[arg(long, value_name = "PAGE")]
+        parent: Option<String>,
+        /// Copy the page although the copy loses a restriction of who can view it
+        #[arg(long)]
+        allow_loss: bool,
+        #[command(flatten)]
+        common: Common,
+    },
     /// A comment on a page
     Comment {
         /// Page id or URL
@@ -895,6 +920,7 @@ impl Change {
             }
             Change::Issue(ChangeIssue::Link { other, .. } | ChangeIssue::Unlink { other, .. }) => vec![other],
             Change::Page(ChangePage::Move { parent, .. }) => vec![parent],
+            Change::Page(ChangePage::Copy { parent, .. }) => parent.iter().collect(),
             Change::Issue(ChangeIssue::Rank { issue, place, .. }) => {
                 issue.iter().skip(1).chain(&place.before).chain(&place.after).collect()
             }
@@ -934,7 +960,8 @@ impl Change {
                 (false, (Product::Confluence, parent.as_ref(), common))
             }
             Change::Page(
-                ChangePage::Comment { page, common, .. }
+                ChangePage::Copy { page, common, .. }
+                | ChangePage::Comment { page, common, .. }
                 | ChangePage::Update { page, common, .. }
                 | ChangePage::Rename { page, common, .. }
                 | ChangePage::Move { page, common, .. }
@@ -970,7 +997,7 @@ mod tests {
     fn help_lists_every_command_with_its_options() {
         let mut all = Vec::new();
         leaves(&Cli::command(), "atldc", &mut all);
-        assert_eq!(all.len(), 73);
+        assert_eq!(all.len(), 75);
         for (path, command) in all {
             let shown = path
                 .replace("atldc preview ", "atldc <preview|write> ")

@@ -192,7 +192,7 @@ pub fn history_text(client: &Client<'_>, page: &Value, versions: &[Value]) -> Lo
     Long { what: "list of versions", head: page_line(client, page), body: out, markdown: false }
 }
 
-fn all_attachments(client: &Client<'_>, page: &str) -> Result<Vec<Value>, Failure> {
+pub fn all_attachments(client: &Client<'_>, page: &str) -> Result<Vec<Value>, Failure> {
     let path = ["rest", "api", "content", page, "child", "attachment"];
     client.all(&path, &[("limit", "100"), ("expand", "version")], "results")
 }
@@ -439,14 +439,14 @@ pub fn attachment_content(client: &Client<'_>, page: &str, name: &str) -> Result
 }
 
 /// Where the file of an attachment is.
-fn attachment_file(client: &Client<'_>, page: &str, name: &str) -> Url {
+pub fn attachment_file(client: &Client<'_>, page: &str, name: &str) -> Url {
     let mut url = client.url(&["download", "attachments", page, name]);
     // Confluence 9.2 else compresses a JPEG again, with another result from time to time.
     url.set_query(Some("download=true"));
     url
 }
 
-fn stored(content: &Value) -> &str {
+pub fn stored(content: &Value) -> &str {
     content["body"]["storage"]["value"].as_str().unwrap_or("")
 }
 
@@ -524,7 +524,7 @@ pub fn modified(version: &Value) -> String {
     format!("{}, {}", text(&version["when"]), user(&version["by"]))
 }
 
-fn user(user: &Value) -> String {
+pub fn user(user: &Value) -> String {
     format!("{} ({})", text(&user["displayName"]), text(&user["username"]))
 }
 

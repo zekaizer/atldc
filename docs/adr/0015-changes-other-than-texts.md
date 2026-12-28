@@ -70,6 +70,15 @@ Measured with Jira 9.12 and Confluence 7.19 and 9.2:
 - Confluence 9.2 answers a new label with one of `. : ; ! ? & # * ^ @ ( ) [ ] < >` in it, with a `~` in front or with
   more than 255 characters with a 500 that gives no reason. It takes all other ASCII signs, such as `/` and `+`, but
   makes two labels of one with a comma.
+- Confluence 9.2 has no call in its REST API that copies a page. Its browser copies the body, the attachments and the
+  labels, and neither comments nor restrictions.
+- Confluence 9.2 stores a body that it gave as it is, but for the order of the attributes of a macro. It ignores labels
+  that come with a new page. A link that names no space means the one of the page that has it, so in another space it
+  leads to no page or to a wrong one. 118 of the 400 pages have such a link.
+- A page also has the restrictions of who can view the pages above it. Confluence 9.2 gives these with the page in one
+  answer, each at the page that it belongs to.
+- Of the 132 pages with attachments, 60 have one that the body does not name. All attachments of a page have less than
+  50 MB together, but for two pages with 1,100 files and 760 MB.
 - Both choose the type of an attached file by its name if the request says `application/octet-stream`. Jira then shows
   an image with a preview. A name without an ending gets `text/html` in Jira, which serves it as a download.
 - Jira says how large a file may be. It answers one that is a byte larger with a 404, and closes the connection while a
@@ -127,7 +136,21 @@ Measured with Jira 9.12 and Confluence 7.19 and 9.2:
     the backlog, as Jira has only one.
 16. **What Jira has only in a browser is refused with the address of the page**: another project, another parent, and
     another type for a sub-task.
-17. **None of the others needs `allow_delete`.** Every one of these changes can be taken back by the same command, or
+17. **`page copy` makes a new page from the body as the server has it**, not from Markdown, so that nothing is lost. It
+    goes beside the copied page, below `--parent`, or without a parent into another `--space`.
+    - All attachments go along, each with its type, as a macro can show one that the body does not name. They are read
+      before the page is made, also by a `preview`. If one cannot be read, or the server would change its name, nothing is
+      made. The same goes for more than 256 MB together, as they are in the memory. The refusal then has the address for a
+      browser.
+    - All labels go along, as in a browser. atldc cannot know that one such as `template` is meant for the copied page
+      only. The output names them, and `page label` removes one.
+    - Only a link that names no space changes, and only in another space: it gets the key of the one that it meant.
+    - Comments, restrictions and earlier versions stay behind, and the output says so.
+    - A copy that would lose a restriction of who can view the page is refused, as what others have read cannot be taken
+      back. That is one of the page itself or of a page above it, if this page is not above the copy too. The refusal, also
+      of a `preview`, names those who can view the page, and `--allow-loss` copies it all the same. A page of which the
+      server does not say who can view it counts as restricted. A restriction of who can edit is no reason to refuse.
+18. **None of the others needs `allow_delete`.** Every one of these changes can be taken back by the same command, or
     an attached file by the one that deletes it. Logged work is the exception.
 
 ## Consequences
@@ -144,6 +167,14 @@ Measured with Jira 9.12 and Confluence 7.19 and 9.2:
   Those before it are then changed.
 - `issue rank` shows the new place only. Jira gives the old one as a sort key, which says nothing to a reader.
 - The name of a sprint costs a request for each board of the project.
+- In a copy, a link of the page to itself by its title or id still leads to the copied page. The mark of an inline comment
+  stays in the body and refers to no comment there, as in a copy that a browser makes. Text in a macro that names a page
+  stays as it is, also in another space.
+- atldc goes by the pages, not by the people: a copy is refused also if the new place has a restriction of its own for the
+  same people. It does not compare who can view the two spaces.
+- Confluence does not say by REST how large a file may be. If the limit is lower now than when a file was attached, a copy
+  ends as a draft that only its author sees, or without the file if collaborative editing is off. atldc names what is
+  missing.
 
 ## Alternatives rejected
 
@@ -151,4 +182,6 @@ Measured with Jira 9.12 and Confluence 7.19 and 9.2:
   or a plain text. For `issue create`, `--fields-file` has it, for the fields that `--set` cannot give.
 - **An option for each field, such as `--assignee`.** Every Jira has its own fields.
 - **A command that lists users.** Who is asked for by a part of the name comes with the refusal.
+- **Copying only the attachments that the body names.** A gallery or a diagram of an app would be empty.
+- **Copying the restrictions.** They can shut out those for whom the copy is meant, and atldc cannot change them later.
 - **Images in the comment of logged work.** Such a comment is a line about the time. A comment on the issue takes them.

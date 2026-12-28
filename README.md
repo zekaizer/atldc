@@ -214,6 +214,18 @@ A sprint is given by its name, as in `--set "Sprint=Sprint 2"`, and `Sprint=` mo
 no way to move an issue to another project or to give a sub-task another parent from outside a browser. atldc then names
 the page for it.
 
+This makes a new page from a template or from the last report, with its macros, layout, attachments and labels:
+
+```bash
+atldc write page copy 123456 --title "Report 2026-12-28"
+```
+
+The new page goes beside the copied one, or where `--parent` and `--space` say. It gets no comments, restrictions or
+earlier versions. `page update` then changes parts of it.
+
+If only some people can view the page, and the copy would lose this restriction, atldc refuses and says who they are.
+`--allow-loss` copies it all the same. That counts for a restriction of a page above it too, if the copy goes elsewhere.
+
 These change a page but not its body, so they need no hash:
 
 ```bash

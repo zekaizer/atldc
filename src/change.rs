@@ -12,6 +12,7 @@ use serde_json::{Map, Value, json};
 use url::Url;
 
 use crate::cli::{Change, ChangeIssue, ChangePage, Replace};
+use crate::copy::{self, Copy};
 use crate::fields::Boards;
 use crate::http::{Client, Failure, Method, Request};
 use crate::parts::Output;
@@ -340,6 +341,11 @@ pub fn run<'a>(
             let made = |made: &Value| confluence::made_text("page", made);
             printer.finish(&post, &body, &[], &about, send, made)
         }
+        Change::Page(ChangePage::Copy { page, title, space, parent, allow_loss, .. }) => {
+            let page = confluence::page(page, base)?;
+            let parent = parent.as_ref().map(|parent| confluence::page(parent, base)).transpose()?;
+            printer.copy(&copy::of(connected()?, &page, title, space.as_deref(), parent.as_ref(), *allow_loss)?)
+        }
         Change::Page(ChangePage::Comment { page, reply_to, body, .. }) => {
             let page = confluence::page(page, base)?;
             let body = read(&body.body_file)?.convert(to_storage)?;
@@ -593,7 +599,11 @@ fn attach(client: &Client<'_>, url: &Url, images: &[impl Borrow<Image>]) -> Resu
 }
 
 fn names(images: &[impl Borrow<Image>]) -> String {
-    images.iter().map(|image| image.borrow().name.as_str()).collect::<Vec<_>>().join(", ")
+    images.iter().map(|image| jira::one_line(&image.borrow().name)).collect::<Vec<_>>().join(", ")
+}
+
+fn sized(image: &Image) -> String {
+    format!("{} ({} bytes)", jira::one_line(&image.name), image.content.len())
 }
 
 pub const WIKI: &str = "Jira wiki markup";
@@ -602,7 +612,7 @@ const CHANGED_STORAGE: &str = "Confluence storage format; what has the same Mark
 
 fn shown(what: &str, format: &str, body: &Body) -> String {
     let note = if body.lost.is_empty() { String::new() } else { format!("; simplified: {}", body.lost) };
-    let images: Vec<_> = body.images.iter().map(|i| format!("{} ({} bytes)", i.name, i.content.len())).collect();
+    let images: Vec<_> = body.images.iter().map(sized).collect();
     let images = if images.is_empty() { String::new() } else { format!("Attachments: {}\n", images.join(", ")) };
     format!("{images}\n{what} ({format}{note}):\n{}\n", body.text)
 }
@@ -689,6 +699,71 @@ impl Printer<'_> {
         let text = match self.client {
             None if !steps.is_empty() => format!("{}\n\n{each}", preview("changed", server, base)),
             _ => each,
+        };
+        Ok(Output { text, note: None })
+    }
+
+    /// Makes the new page, and then gives it the labels.
+    fn copy(&self, copy: &Copy) -> Result<Output, Failure> {
+        let Selected { name: server, base, .. } = self.server;
+        let Copy { post, files, labels, place, source_space, links, left } = copy;
+        let shown_labels = labels.join(", ");
+        let send = |client: &Client<'_>| {
+            let made = if files.is_empty() { create(client, post) } else { create_page(client, post, files) }.map_err(
+                |failure| {
+                    let note = format!("labels not added: {shown_labels}");
+                    if labels.is_empty() { failure } else { failure.and(&note) }
+                },
+            )?;
+            if !labels.is_empty() {
+                let id = confluence::text(&made["id"]);
+                client.send(&pages::add_labels(base, &id, labels)).map_err(|failure| {
+                    let done =
+                        if failure.unsure { "it may have got its labels all the same" } else { "labels not added" };
+                    failure.and(&format!(
+                        "page {id} was created, so do not create it again; {done}: {shown_labels}; page label adds them"
+                    ))
+                })?;
+            }
+            Ok(made)
+        };
+        let answer = self.client.map(send).transpose()?;
+        if self.json {
+            let files = files.iter().map(|file| json!({"name": file.name, "bytes": file.content.len()}));
+            let mut out = json!({
+                "server": server, "attachments": files.collect::<Vec<_>>(), "labels": labels, "changed_links": links,
+                "not_copied": left
+            });
+            match answer {
+                Some(answer) => out["response"] = answer,
+                None => out["request"] = json!(post),
+            }
+            return Ok(Output { text: crate::json_line(&out), note: None });
+        }
+        let changed = |word: &str| format!("{word} that named no space and now name {source_space}");
+        let (count, but) = if *links == 0 { (String::new(), "") } else { (links.to_string(), " but for these links") };
+        let line =
+            |name: &str, value: &str| if value.is_empty() { String::new() } else { format!("{name}: {value}\n") };
+        let text = match answer {
+            None => {
+                let sizes: Vec<_> = files.iter().map(sized).collect();
+                let or_dash = |list: String| if list.is_empty() { "-".to_owned() } else { list };
+                let (files, labels) = (or_dash(sizes.join(", ")), or_dash(shown_labels));
+                let size = post.body["body"]["storage"]["value"].as_str().map_or(0, str::len);
+                format!(
+                    "{}\n\nNew page\n{place}Attachments: {files}\nLabels: {labels}\n{}Not copied: {left}\n\
+                     Body: as it is{but}, {size} bytes of {STORAGE}\n",
+                    preview("sent", server, base),
+                    line(&changed("Links"), &count)
+                )
+            }
+            Some(made) => format!(
+                "Created {} (server {server})\n{}{}{}not copied: {left}\n",
+                confluence::made_text("page", &made),
+                line("attached", &names(files)),
+                line("labels", &shown_labels),
+                line(&changed("links"), &count)
+            ),
         };
         Ok(Output { text, note: None })
     }
