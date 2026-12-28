@@ -198,6 +198,24 @@ impl Element {
         self.elements().find(|element| element.name == name)
     }
 
+    /// What it is as a block, if it is no macro.
+    fn block_kind(&self) -> BlockKind {
+        match self.name.as_str() {
+            "h1" => BlockKind::Heading(1),
+            "h2" => BlockKind::Heading(2),
+            "h3" => BlockKind::Heading(3),
+            "h4" => BlockKind::Heading(4),
+            "h5" => BlockKind::Heading(5),
+            "h6" => BlockKind::Heading(6),
+            "ul" | "ol" | "ac:task-list" => BlockKind::List,
+            "pre" => BlockKind::Code,
+            "hr" => BlockKind::Rule,
+            "blockquote" => BlockKind::Quote,
+            "table" => BlockKind::Table,
+            _ => BlockKind::Group,
+        }
+    }
+
     /// The one that has all of its content.
     fn only_child(&self) -> Option<&Element> {
         let mut shown = self.children.iter().filter(|node| !is_blank(node));
@@ -268,6 +286,18 @@ impl Element {
         let is_here = self.name == "ac:link" && !self.elements().any(|child| child.name.starts_with("ri:"));
         self.attribute("ac:anchor").filter(|_| is_here)
     }
+}
+
+enum BlockKind {
+    /// With its level.
+    Heading(usize),
+    List,
+    Code,
+    Rule,
+    Quote,
+    Table,
+    /// Only what is in it is in the Markdown.
+    Group,
 }
 
 /// Far more than an editor makes, and few enough for the stack.
@@ -403,9 +433,11 @@ fn is_block(node: &Node) -> bool {
             || is_box(name)
             || element.child("ac:rich-text-body").or(element.child("ac:plain-text-body")).is_some();
     }
+    if !matches!(element.block_kind(), BlockKind::Group) {
+        return true;
+    }
     match element.name.as_str() {
-        "p" | "div" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "ul" | "ol" | "pre" | "hr" | "blockquote" | "table"
-        | "dl" | "dt" | "dd" | "center" | "caption" | "ac:task-list" | "ac:layout" => true,
+        "p" | "div" | "dl" | "dt" | "dd" | "center" | "caption" | "ac:layout" => true,
         "a" | "ac:link" | "ac:image" | "ac:placeholder" => false,
         _ => element.children.iter().any(is_block),
     }
@@ -630,9 +662,8 @@ impl Writer<'_, '_> {
         let shell = take(&mut self.lost);
         let children = &element.children;
         let whole = Origin::of(&element.place);
-        match element.name.as_str() {
-            name @ ("h1" | "h2" | "h3" | "h4" | "h5" | "h6") => {
-                let level = name[1..].parse().unwrap_or(1);
+        match element.block_kind() {
+            BlockKind::Heading(level) => {
                 let mut line = self.new_line();
                 self.heading(parts, &mut line, level, children);
                 let spans = take(&mut line.spans);
@@ -645,21 +676,21 @@ impl Writer<'_, '_> {
                     parts => self.bind(parts, element, shell),
                 }
             }
-            "ul" | "ol" | "ac:task-list" => {
+            BlockKind::List => {
                 self.lost = shell;
                 self.list(parts, element);
             }
-            "pre" => {
+            BlockKind::Code => {
                 let mut code = String::new();
                 self.code_text(&mut code, children);
                 let origin = Origin { lost: take(&mut self.lost), shell, ..whole };
                 parts.push(Part { origin, ..code_block("", &code) });
             }
-            "hr" => {
+            BlockKind::Rule => {
                 let origin = Origin { shell, ..whole };
                 parts.push(Part { origin, ..Part::new(Shape::Rule, "---".to_owned()) });
             }
-            "blockquote" => {
+            BlockKind::Quote => {
                 let mut inside = self.blocks(children, Role::Quote);
                 if !inside.is_empty() {
                     let text = quote(&join(&inside, false));
@@ -668,20 +699,20 @@ impl Writer<'_, '_> {
                     parts.push(Part { origin, ..Part::new(Shape::Quote, text) });
                 }
             }
-            "table" => {
+            BlockKind::Table => {
                 self.lost = shell;
                 self.table(parts, element);
             }
-            name => {
+            BlockKind::Group => {
                 let (around, in_code) = (self.around.len(), self.in_code);
                 self.around.extend(self.styles(element));
-                self.in_code |= has_code(name);
+                self.in_code |= has_code(&element.name);
                 self.add(parts, children);
                 self.in_code = in_code;
                 self.around.truncate(around);
                 match &mut parts[start..] {
                     // Without its only block the element is nothing. The cells of a layout stay.
-                    [part] if part.origin.places.len() == 1 && !name.starts_with("ac:layout") => {
+                    [part] if part.origin.places.len() == 1 && !element.name.starts_with("ac:layout") => {
                         part.origin.places = whole.places;
                         part.origin.after = whole.after;
                         part.origin.shell.extend(shell);
@@ -716,38 +747,24 @@ impl Writer<'_, '_> {
                     continue;
                 }
             };
-            match element.name.as_str() {
-                "h1"
-                | "h2"
-                | "h3"
-                | "h4"
-                | "h5"
-                | "h6"
-                | "ul"
-                | "ol"
-                | "ac:task-list"
-                | "pre"
-                | "hr"
-                | "blockquote"
-                | "table"
-                | "ac:structured-macro"
-                | "ac:macro" => {
-                    let done = std::mem::replace(line, self.new_line());
-                    self.end_heading(parts, done, level);
-                    self.block(parts, element);
-                }
-                name => {
+            match element.block_kind() {
+                BlockKind::Group if element.macro_name().is_none() => {
                     let (styles, around, in_code) = (self.styles(element), self.around.len(), self.in_code);
                     self.note(element);
                     line.apart();
                     styles.iter().for_each(|style| line.start(*style));
                     self.around.extend(&styles);
-                    self.in_code |= has_code(name);
+                    self.in_code |= has_code(&element.name);
                     self.heading(parts, line, level, &element.children);
                     self.in_code = in_code;
                     self.around.truncate(around);
                     styles.iter().for_each(|_| line.end());
                     line.apart();
+                }
+                _ => {
+                    let done = std::mem::replace(line, self.new_line());
+                    self.end_heading(parts, done, level);
+                    self.block(parts, element);
                 }
             }
         }
@@ -1023,32 +1040,32 @@ impl Writer<'_, '_> {
             }
             return self.flat(line, element.child("ac:rich-text-body").map_or(&[], |body| &body.children));
         }
-        match element.name.as_str() {
-            "ul" | "ol" | "ac:task-list" => {
+        match element.block_kind() {
+            BlockKind::List => {
                 lost("list");
                 self.flat_list(line, element, depth);
             }
-            "pre" => {
+            BlockKind::Code => {
                 lost("code");
                 let mut code = String::new();
                 self.code_text(&mut code, children);
                 code_lines(line, &code);
             }
-            "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+            BlockKind::Heading(_) => {
                 lost("heading");
                 line.start(Style::Strong);
                 self.flat(line, children);
                 line.end();
             }
-            "blockquote" => {
+            BlockKind::Quote => {
                 lost("quote");
                 self.flat(line, children);
             }
-            "hr" => {
+            BlockKind::Rule => {
                 lost("line");
                 line.text("---");
             }
-            "table" => {
+            BlockKind::Table => {
                 lost("table");
                 let (mut rows, mut outside) = (Vec::new(), Vec::new());
                 sort_out(element, &mut rows, &mut outside);
@@ -1064,7 +1081,7 @@ impl Writer<'_, '_> {
                     }
                 }
             }
-            _ => self.formatted(line, element),
+            BlockKind::Group => self.formatted(line, element),
         }
         self.note(element);
     }
