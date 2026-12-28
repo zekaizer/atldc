@@ -69,6 +69,11 @@ fn read(command: &Read, client: &Client<'_>, macros: &Macros, json: bool) -> Res
             let shown = whole(jira::search_text(client, &found, paging.limit));
             (found, shown)
         }
+        Read::Issue(ReadIssue::Fields { project, kind, .. }) => {
+            let found = jira::new_fields(client, project, kind)?;
+            let shown = whole(jira::new_fields_text(client, project, kind, &found));
+            (found, shown)
+        }
         Read::Page(ReadPage::Show { page, cut, .. }) => {
             let page = confluence::page(page, client.base).map_err(Failure::refused)?;
             cut.save.as_deref().map_or(Ok(()), save::check)?;

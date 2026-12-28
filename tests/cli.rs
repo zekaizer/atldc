@@ -92,6 +92,7 @@ const READS: &[&[&str]] = &[
     &["read", "page", "show", "123456", "--part", "2"],
     &["read", "issue", "show", "PROJ-123", "--part", "all"],
     &["read", "page", "search", "space = DEV"],
+    &["read", "issue", "fields", "--project", "OPS", "--type", "Bug"],
 ];
 const WRITES: &[&[&str]] = &[
     &["issue", "create", "--project", "OPS", "--type", "Bug", "--title", "Login fails", "--body-file", "note.md"],

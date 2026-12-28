@@ -20,6 +20,8 @@ Commands:
   atldc read issue show <ISSUE>      Fields, and description and comments as Markdown. To copy or change the description,
                                      add --save <FILE.md>
   atldc read issue search <JQL>
+  atldc read issue fields --project <KEY> --type <TYPE>
+                                     The fields that a new issue can have, and which it needs
   atldc read page show <PAGE>        Version, and body as Markdown. To copy or change a page, add --save <FILE.md>
   atldc read page search <CQL>
   atldc <preview|write> issue create --project <KEY> --type <TYPE> --title <TEXT> [--body-file <FILE>]
@@ -105,6 +107,15 @@ pub enum ReadIssue {
         query: String,
         #[command(flatten)]
         paging: Paging,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// The fields that a new issue can have, and which it needs
+    Fields {
+        #[arg(long, value_name = "KEY")]
+        project: String,
+        #[arg(long = "type", value_name = "TYPE")]
+        kind: String,
         #[command(flatten)]
         common: Common,
     },
@@ -247,7 +258,9 @@ impl Read {
     fn parts(&self) -> Parts<'_> {
         match self {
             Read::Issue(ReadIssue::Show { issue, common, .. }) => (Product::Jira, Some(issue), common),
-            Read::Issue(ReadIssue::Search { common, .. }) => (Product::Jira, None, common),
+            Read::Issue(ReadIssue::Search { common, .. } | ReadIssue::Fields { common, .. }) => {
+                (Product::Jira, None, common)
+            }
             Read::Page(ReadPage::Show { page, common, .. }) => (Product::Confluence, Some(page), common),
             Read::Page(ReadPage::Search { common, .. }) => (Product::Confluence, None, common),
         }
@@ -283,7 +296,7 @@ mod tests {
     fn help_lists_every_command_with_its_options() {
         let mut all = Vec::new();
         leaves(&Cli::command(), "atldc", &mut all);
-        assert_eq!(all.len(), 12);
+        assert_eq!(all.len(), 13);
         for (path, command) in all {
             let shown = path
                 .replace("atldc preview ", "atldc <preview|write> ")

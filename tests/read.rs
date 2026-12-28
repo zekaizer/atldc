@@ -181,6 +181,81 @@ fn an_issue_url_gives_its_key() {
     }
 }
 
+/// The types and fields of the project OPS, two at once.
+fn new_issues(path: &str) -> Reply {
+    let part = |all: Value| {
+        let start = path.split_once("startAt=").expect("start").1.parse().expect("number");
+        let all = all.as_array().expect("list");
+        let values: Vec<_> = all.iter().skip(start).take(2).collect();
+        let is_last = start + 2 >= all.len();
+        ok(json!({"startAt": start, "maxResults": 2, "total": all.len(), "isLast": is_last, "values": values}))
+    };
+    let field = |id: &str, name: &str, required: bool, schema: Value| json!({"fieldId": id, "name": name, "required": required, "schema": schema, "hasDefaultValue": false});
+    if path.starts_with("/rest/api/2/issue/createmeta/OPS/issuetypes?") {
+        return part(json!([
+            {"id": "1", "name": "Task"}, {"id": "2", "name": "Sub-task"}, {"id": "3", "name": "Bug report"}]));
+    }
+    assert!(path.starts_with("/rest/api/2/issue/createmeta/OPS/issuetypes/3?"), "{path}");
+    let mut cause = field("customfield_10001", "Root\ncause", true, json!({"type": "option"}));
+    cause["allowedValues"] = json!([{"id": "7", "value": "Code"}, {"id": "8", "value": "Config"}]);
+    let mut place = field("customfield_10002", "Place", false, json!({"type": "option-with-child"}));
+    place["allowedValues"] =
+        json!([{"value": "Seoul", "children": [{"value": "A"}, {"value": "B"}]}, {"value": "Busan"}]);
+    let mut priority = field("priority", "Priority", true, json!({"type": "priority"}));
+    priority["hasDefaultValue"] = json!(true);
+    priority["allowedValues"] = json!([{"id": "1", "name": "High"}]);
+    let mut versions = field("fixVersions", "Fix Version/s", false, json!({"type": "array", "items": "version"}));
+    versions["allowedValues"] = (1..=23).map(|n| json!({"id": n.to_string(), "name": format!("1.{n}")})).collect();
+    let mut project = field("project", "Project", true, json!({"type": "project"}));
+    project["allowedValues"] = json!([{"id": "1", "key": "OPS", "name": "Operations"}]);
+    let reporter = field("reporter", "Reporter", true, json!({"type": "user"}));
+    part(json!([
+        reporter,
+        priority,
+        place,
+        versions,
+        cause,
+        field("summary", "Summary", true, json!({"type": "string"})),
+        project,
+        field("issuetype", "Issue Type", true, json!({"type": "issuetype"})),
+        field("description", "Description", false, json!({"type": "string"})),
+        field("customfield_10003", "Due", false, json!({"type": "date"}))
+    ]))
+}
+
+#[test]
+fn the_fields_of_a_new_issue_are_listed() {
+    let server = Server::start(|path, _| new_issues(path));
+    let fields = ["read", "issue", "fields", "--project", "OPS", "--type"];
+    let out = run("new-fields", &lab(&server), &[&fields[..], &["Bug report"]].concat());
+    done(&out);
+    let expected = "\
+10 fields of a new Bug report in project OPS on server lab
+NEEDED | ID | TYPE | NAME | VALUES
+yes | customfield_10001 | option | Root cause | Code, Config
+yes | issuetype | issuetype | Issue Type | given with --type
+yes | project | project | Project | given with --project
+yes | summary | string | Summary | given with --title
+has default | priority | priority | Priority | High
+has default | reporter | user | Reporter | -
+no | customfield_10002 | option-with-child | Place | Seoul (A, B), Busan
+no | customfield_10003 | date | Due | -
+no | description | string | Description | given with --body-file
+no | fixVersions | array of version | Fix Version/s | 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 1.10, 1.11, 1.12, \
+1.13, 1.14, 1.15, 1.16, 1.17, 1.18, 1.19, 1.20, and 3 more in --json
+";
+    assert_eq!(out.stdout, expected);
+    assert_eq!(server.lines().len(), 7);
+
+    let out = run("new-fields", &lab(&server), &[&fields[..], &["Bug report", "--json"]].concat());
+    done(&out);
+    let answer: Value = serde_json::from_str(&out.stdout).expect("JSON");
+    assert_eq!(answer["response"].as_array().map(Vec::len), Some(10));
+
+    let out = run("new-fields", &lab(&server), &[&fields[..], &["Bug"]].concat());
+    failed(&out, 4, &["project OPS has no issue type \"Bug\"", "Task, Sub-task, Bug report"]);
+}
+
 #[test]
 fn page_search_lists_ids() {
     let results = json!([

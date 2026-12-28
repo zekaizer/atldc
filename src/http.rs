@@ -112,6 +112,30 @@ impl<'a> Client<'a> {
         self.named(self.ask(|| self.send(&url))?, name)
     }
 
+    /// All of a list that the server gives in parts, each with some of it in `name`.
+    pub fn all(&self, path: &[&str], query: &[(&str, &str)], name: &str) -> Result<Vec<Value>, Failure> {
+        let (start, size) = match self.product {
+            Product::Jira => ("startAt", "maxResults"),
+            Product::Confluence => ("start", "limit"),
+        };
+        let mut all = Vec::new();
+        let mut next = 0;
+        loop {
+            let mut part = self.get(path, &[query, &[(start, &next.to_string())]].concat(), name)?;
+            if let Value::Array(found) = part[name].take() {
+                all.extend(found);
+            }
+            let is_last = match self.product {
+                Product::Jira => part["isLast"] != false,
+                Product::Confluence => part["_links"]["next"].is_null(),
+            };
+            if is_last {
+                return Ok(all);
+            }
+            next += part[size].as_u64().unwrap_or(1).max(1);
+        }
+    }
+
     /// As `get`, for a question that is a POST with `body`. It must be one that changes nothing on the server.
     pub fn question(&self, path: &[&str], body: &Value, name: &str) -> Result<Value, Failure> {
         let (url, body) = (self.url(path), body.to_string());

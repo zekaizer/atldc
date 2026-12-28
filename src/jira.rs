@@ -98,6 +98,66 @@ const FIRST: [&str; 11] = [
     "labels",
 ];
 
+/// The fields that a new issue of the type `kind` can have.
+pub fn new_fields(client: &Client<'_>, project: &str, kind: &str) -> Result<Value, Failure> {
+    let path = ["rest", "api", "2", "issue", "createmeta", project, "issuetypes"];
+    let kinds = client.all(&path, &[], "values")?;
+    let Some(found) = kinds.iter().find(|known| known["name"] == kind) else {
+        let names: Vec<_> = kinds.iter().map(|known| text(&known["name"])).collect();
+        let message = format!("project {project} has no issue type {kind:?} for you; it has: {}", names.join(", "));
+        return Err(Failure::new(Failure::NOT_FOUND, message));
+    };
+    client.all(&[&path[..], &[&text(&found["id"])]].concat(), &[], "values").map(Value::Array)
+}
+
+/// Fields of a new issue that `issue create` has an option for.
+const WITH_OPTION: [(&str, &str); 4] =
+    [("project", "--project"), ("issuetype", "--type"), ("summary", "--title"), ("description", "--body-file")];
+/// More values of a field than this are only counted.
+const MOST_VALUES: usize = 20;
+
+pub fn new_fields_text(client: &Client<'_>, project: &str, kind: &str, found: &Value) -> String {
+    let fields = found.as_array().map_or(&[][..], Vec::as_slice);
+    let mut rows: Vec<_> = fields
+        .iter()
+        .map(|field| {
+            // Jira does not say that it takes the user for the reporter.
+            let has_default = field["hasDefaultValue"] == true || field["fieldId"] == "reporter";
+            let needed = match (field["required"] == true, has_default) {
+                (true, false) => (0, "yes"),
+                (true, true) => (1, "has default"),
+                (false, _) => (2, "no"),
+            };
+            (needed, text(&field["fieldId"]), field)
+        })
+        .collect();
+    rows.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+    let mut out = format!("{} fields of a new {kind} in project {project} on server {}\n", rows.len(), client.server);
+    out += "NEEDED | ID | TYPE | NAME | VALUES\n";
+    for ((_, needed), id, field) in rows {
+        let schema = &field["schema"];
+        let items = schema["items"].as_str().map_or(String::new(), |items| format!(" of {}", one_line(items)));
+        let values = match WITH_OPTION.iter().find(|(known, _)| *known == id) {
+            Some((_, option)) => format!("given with {option}"),
+            None => values(&field["allowedValues"]).unwrap_or_else(|| "-".to_owned()),
+        };
+        out += &format!("{needed} | {id} | {}{items} | {} | {values}\n", text(&schema["type"]), text(&field["name"]));
+    }
+    out
+}
+
+/// The values that a field allows. `None` if it does not say.
+fn values(allowed: &Value) -> Option<String> {
+    let all = allowed.as_array().filter(|all| !all.is_empty())?;
+    let shown = all.iter().take(MOST_VALUES).map(|value| {
+        let shown = plain(value).unwrap_or_default();
+        values(&value["children"]).map_or(shown.clone(), |children| format!("{shown} ({children})"))
+    });
+    let shown = shown.collect::<Vec<_>>().join(", ");
+    let more = all.len().saturating_sub(MOST_VALUES);
+    Some(if more == 0 { shown } else { format!("{shown}, and {more} more in --json") })
+}
+
 fn text(value: &Value) -> String {
     one_line(value.as_str().unwrap_or_default())
 }
