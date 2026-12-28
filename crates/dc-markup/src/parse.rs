@@ -14,7 +14,7 @@ use comrak::{Anchorizer, Arena, Options, ResolvedReference, parse_document};
 use quick_xml::escape::{resolve_html5_entity, unescape_with};
 use quick_xml::events::attributes::Attributes;
 
-use crate::model::{Align, Block, Cell, Inline, Kind, Source, Style, Target, Task, is_user, pixels, plain};
+use crate::model::{Align, Block, Cell, Inline, Kind, Source, Style, Target, Task, pixels, plain};
 use crate::raster::has_image_ending;
 use crate::svg::{Cut, Drawing, Start, cut, is_hash, is_in_stem, percent_decoded};
 use crate::theme::Images;
@@ -110,11 +110,11 @@ pub fn parse_with(
     let source = keep_text(&mark_mentions(&source, &sign), &mark);
     let arena = Arena::new();
     let mut options = options();
-    let mention = |link: BrokenLinkReference<'_>| {
-        let name = user(link.original.strip_prefix('~')?.strip_prefix(&sign)?)?;
-        Some(ResolvedReference::new(format!("{sign}{name}"), ""))
+    let to_user = |link: BrokenLinkReference<'_>| {
+        let label = format!("{}]", link.original.replace(&sign, ""));
+        Some(ResolvedReference::new(format!("{sign}{}", user(mention(&label)?)), ""))
     };
-    options.parse.broken_link_callback = Some(Arc::new(mention));
+    options.parse.broken_link_callback = Some(Arc::new(to_user));
     let root = parse_document(&arena, &source, &options);
     if depth(root) > LEVELS {
         return too_deep();
@@ -187,34 +187,72 @@ fn free_sign(source: &str) -> String {
     "\u{fdd0}".repeat(longest + 1)
 }
 
-/// Puts `sign` into each mention, and between it and what the parser would take together with it: the label of another link
-/// before or behind it, and the colon of a definition. A bracket behind a backslash gets none: next to a mark, the sign
-/// would keep it from being one.
+/// Puts `sign` between a mention and what the parser would take together with it: the label of another link before or
+/// behind it, and the colon of a definition. A bracket behind a backslash starts none.
+///
+/// The parser takes no label with a bracket in it, so such a bracket gets a backslash behind two signs. `clean` takes it
+/// out. Before a target the label is the text of a link.
 fn mark_mentions(source: &str, sign: &str) -> String {
     let (mut text, mut done) = (String::new(), 0);
-    let is_escaped = |at: usize| source[..at].bytes().rev().take_while(|b| *b == b'\\').count() % 2 == 1;
-    for (start, _) in source.match_indices("[~").filter(|(at, _)| !is_escaped(*at)) {
-        let rest = &source[start + 2..];
-        let Some((label, behind)) = rest.find(['[', ']', '\n']).map(|end| rest.split_at(end)) else { continue };
-        let Some(behind) = behind.strip_prefix(']').filter(|_| user(label).is_some()) else { continue };
+    for (start, _) in source.match_indices("[~").filter(|(at, _)| !is_escaped(source, *at)) {
+        let Some(label) = mention(&source[start + 1..]) else { continue };
+        let end = start + "[]".len() + label.len();
+        if source[end..].starts_with('(') {
+            continue;
+        }
         let is_behind_label = done < start && source[..start].ends_with(']');
-        text.extend([&source[done..start], if is_behind_label { sign } else { "" }, "[~", sign]);
-        done = source.len() - behind.len();
-        text += &source[start + 2..done];
-        text += if behind.starts_with(['[', ':']) { sign } else { "" };
+        text.extend([&source[done..start], if is_behind_label { sign } else { "" }, "["]);
+        let mut from = 0;
+        for (at, _) in label.match_indices(['[', ']']).filter(|(at, _)| !is_escaped(label, *at)) {
+            text.extend([&label[from..at], sign, sign, "\\"]);
+            from = at;
+        }
+        text.extend([&label[from..], "]"]);
+        done = end;
+        text += if source[done..].starts_with(['[', ':']) { sign } else { "" };
     }
     text + &source[done..]
 }
 
-/// The name in the label `~name` of a link, if that is a mention.
-fn user(label: &str) -> Option<String> {
+fn is_escaped(text: &str, at: usize) -> bool {
+    text[..at].bytes().rev().take_while(|b| *b == b'\\').count() % 2 == 1
+}
+
+/// The label at the start of `text`, which is behind a bracket, if it is meant as a mention. It can have pairs of brackets
+/// in it, but no link, note or mention.
+fn mention(text: &str) -> Option<&str> {
+    let first = text.strip_prefix('~')?.chars().next()?;
+    if first.is_whitespace() || matches!(first, '~' | ']') {
+        return None;
+    }
+    let (mut depth, mut is_escaped) = (0, false);
+    for (at, c) in text.char_indices() {
+        let rest = &text[at + c.len_utf8()..];
+        match c {
+            _ if is_escaped => is_escaped = false,
+            '\\' => is_escaped = true,
+            '[' if rest.starts_with(['~', '^']) => return None,
+            '[' => depth += 1,
+            ']' if depth == 0 => return Some(&text[..at]),
+            ']' if rest.starts_with(['(', '[']) => return None,
+            ']' => depth -= 1,
+            // The paragraph ends here.
+            '\n' if rest.trim_start_matches([' ', '\t', '>']).starts_with('\n') => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The name in the label of a mention.
+fn user(label: &str) -> String {
     let mut name = String::new();
-    let mut chars = label.chars().peekable();
+    let mut chars = label["~".len()..].chars().peekable();
     while let Some(c) = chars.next() {
         let escaped = if c == '\\' { chars.next_if(char::is_ascii_punctuation) } else { None };
         name.push(escaped.unwrap_or(c));
     }
-    is_user(&name).then_some(name)
+    name.lines().map(str::trim).collect::<Vec<_>>().join(" ")
 }
 
 fn svg_starts(source: &str) -> Vec<Start> {
@@ -857,7 +895,19 @@ impl Parser<'_> {
         for (i, line) in text.split('\n').enumerate() {
             content.apart |= i > 0;
             let starts = content.apart || content.line.is_empty();
-            self.text(if starts { line.trim_start_matches([' ', '\t']) } else { line }, content);
+            let mut rest = if starts { line.trim_start_matches([' ', '\t']) } else { line };
+            // The parser finds no labels in a block of HTML.
+            let mut from = 0;
+            while let Some(start) = rest[from..].find("[~").map(|at| from + at) {
+                let Some(label) = mention(&rest[start + 1..]).filter(|_| !is_escaped(rest, start)) else {
+                    from = start + 1;
+                    continue;
+                };
+                self.text(&rest[..start], content);
+                content.push(Inline::Mention(user(&self.clean(label))));
+                (rest, from) = (&rest[start + "[]".len() + label.len()..], 0);
+            }
+            self.text(rest, content);
         }
     }
 
@@ -1175,7 +1225,7 @@ impl Parser<'_> {
                     found.extend(content);
                 }
                 Inline::Mention(name) => {
-                    self.lost.add("link in a link");
+                    self.lost.add("mention in a link");
                     found.push(Inline::Text(format!("[~{name}]")));
                 }
                 Inline::Styled(style, line) => found.push(Inline::Styled(style, self.unlinked(line))),
@@ -1453,7 +1503,7 @@ impl Parser<'_> {
         for _ in text.chars().filter(|c| bad(*c)) {
             self.lost.add("control character");
         }
-        text.replace(bad, "").replace(&self.sign, "")
+        text.replace(bad, "").replace(&format!("{0}{0}\\", self.sign), "").replace(&self.sign, "")
     }
 }
 

@@ -7,7 +7,7 @@ use std::mem::take;
 
 use quick_xml::escape::{escape as escape_xml, resolve_html5_entity};
 
-use crate::model::{Align, Style, is_user, pixels};
+use crate::model::{Align, Style, pixels};
 use crate::origin::{Origin, Span};
 use crate::parse::{SCHEMES, element, size, slugs};
 
@@ -928,14 +928,12 @@ fn is_note(rest: &[char]) -> bool {
     rest.first() == Some(&'^') && digits > 0 && rest.get(digits + 1) == Some(&']')
 }
 
-/// Whether what follows a `[` makes it a mention. The mark `_` after the text can be a part of the name.
+/// Whether what follows a `[` can make it a mention, be the name one that a user can have or not. What is after the text
+/// can be a part of the name.
 fn is_mention(rest: &[char], after: Option<char>) -> bool {
-    let Some((&'~', rest)) = rest.split_first() else { return false };
-    let name: String = rest.iter().take_while(|c| !matches!(c, '[' | ']')).collect();
-    match rest.get(name.chars().count()) {
-        Some(c) => *c == ']' && is_user(&name),
-        None => after == Some('_') && is_user(&format!("{name}_")),
-    }
+    let Some((&'~', name)) = rest.split_first() else { return false };
+    let first = name.first().copied().or(after);
+    first.is_some_and(|c| !c.is_whitespace() && !matches!(c, '~' | ']')) && (name.contains(&']') || after.is_some())
 }
 
 /// Whether what follows a `]` is the target of a link. `goes_on` is whether something is after the text.

@@ -285,7 +285,7 @@
     "name": "mention-with-a-key",
     "markdown": "[~userkey:2c92] [~userkey:] [~user:key]",
     "storage": "<p><ac:link><ri:user ri:userkey=\"2c92\" /></ac:link> [~userkey:] <ac:link><ri:user ri:username=\"user:key\" /></ac:link></p>",
-    "lost": ""
+    "lost": "mention userkey:"
   },
   {
     "name": "mention-in-code",
@@ -307,14 +307,20 @@
   },
   {
     "name": "mention-with-an-escape",
-    "markdown": "[~kim\\_lee] [~kim\\*lee]",
-    "storage": "<p><ac:link><ri:user ri:username=\"kim_lee\" /></ac:link> [~kim*lee]</p>",
+    "markdown": "[~kim\\_lee] [~kim ] [~Kim\nLee]",
+    "storage": "<p><ac:link><ri:user ri:username=\"kim_lee\" /></ac:link> <ac:link><ri:user ri:username=\"kim\" /></ac:link> <ac:link><ri:user ri:username=\"Kim Lee\" /></ac:link></p>",
     "lost": ""
   },
   {
+    "name": "mention-with-a-name-that-none-can-have",
+    "markdown": "[~Kim Lee [ACME]] [~R&D Kim]\n\n[~Kim \"KJ\" Lee] [~D\\kim] **[~a*b]** [~a|b] [~kim\\*lee]",
+    "storage": "<p>[~Kim Lee [ACME]] [~R&amp;D Kim]</p><p>[~Kim &quot;KJ&quot; Lee] [~D\\kim] <strong>[~a*b]</strong> [~a|b] [~kim*lee]</p>",
+    "lost": "mention D\\kim, mention Kim \"KJ\" Lee, mention Kim Lee [ACME], mention R&D Kim, mention a*b, mention a|b, mention kim*lee"
+  },
+  {
     "name": "no-mentions",
-    "markdown": "[~] [~ kim] [~kim ] [a][~kim ] [~a|b] [~a<b] [~kim&amp;lee] [~~a~~] [^~a] [~kim](https://a.b)",
-    "storage": "<p>[~] [~ kim] [~kim ] [a][~kim ] [~a|b] [~a&lt;b] [~kim&amp;lee] [<del>a</del>] [^~a] <a href=\"https://a.b\">~kim</a></p>",
+    "markdown": "[~] [~ kim] [a][~ kim] [~~a~~] [^~a] [~kim](https://a.b) [~kim [a](https://a.b)] \\[~R&D Kim] `[~R&D Kim]` [~kim",
+    "storage": "<p>[~] [~ kim] [a][~ kim] [<del>a</del>] [^~a] <a href=\"https://a.b\">~kim</a> [~kim <a href=\"https://a.b\">a</a>] [~R&amp;D Kim] <code>[~R&amp;D Kim]</code> [~kim</p>",
     "lost": ""
   },
   {
@@ -333,13 +339,19 @@
     "name": "mention-with-the-form-of-an-image",
     "markdown": "![~kim] [a ![~kim]](https://a.b) ![a [~kim]](https://a.b/c.png)",
     "storage": "<p>!<ac:link><ri:user ri:username=\"kim\" /></ac:link> <a href=\"https://a.b\">a ![~kim]</a> <ac:image ac:alt=\"a [~kim]\"><ri:url ri:value=\"https://a.b/c.png\" /></ac:image></p>",
-    "lost": "link in a link"
+    "lost": "mention in a link"
   },
   {
     "name": "mentions-in-blocks",
     "markdown": "## [~kim]\n\n- [ ] [~kim] a\n\n> [!note] [~kim] b\n> c\n\n| [~kim] |\n| --- |\n| [~lee]: d |",
     "storage": "<h2><ac:link><ri:user ri:username=\"kim\" /></ac:link></h2><ac:task-list><ac:task><ac:task-id>1</ac:task-id><ac:task-status>incomplete</ac:task-status><ac:task-body><ac:link><ri:user ri:username=\"kim\" /></ac:link> a</ac:task-body></ac:task></ac:task-list><ac:structured-macro ac:name=\"info\"><ac:rich-text-body><p><strong><ac:link><ri:user ri:username=\"kim\" /></ac:link> b</strong></p><p>c</p></ac:rich-text-body></ac:structured-macro><table><thead><tr><th><ac:link><ri:user ri:username=\"kim\" /></ac:link></th></tr></thead><tbody><tr><td><ac:link><ri:user ri:username=\"lee\" /></ac:link>: d</td></tr></tbody></table>",
     "lost": ""
+  },
+  {
+    "name": "mentions-in-html",
+    "markdown": "<div>[~kim] <code>[~lee]</code></div>\n\n<details><summary>Owner [~kim]</summary>\n\n[~lee]\n\n</details>\n\n> [!expand] By **[~kim]**\n> a",
+    "storage": "<p><ac:link><ri:user ri:username=\"kim\" /></ac:link> <code>[~lee]</code></p><ac:structured-macro ac:name=\"expand\"><ac:parameter ac:name=\"title\">Owner [~kim]</ac:parameter><ac:rich-text-body><p><ac:link><ri:user ri:username=\"lee\" /></ac:link></p></ac:rich-text-body></ac:structured-macro><ac:structured-macro ac:name=\"expand\"><ac:parameter ac:name=\"title\">By [~kim]</ac:parameter><ac:rich-text-body><p>a</p></ac:rich-text-body></ac:structured-macro>",
+    "lost": "<div>, mention in a title (2), title formatting"
   },
   {
     "name": "read-emoticon",

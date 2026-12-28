@@ -2,14 +2,14 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use dc_markup::{Converted, Files, Image, Macros, USER_KEY, Users, storage_to_markdown};
+use dc_markup::{Converted, Files, Image, Macros, USER_KEY, Users, is_user, storage_to_markdown};
 use percent_encoding::percent_decode_str;
 use serde_json::{Value, json};
 use url::Url;
 
 use crate::change::{self, Attachment, Contents, Old};
 use crate::http::{Client, Failure, Request, below};
-use crate::jira::{MOST_USERS, no_mention, one_line, quote};
+use crate::jira::{MOST_USERS, cannot_mention, no_mention, one_line, quote};
 use crate::parts::Long;
 use crate::save::{self, Text};
 use crate::servers::Selected;
@@ -734,7 +734,7 @@ pub fn refuse_unknown_users<'a>(
     users: impl IntoIterator<Item = &'a String>,
 ) -> Result<(), Failure> {
     for name in users {
-        if let Some(key) = name.strip_prefix(USER_KEY) {
+        if let Some(key) = name.strip_prefix(USER_KEY).filter(|_| is_user(name)) {
             let found = client.get(&["rest", "api", "user"], &[("key", key)], "username");
             if found.is_err_and(|failure| failure.status == Some(404)) {
                 let (server, no_mention) = (client.server, no_mention(name));
@@ -744,12 +744,13 @@ pub fn refuse_unknown_users<'a>(
             }
             continue;
         }
-        client.get(&["rest", "api", "user"], &[("username", name)], "username").map_err(|failure| {
+        let found = client.get(&["rest", "api", "user"], &[("username", name)], "username").map_err(|failure| {
             if failure.status != Some(404) {
                 return failure.and("nothing was sent");
             }
-            // No mention has a quote or a backslash in its name, so the name cannot end the text in the query.
-            let query = [("cql", &*format!("user.fullname ~ \"{name}\"")), ("limit", MOST_USERS)];
+            // These could end the text in the query, and the search does not look at signs.
+            let words = name.replace(['"', '\\'], " ");
+            let query = [("cql", &*format!("user.fullname ~ \"{words}\"")), ("limit", MOST_USERS)];
             // The refusal holds without those that match, so it does not depend on the search. Atlassian does not
             // document that one for Confluence Data Center.
             let found = client.get(&["rest", "api", "search"], &query, "results").unwrap_or_default();
@@ -759,6 +760,10 @@ pub fn refuse_unknown_users<'a>(
             let (server, no_mention) = (client.server, no_mention(name));
             Failure::refused(format!("server {server} has no user {name:?}{found}; {no_mention}; nothing was sent"))
         })?;
+        if !is_user(name) {
+            let (problem, key) = (cannot_mention(name), text(&found["userKey"]));
+            return Err(Failure::refused(format!("{problem}; [~{USER_KEY}{key}] does; nothing was sent")));
+        }
     }
     Ok(())
 }

@@ -45,6 +45,9 @@ documentation of CQL for Data Center does not name this field.
    does not have. It names up to ten that match, so that `[~Kim Lee]` gives the user name of somebody whose display name
    is known. A mention of nobody looks right to the one who sends it, so without the question nobody would notice.
    On Confluence, a search that fails leaves only the list out, and the refusal stays the answer.
+   This holds for every name in `[~…]`, also for one like `Kim [ACME]` or `R&D Kim`: a display name can have signs that
+   no mention can have. `preview` names such a name as simplified. If a user really has it, `write` refuses it too, and
+   on Confluence gives the form with the key.
 7. **A user whom the replaced text mentions already is not asked for**, so that a text with somebody who left can be
    changed. A key that this text lacks is asked for, as Confluence 9.2 takes a key that nobody has too. As `read` gives
    a key where the server does not give the name, `write` refuses it only if the answer is that there is no such user.
@@ -62,7 +65,9 @@ documentation of CQL for Data Center does not name this field.
 - A page with 12 mentions costs up to 12 more requests to read, and up to 12 to change if the new text has a mention by
   name. Each user who is new there costs one more. Without a mention by name a change costs none.
 - Signs that a name can have on Jira but that are marks in Markdown, such as `*`, `<` or a backtick, make no mention.
-  On Jira such a mention is read as `@name` and stays a loss.
+  On Jira such a mention is read as `@name` and stays a loss, and one that is written is refused.
+- In the title of an `expand` or of a panel on Jira a mention is text, which the servers do not take for one. That is
+  named as simplified.
 - On Confluence, a link to a user with a text of its own is a loss too. As a mention it would show the name, as Jira
   does in any case.
 - A user can exist and still not be told: one who left, or who may not see the page or issue. atldc does not check

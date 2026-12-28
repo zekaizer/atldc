@@ -27,7 +27,7 @@ use std::fmt;
 
 pub use attached::attached_names;
 pub use keep::{Changed, Stored, change_storage};
-pub use model::USER_KEY;
+pub use model::{USER_KEY, is_user};
 pub use raster::has_image_ending;
 pub use read::storage_to_markdown;
 pub use source::{CodeBlock, source, with_source};
@@ -80,7 +80,7 @@ pub struct Body {
     /// The macros of `Macros` that the text has.
     pub macros: BTreeSet<String>,
     /// What the mentions of the text have between `[~` and `]`: the name of a user, or `userkey:` and the key of one that
-    /// Confluence knows no name of.
+    /// Confluence knows no name of. In a `Body` one can have a name that `is_user` says no to. Then it is only text there.
     pub users: BTreeSet<String>,
 }
 

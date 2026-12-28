@@ -5,7 +5,7 @@ use std::mem::take;
 use std::rc::Rc;
 use std::slice::from_ref;
 
-use crate::model::{Align, Block, Cell, Inline, Kind, Source, Style, Target, Task, USER_KEY, plain};
+use crate::model::{Align, Block, Cell, Inline, Kind, Source, Style, Target, Task, USER_KEY, is_user, mentions, plain};
 use crate::parse::parse;
 use crate::read::without_anchors;
 use crate::theme::Css;
@@ -170,7 +170,10 @@ impl<'a> Writer<'a> {
         // `expand` hides its body, so a title there would not show.
         let in_body = formatted && kind != Kind::Expand;
         if formatted && !in_body {
-            self.lost.add("title formatting");
+            (0..mentions(title)).for_each(|_| self.lost.add("mention in a title"));
+            if !title.iter().all(|inline| matches!(inline, Inline::Text(_) | Inline::Mention(_))) {
+                self.lost.add("title formatting");
+            }
             add_notes(title, &mut self.unplaced);
         }
         self.element(&format!("ac:structured-macro ac:name=\"{}\"", kind.macro_name()), |w| {
@@ -311,6 +314,11 @@ impl<'a> Writer<'a> {
                     });
                 }
                 Inline::Anchor(name) => self.anchor(name),
+                Inline::Mention(name) if !is_user(name) => {
+                    self.users.insert(name.clone());
+                    self.lost.add(&format!("mention {name}"));
+                    self.escaped(&format!("[~{name}]"));
+                }
                 Inline::Mention(name) => {
                     self.users.insert(name.clone());
                     let (attribute, value) =

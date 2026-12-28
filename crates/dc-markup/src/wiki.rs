@@ -6,7 +6,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::mem;
 
-use crate::model::{Block, Cell, Inline, Kind, Source, Style, Target, lines, plain, tasks};
+use crate::model::{Block, Cell, Inline, Kind, Source, Style, Target, is_user, lines, mentions, plain, tasks};
 use crate::parse::parse;
 use crate::theme::Colour;
 use crate::{Body, Draw, Image, Lost, Theme, wiki_read};
@@ -304,7 +304,8 @@ impl<'a> Writer<'a> {
             }
             return self.quote(body);
         }
-        if title.iter().any(|inline| !matches!(inline, Inline::Text(_))) {
+        (0..mentions(&title)).for_each(|_| self.lost.add("mention in a title"));
+        if title.iter().any(|inline| !matches!(inline, Inline::Text(_) | Inline::Mention(_))) {
             self.lost.add("title format");
         }
         let title = self.line(&[Inline::Text(plain(&title))], Place::Title);
@@ -435,6 +436,11 @@ impl<'a> Writer<'a> {
                 Inline::Link { to, title, content } => self.link(to, title, content, within, pieces),
                 Inline::Image { from, alt, title, width } => self.image(from, alt, title, *width, within, pieces),
                 Inline::Anchor(name) => pieces.push(tag(format!("{{anchor:{}}}", anchor(name)))),
+                Inline::Mention(name) if !is_user(name) => {
+                    self.users.insert(name.clone());
+                    self.lost.add(&format!("mention {name}"));
+                    pieces.extend(characters(&format!("[~{name}]"), within));
+                }
                 Inline::Mention(name) => {
                     self.users.insert(name.clone());
                     pieces.push(Piece { what: What::Mention(format!("[~{name}]")), within });

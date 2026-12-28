@@ -162,6 +162,12 @@
     "lost": ""
   },
   {
+    "name": "mention-with-a-name-that-none-can-have",
+    "markdown": "[~Kim Lee [ACME]] [~a|b] [~{code}]",
+    "wiki": "\\[\\~Kim Lee \\[ACME]] \\[\\~a|b] \\[~\\{code}]",
+    "lost": "mention Kim Lee [ACME], mention a|b, mention {code}"
+  },
+  {
     "name": "mentions-in-blocks",
     "markdown": "## [~kim]\n\n- [~kim] a\n\n| [~kim] |\n| --- |\n| b |",
     "wiki": "h2. [~kim]\n\n* [~kim] a\n\n|| [~kim] ||\n| b |",

@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use dc_markup::{Image, wiki_to_markdown};
+use dc_markup::{Image, is_user, wiki_to_markdown};
 use serde_json::{Map, Value, json};
 use url::Url;
 
@@ -750,6 +750,9 @@ pub fn refuse_unknown_users<'a>(
             let failure = if failure.code == Failure::REFUSED { failure.and(&no_mention(name)) } else { failure };
             failure.and("nothing was sent")
         })?;
+        if !is_user(name) {
+            return Err(Failure::refused(format!("{}; nothing was sent", cannot_mention(name))));
+        }
     }
     Ok(())
 }
@@ -757,6 +760,11 @@ pub fn refuse_unknown_users<'a>(
 /// How to keep the text of a mention that is refused.
 pub fn no_mention(name: &str) -> String {
     format!("\\[~{name}] mentions nobody and stays text")
+}
+
+/// Of a user that the server has, for whose name `is_user` says no.
+pub fn cannot_mention(name: &str) -> String {
+    format!("[~{name}] cannot mention the user {name:?}, as the name has a sign that no mention can have")
 }
 
 /// A refusal of a user names at most this many that match.

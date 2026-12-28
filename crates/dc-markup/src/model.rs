@@ -112,7 +112,7 @@ pub enum Inline {
     },
     /// A place that a link of the same text can go to.
     Anchor(String),
-    /// Of the user with this name, for which `is_user` says yes. It is never in a link.
+    /// Of the user with this name, if `is_user` says yes to it. Any other name was meant as one. It is never in a link.
     Mention(String),
     Footnote {
         number: usize,
@@ -156,7 +156,7 @@ pub enum Style {
 /// Starts the name of a mention that has the key of the user in place of the name, as Confluence stores it.
 pub const USER_KEY: &str = "userkey:";
 
-/// Whether `[~name]` can be a mention. A name with one of these signs is none in Markdown or in Jira.
+/// Whether `[~name]` can be a mention. One with another name is text, as Markdown or Jira would not take it for one.
 pub fn is_user(name: &str) -> bool {
     let is_sign = |c: char| c.is_control() || "[]{}|^#\\<>&\"`*!~".contains(c);
     !matches!(name, "" | USER_KEY) && name.trim() == name && !name.contains(is_sign)
@@ -206,6 +206,15 @@ pub fn plain(line: &[Inline]) -> String {
         Inline::Anchor(_) | Inline::Footnote { .. } => String::new(),
     });
     text.collect()
+}
+
+/// How many mentions a line has.
+pub fn mentions(line: &[Inline]) -> usize {
+    let count = |inline: &Inline| match inline {
+        Inline::Styled(_, line) | Inline::Link { content: line, .. } => mentions(line),
+        inline => usize::from(matches!(inline, Inline::Mention(_))),
+    };
+    line.iter().map(count).sum()
 }
 
 /// How many tasks are in the blocks.

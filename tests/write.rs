@@ -1591,15 +1591,64 @@ fn a_mention_of_nobody_is_refused_without_those_that_match() {
     }
 }
 
-/// A quote or a backslash could end the text in the query, and no mention has one.
+/// A quote or a backslash could end the text in the query. The search does not look at signs.
 #[test]
 fn a_name_cannot_change_the_search() {
-    let body = file("operators", "[~Lee' OR (type = page)] and [~Lee\" OR type = page] and [~Lee\\\\]\n");
-    let server = with_users(no_user);
-    let out = run("operators", &lab(&server), &[&["write"], &PAGE_COMMENT[..], &[&body]].concat());
-    failed(&out, 2, &["has no user \"Lee' OR (type = page)\""]);
-    let searches: Vec<_> = server.lines().into_iter().filter(|line| line.contains("/rest/api/search")).collect();
-    assert_eq!(searches, [format!("GET {}", search_for("Lee%27+OR+%28type+%3D+page%29"))]);
+    for (name, shown, words) in [
+        ("Lee' OR (type = page)", "Lee' OR (type = page)", "Lee%27+OR+%28type+%3D+page%29"),
+        ("Lee\" OR type = page", "Lee\\\" OR type = page", "Lee++OR+type+%3D+page"),
+        ("Lee\\\\", "Lee\\\\", "Lee+"),
+    ] {
+        let body = file("operators", format!("[~{name}]\n"));
+        let server = with_users(no_user);
+        let out = run("operators", &lab(&server), &[&["write"], &PAGE_COMMENT[..], &[&body]].concat());
+        failed(&out, 2, &[&format!("has no user \"{shown}\"")]);
+        let searches: Vec<_> = server.lines().into_iter().filter(|line| line.contains("/rest/api/search")).collect();
+        assert_eq!(searches, [format!("GET {}", search_for(words))]);
+    }
+}
+
+/// The display name can have signs that the user name cannot.
+#[test]
+fn a_name_that_no_mention_can_have_is_refused() {
+    let body = file("signs", "Ask [~Kim [ACME]] first\n");
+    for args in TEXTS {
+        let server = attaching(|path| {
+            let kim = json!({"type": "known", "username": "kim", "name": "kim", "displayName": "Kim [ACME]"});
+            if path == search_for("Kim+%5BACME%5D") {
+                return Some(ok(json!({"results": [{"user": kim}]})));
+            }
+            let is_search = path.contains("/user/search?username=Kim+%5BACME%5D");
+            path.contains("/user?username=").then(no_user).or(is_search.then(|| ok(json!([kim]))))
+        });
+        let call = |grade| run("signs", &lab(&server), &[&[grade], args, &[&body]].concat());
+        let preview = call("preview");
+        done(&preview);
+        says(&preview.stdout, &["simplified: mention Kim [ACME]"], &[]);
+        assert_eq!(server.lines(), [""; 0]);
+        let matching = "no user \"Kim [ACME]\"; users that match: Kim [ACME] (kim); \\[~Kim [ACME]]";
+        failed(&call("write"), 2, &[matching, "; nothing was sent\n"]);
+        assert_eq!(changes(&server), [""; 0]);
+    }
+}
+
+#[test]
+fn a_user_whose_name_no_mention_can_have_is_refused() {
+    let body = file("sign-user", "Ask [~a*b] first\n");
+    for args in TEXTS {
+        let server = attaching(|path| {
+            let found =
+                json!({"type": "known", "username": "a*b", "name": "a*b", "userKey": "2c92", "displayName": "A"});
+            path.contains("/user?username=a*b").then(|| ok(found))
+        });
+        let out = run("sign-user", &lab(&server), &[&["write"], args, &[&body]].concat());
+        let end = if args[0] == "page" { "; [~userkey:2c92] does" } else { "" };
+        let message = format!(
+            "[~a*b] cannot mention the user \"a*b\", as the name has a sign that no mention can have{end}; nothing was sent\n"
+        );
+        failed(&out, 2, &[&message]);
+        assert_eq!(changes(&server), [""; 0]);
+    }
 }
 
 /// `read` gives a key where Confluence does not give the name of the user, so that is no reason to refuse it.
