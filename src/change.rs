@@ -12,7 +12,7 @@ use crate::cli::{Change, ChangeIssue, ChangePage, Replace};
 use crate::http::{Client, Failure, Method, Request};
 use crate::parts::Output;
 use crate::servers::Selected;
-use crate::{confluence, fields, jira, mermaid, pages, theme};
+use crate::{attachments, confluence, fields, jira, mermaid, pages, theme};
 
 /// A body on the server that a command replaces, or deletes with all that has it.
 pub struct Old {
@@ -88,7 +88,7 @@ fn unshown(old: &str, new: &str, contents: impl Fn() -> Result<Contents, Failure
     Ok(gone.into_iter().filter(|name| unused.iter().any(|image| image.name == *name)).collect())
 }
 
-const UNCHANGED: &str = "nothing was changed";
+pub const UNCHANGED: &str = "nothing was changed";
 
 /// Sends the change if `sends` is set. Else shows what would be sent, and connects only to look at what exists.
 pub fn run<'a>(
@@ -182,6 +182,11 @@ pub fn run<'a>(
             let key = jira::key(issue)?;
             printer.steps(&fields::edit(connected()?, &key, entries)?)
         }
+        Change::Issue(ChangeIssue::Attach { issue, file, .. }) => {
+            let key = jira::key(issue)?;
+            let files = attachments::read(file)?;
+            printer.steps(&attachments::to_issue(connected()?, &key, files)?)
+        }
         Change::Issue(ChangeIssue::Delete { issue, body_hash, .. }) => {
             let key = jira::key(issue)?;
             let (found, old) = jira::old_issue(connected()?, &key)?;
@@ -264,6 +269,11 @@ pub fn run<'a>(
         Change::Page(ChangePage::Label { page, labels, .. }) => {
             let page = confluence::page(page, base)?;
             printer.steps(&pages::label(connected()?, &page, labels)?)
+        }
+        Change::Page(ChangePage::Attach { page, file, new_version, .. }) => {
+            let page = confluence::page(page, base)?;
+            let files = attachments::read(file)?;
+            printer.steps(&attachments::to_page(connected()?, &page, files, *new_version)?)
         }
         Change::Page(ChangePage::Delete { page, body_hash, .. }) => {
             let page = confluence::page(page, base)?;

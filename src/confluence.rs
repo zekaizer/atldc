@@ -210,16 +210,20 @@ pub fn attachments_text(client: &Client<'_>, page: &Value, attached: &[Value]) -
     Long { what: "list of attachments", head: page_line(client, page), body: out, markdown: false }
 }
 
+/// The attachment `name` of the page. The server finds a name in any case.
+pub fn attachment(client: &Client<'_>, page: &str, name: &str) -> Result<Option<Value>, Failure> {
+    let path = ["rest", "api", "content", page, "child", "attachment"];
+    let mut found = client.get(&path, &[("filename", name), ("expand", "version")], "results")?;
+    Ok(found["results"].get_mut(0).map(Value::take))
+}
+
 /// Writes the attachment `name` of the page to `file` as it is.
 pub fn save_attachment(client: &Client<'_>, page: &Page, name: &str, file: &Path) -> Result<String, Failure> {
     let page = page_id(Some(client), page)?;
-    let path = ["rest", "api", "content", &page, "child", "attachment"];
-    let found = client.get(&path, &[("filename", name), ("expand", "version")], "results")?;
-    let Some(found) = found["results"].get(0) else {
+    let Some(found) = attachment(client, &page, name)? else {
         let message = format!("page {page} has no attachment {name:?}; read page attachments lists what it has");
         return Err(Failure::new(Failure::NOT_FOUND, message));
     };
-    // The server finds a name in any case.
     let name = found["title"].as_str().unwrap_or(name);
     let size = found["extensions"]["fileSize"].as_u64().unwrap_or_default();
     let (url, name) = (attachment_file(client, &page, name), one_line(name));
@@ -493,6 +497,12 @@ pub fn find_page(client: &Client<'_>, page: &Page, expand: &str) -> Result<Value
 /// What a change calls the page.
 pub fn name(page: &Value) -> String {
     format!("{} {}", text(&page["type"]), id_and_title(page))
+}
+
+/// The id of the page and what a message calls it, for a change that leaves its body alone.
+pub fn named(client: &Client<'_>, page: &Page) -> Result<(String, String), Failure> {
+    let found = find_page(client, page, "space")?;
+    Ok((text(&found["id"]), name(&found)))
 }
 
 /// The page as it is, for a change of it.

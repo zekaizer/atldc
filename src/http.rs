@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use dc_markup::Image;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
-use serde::Serialize;
-use serde_json::Value;
+use serde::{Serialize, Serializer};
+use serde_json::{Value, json};
 use ureq::tls::{PemItem, RootCerts, TlsConfig, parse_pem};
 use ureq::typestate::WithBody;
 use ureq::{Agent, Body, RequestBuilder, Timeout, http::Response};
@@ -72,9 +72,12 @@ pub enum Method {
 pub struct Request {
     pub method: Method,
     pub url: Url,
-    /// Null for a DELETE, which has none.
+    /// Null for a DELETE, which has none, and for a file.
     #[serde(skip_serializing_if = "Value::is_null")]
     pub body: Value,
+    /// What a POST attaches, in place of a body.
+    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "name_and_size")]
+    file: Option<Image>,
     /// Says if an answer, which is null if it is empty, names what was changed.
     #[serde(skip)]
     names: fn(&Value) -> bool,
@@ -82,7 +85,7 @@ pub struct Request {
 
 impl Request {
     pub fn post(url: Url, body: Value) -> Self {
-        Self { method: Method::Post, url, body, names: has_id }
+        Self { method: Method::Post, url, body, file: None, names: has_id }
     }
 
     /// A POST that makes nothing with an id, so that `is_done` has to know its answer.
@@ -90,13 +93,22 @@ impl Request {
         Self { names: is_done, ..Self::post(url, body) }
     }
 
+    /// Attaches `file` to what has its attachments at `url`, or as a new version to the attachment that is there.
+    pub fn attach(url: Url, file: Image) -> Self {
+        Self { file: Some(file), ..Self::post(url, Value::Null) }
+    }
+
     pub fn put(url: Url, body: Value) -> Self {
-        Self { method: Method::Put, url, body, names: |made| made.is_null() || has_id(made) }
+        Self { method: Method::Put, url, body, file: None, names: |made| made.is_null() || has_id(made) }
     }
 
     pub fn delete(url: Url) -> Self {
-        Self { method: Method::Delete, url, body: Value::Null, names: Value::is_null }
+        Self { method: Method::Delete, url, body: Value::Null, file: None, names: Value::is_null }
     }
+}
+
+fn name_and_size<S: Serializer>(file: &Option<Image>, to: S) -> Result<S::Ok, S::Error> {
+    file.as_ref().map(|file| json!({"name": file.name, "bytes": file.content.len()})).serialize(to)
 }
 
 /// Talks to one product on one server, with the token of that pair.
@@ -258,6 +270,9 @@ impl<'a> Client<'a> {
 
     /// Makes the change. The answer is null if the server has nothing to say about it.
     pub fn send(&self, request: &Request) -> Result<Value, Failure> {
+        if let Some(file) = &request.file {
+            return self.attach(&request.url, file);
+        }
         let (url, body) = (request.url.as_str(), request.body.to_string());
         let with_body = |request: RequestBuilder<WithBody>| {
             self.signed(request.content_type("application/json")).send(body.as_bytes())
@@ -281,8 +296,8 @@ impl<'a> Client<'a> {
             let request = while_it_moves(self.agent.post(url.as_str())).header("X-Atlassian-Token", "no-check");
             self.signed(request.content_type(format!("multipart/form-data; boundary={boundary}"))).send(&body)
         };
-        // Jira gives a list, and Confluence one in `results`.
-        self.change(request, |made| made.is_array() || made["results"].is_array())
+        // Jira gives a list, Confluence one in `results`, or the attachment itself if it has a new version.
+        self.change(request, |made| made.is_array() || made["results"].is_array() || has_id(made))
     }
 
     /// Asks who the user is before the first change: a server that ignores the token could let anyone write. Nothing is

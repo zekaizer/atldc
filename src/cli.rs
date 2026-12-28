@@ -55,6 +55,8 @@ Commands:
                                      Move it to another status. issue show lists those that it can go to
   atldc <preview|write> issue edit <ISSUE> [--set <FIELD=VALUE>]... [--add <FIELD=VALUE>]... [--remove <FIELD=VALUE>]...
                                      Change fields other than the description: title, assignee, labels, versions, ...
+  atldc <preview|write> issue attach <ISSUE> <FILE>...
+                                     Attach files as they are
   atldc <preview|write> issue delete <ISSUE> --body-hash <HASH>
                                      With its comments and attachments, for good
   atldc <preview|write> issue delete-comment <ISSUE> <COMMENT> --body-hash <HASH>
@@ -70,6 +72,9 @@ Commands:
                                      Below another page of the same space. The pages below it move along
   atldc <preview|write> page label <PAGE> [--add <LABEL>]... [--remove <LABEL>]...
                                      Several labels at once: --add a,b
+  atldc <preview|write> page attach <PAGE> <FILE>... [--new-version]
+                                     Attach files as they are. If the page has a file of that name, it is refused without
+                                     --new-version, which keeps the old one as an earlier version
   atldc <preview|write> page delete <PAGE> --body-hash <HASH>
                                      To the trash of its space
   atldc <preview|write> page delete-comment <PAGE> <COMMENT> --body-hash <HASH>
@@ -384,6 +389,16 @@ pub enum ChangeIssue {
         #[command(flatten)]
         common: Common,
     },
+    /// Attach files as they are
+    Attach {
+        /// Issue key or URL
+        issue: String,
+        /// The files
+        #[arg(required = true)]
+        file: Vec<PathBuf>,
+        #[command(flatten)]
+        common: Common,
+    },
     /// Delete an issue with its comments and attachments, for good
     Delete {
         /// Issue key or URL
@@ -519,6 +534,19 @@ pub enum ChangePage {
         page: String,
         #[command(flatten)]
         labels: Labels,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Attach files as they are
+    Attach {
+        /// Page id or URL
+        page: String,
+        /// The files
+        #[arg(required = true)]
+        file: Vec<PathBuf>,
+        /// Give what the page has under the name of a file a new version
+        #[arg(long)]
+        new_version: bool,
         #[command(flatten)]
         common: Common,
     },
@@ -673,6 +701,7 @@ impl Change {
                 | ChangeIssue::Update { issue, common, .. }
                 | ChangeIssue::Transition { issue, common, .. }
                 | ChangeIssue::Edit { issue, common, .. }
+                | ChangeIssue::Attach { issue, common, .. }
                 | ChangeIssue::UpdateComment { issue, common, .. },
             ) => (false, (Product::Jira, Some(issue), common)),
             Change::Issue(
@@ -689,6 +718,7 @@ impl Change {
                 | ChangePage::Rename { page, common, .. }
                 | ChangePage::Move { page, common, .. }
                 | ChangePage::Label { page, common, .. }
+                | ChangePage::Attach { page, common, .. }
                 | ChangePage::UpdateComment { page, common, .. },
             ) => (false, (Product::Confluence, Some(page), common)),
             Change::Page(
@@ -718,7 +748,7 @@ mod tests {
     fn help_lists_every_command_with_its_options() {
         let mut all = Vec::new();
         leaves(&Cli::command(), "atldc", &mut all);
-        assert_eq!(all.len(), 51);
+        assert_eq!(all.len(), 55);
         for (path, command) in all {
             let shown = path
                 .replace("atldc preview ", "atldc <preview|write> ")

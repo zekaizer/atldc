@@ -1,0 +1,112 @@
+//! Files that are attached to an issue or a page as they are.
+
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use dc_markup::Image;
+use serde_json::Value;
+
+use crate::change::{Steps, UNCHANGED};
+use crate::confluence::{self, Page};
+use crate::http::{Client, Failure, Request, below};
+use crate::jira;
+
+/// Reads the files, each under the name that it has without its folder.
+pub fn read(paths: &[PathBuf]) -> Result<Vec<Image>, Failure> {
+    paths.iter().map(|path| read_one(path)).collect()
+}
+
+fn read_one(path: &Path) -> Result<Image, Failure> {
+    let unread = |e| Failure::refused(format!("cannot read {path:?}: {e}; {UNCHANGED}"));
+    // A pipe has no name for the server, and a device no end.
+    if !path.metadata().map_err(unread)?.is_file() {
+        return Err(Failure::refused(format!("{path:?} is no file; {UNCHANGED}")));
+    }
+    // Jira ends a name at `";` and drops the spaces around it.
+    let is_kept = |name: &&str| !name.contains(|c: char| c.is_control() || c == '"') && name.trim_matches(' ') == *name;
+    let Some(name) = path.file_name().and_then(|name| name.to_str()).filter(is_kept) else {
+        return Err(Failure::refused(format!(
+            "a server may change the name of {path:?}; rename it, without quotes, control characters and spaces at its \
+             ends, and in UTF-8; {UNCHANGED}"
+        )));
+    };
+    // The servers choose the kind by the name then.
+    let media_type = "application/octet-stream";
+    Ok(Image { name: name.to_owned(), media_type, content: fs::read(path).map_err(unread)? })
+}
+
+/// Attaches the files to the issue `key`.
+pub fn to_issue(client: &Client<'_>, key: &str, files: Vec<Image>) -> Result<Steps, Failure> {
+    let rules = client.get(&["rest", "api", "2", "attachment", "meta"], &[], "enabled")?;
+    if rules["enabled"] == false {
+        return Err(Failure::refused(format!("server {} takes no attachments; {UNCHANGED}", client.server)));
+    }
+    // Jira answers a file above this with a 404, or not at all.
+    let most = rules["uploadLimit"].as_u64().unwrap_or(u64::MAX);
+    let large = files.iter().filter(|file| file.content.len() as u64 > most);
+    let large: Vec<_> = large.map(|file| format!("{} has {}", file.name, file.content.len())).collect();
+    if !large.is_empty() {
+        let (server, large) = (client.server, large.join(", "));
+        return Err(Failure::refused(format!(
+            "server {server} takes no file of more than {most} bytes: {large}; {UNCHANGED}"
+        )));
+    }
+    let issue = jira::attached(client, key)?;
+    let step = |file: Image| {
+        let has_name = |known: &&&Value| known["filename"] == file.name.as_str();
+        let note = match jira::by_age(&issue).iter().filter(has_name).count() {
+            0 => String::new(),
+            1 => ", beside 1 other with this name".to_owned(),
+            others => format!(", beside {others} others with this name"),
+        };
+        let line = format!("Attachment {}: - -> {} bytes{note}\n", file.name, file.content.len());
+        (line, Request::attach(jira::attachments_url(client.base, key), file))
+    };
+    let steps = files.into_iter().map(step).collect();
+    Ok(Steps { name: jira::name(&issue), url: client.url(&["browse", key]), steps })
+}
+
+/// Attaches the files to the page. With `new_version` a file that it has under the same name gets another version.
+pub fn to_page(client: &Client<'_>, page: &Page, files: Vec<Image>, new_version: bool) -> Result<Steps, Failure> {
+    let mut names = HashSet::new();
+    // Confluence finds a name in any case.
+    if let Some(twice) = files.iter().find(|file| !names.insert(file.name.to_lowercase())) {
+        let name = &twice.name;
+        return Err(Failure::refused(format!("two of the files have the name {name}; {UNCHANGED}")));
+    }
+    let (id, name) = confluence::named(client, page)?;
+    let (mut steps, mut taken) = (Vec::new(), Vec::new());
+    for file in files {
+        let url = confluence::attachments_url(client.base, &id);
+        let Some(old) = confluence::attachment(client, &id, &file.name)? else {
+            let line = format!("Attachment {}: - -> {} bytes\n", file.name, file.content.len());
+            steps.push((line, Request::attach(url, file)));
+            continue;
+        };
+        let known = jira::text(&old["title"]);
+        if !new_version {
+            taken.push(known);
+            continue;
+        }
+        if old["title"] != file.name.as_str() {
+            let given = &file.name;
+            return Err(Failure::refused(format!(
+                "{name} has {given} already, but the name is {known} there; rename the file; {UNCHANGED}"
+            )));
+        }
+        let number = old["version"]["number"].as_u64().unwrap_or_default();
+        let (before, now) = (&old["extensions"]["fileSize"], file.content.len());
+        let line =
+            format!("Attachment {known}: {before} bytes, version {number} -> {now} bytes, version {}\n", number + 1);
+        steps.push((line, Request::attach(below(&url, &[&jira::text(&old["id"]), "data"]), file)));
+    }
+    if !taken.is_empty() {
+        return Err(Failure::refused(format!(
+            "{name} has {} already; --new-version replaces such a file and keeps the old one as an earlier version; \
+             {UNCHANGED}",
+            taken.join(" and ")
+        )));
+    }
+    Ok(Steps { name, url: confluence::page_link(client, &id), steps })
+}

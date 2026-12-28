@@ -47,6 +47,11 @@ Measured with Jira 9.12 and Confluence 7.19 and 9.2:
   goes for a page that is to be below itself.
 - Confluence keeps the body of a page if a change of the title or parent has none.
 - Confluence makes two labels of one with a space, and makes capitals small.
+- Both choose the type of an attached file by its name if the request says `application/octet-stream`. Jira then shows
+  an image with a preview. A name without an ending gets `text/html` in Jira, which serves it as a download.
+- Jira says how large a file may be. It answers one that is a byte larger with a 404, and closes the connection while a
+  much larger one is sent.
+- Jira ends the name of a file at a `"` before a `;`, and drops the spaces around it.
 
 ## Decision
 
@@ -66,6 +71,8 @@ Measured with Jira 9.12 and Confluence 7.19 and 9.2:
    the server stores it. One with a space is refused, and a comma separates several, as in the value of a field.
 7. **`issue attach` and `page attach` send files as they are.** A page has one file of each name, so another one is
    refused without `--new-version`, which keeps the old one as an earlier version. An issue can have several.
+   All files are read before the first is sent. A file that is too large for Jira is refused, and so is a name that
+   the server would change.
 8. **`preview` asks the server** and shows each change as `old -> new`.
 9. **`read page history` lists the versions of a page, and `read page show --version` shows an old one**, without a hash.
    No command restores it: its saved text goes back with `page update`, which asks for the hash of the present body as

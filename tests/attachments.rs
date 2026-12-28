@@ -5,6 +5,8 @@ mod common;
 
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::{Value, json};
 
@@ -146,4 +148,248 @@ fn an_attachment_that_an_issue_does_not_have_is_refused_with_those_that_it_has()
     }
     assert_eq!(server.lines().len(), 1);
     assert!(!home.join("a.log").exists());
+}
+
+/// Takes files for the issue PROJ-1 and the page 123, and up to 21 MB for a file of the issue. `special` can answer in its
+/// place: it gets the method and the path, and how many files came before.
+fn taking(special: impl Fn(&str, usize) -> Option<Reply> + Send + 'static) -> Server {
+    let taken = AtomicUsize::new(0);
+    let page_file = |name: &str| {
+        let version = json!({"number": 3, "when": "2026-12-25", "by": {"username": "kim", "displayName": "Kim"}});
+        json!({"id": "att9", "title": name, "extensions": {"mediaType": "text/plain", "fileSize": 70}, "version": version})
+    };
+    let usual = move |line: &str| match line {
+        "GET /rest/api/2/myself" => ok(json!({"name": "kim"})),
+        "GET /rest/api/user/current" => ok(json!({"type": "known", "username": "kim"})),
+        "GET /rest/api/2/attachment/meta" => ok(json!({"enabled": true, "uploadLimit": 21_000_000})),
+        "GET /rest/api/2/issue/PROJ-1?fields=summary%2Cattachment" => {
+            ok(json!({"key": "PROJ-1", "fields": {"summary": "Login fails", "attachment": files()}}))
+        }
+        "POST /rest/api/2/issue/PROJ-1/attachments" => ok(json!([{"id": "200"}])),
+        "GET /rest/api/content/123?expand=space" => ok(json!({"id": "123", "type": "page", "title": "Notes"})),
+        // In any case, as Confluence finds it.
+        "GET /rest/api/content/123/child/attachment?filename=old.txt&expand=version"
+        | "GET /rest/api/content/123/child/attachment?filename=OLD.txt&expand=version" => {
+            ok(json!({"results": [page_file("old.txt")]}))
+        }
+        line if line.starts_with("GET /rest/api/content/123/child/attachment?") => ok(json!({"results": []})),
+        "POST /rest/api/content/123/child/attachment" => ok(json!({"results": [page_file("new.txt")]})),
+        "POST /rest/api/content/123/child/attachment/att9/data" => ok(page_file("old.txt")),
+        _ => status(404, json!({"message": "Not in this test"})),
+    };
+    Server::by_line(move |line, _| {
+        let before = if line.starts_with("POST ") { taken.fetch_add(1, Ordering::Relaxed) } else { 0 };
+        special(line, before).unwrap_or_else(|| usual(line))
+    })
+}
+
+/// The path and the name of each file that was sent, and what it has. A file goes in a request of its own.
+#[track_caller]
+fn sent(server: &Server) -> Vec<(String, String, Vec<u8>)> {
+    let requests = server.requests.lock().expect("requests");
+    let posts = requests.iter().filter(|request| !request.line.starts_with("GET "));
+    let one = |request: &common::Request| {
+        let head = request.head.to_ascii_lowercase();
+        assert!(head.contains("\r\nx-atlassian-token: no-check\r\n"), "{head}");
+        let boundary = head.split_once("multipart/form-data; boundary=").expect("boundary").1.lines().next();
+        let boundary = boundary.expect("boundary");
+        let start = format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"");
+        let rest = request.body.strip_prefix(start.as_bytes()).expect("start of the part");
+        let content = rest.strip_suffix(format!("\r\n--{boundary}--\r\n").as_bytes()).expect("end of the part");
+        // The server chooses the kind by the name then.
+        let kind = b"\"\r\nContent-Type: application/octet-stream\r\n\r\n";
+        let end = content.windows(kind.len()).position(|part| part == kind).expect("kind of the part");
+        let name = String::from_utf8(content[..end].to_vec()).expect("name");
+        let path = request.line.strip_prefix("POST ").expect("POST").to_owned();
+        (path, name, content[end + kind.len()..].to_vec())
+    };
+    posts.map(one).collect()
+}
+
+const TO_ISSUE: &str = "/rest/api/2/issue/PROJ-1/attachments";
+const TO_PAGE: &str = "/rest/api/content/123/child/attachment";
+
+fn attach(name: &str, server: &Server, grade: &str, what: &str, options: &[&str]) -> Out {
+    let target = if what == "issue" { "PROJ-1" } else { "123" };
+    run(name, &lab(server), &[&[grade, what, "attach", target], options].concat())
+}
+
+#[test]
+fn files_are_attached_to_an_issue_as_they_are() {
+    let home = clean("to-issue");
+    fs::create_dir(home.join("새 폴더")).expect("folder");
+    fs::write(home.join("새 폴더/보고 1%22.pdf"), CONTENT).expect("file");
+    fs::write(home.join("a.log"), b"").expect("file");
+    let given = ["새 폴더/보고 1%22.pdf", "a.log"];
+    let changes = "Attachment 보고 1%22.pdf: - -> 12 bytes\n\
+                   Attachment a.log: - -> 0 bytes, beside 2 others with this name\n";
+    let server = taking(|_, _| None);
+    let out = attach("to-issue", &server, "preview", "issue", &given);
+    done(&out);
+    assert!(out.stdout.starts_with("Preview: nothing was changed. "), "{}", out.stdout);
+    assert!(out.stdout.ends_with(&format!("\n\nChange of issue PROJ-1 Login fails\n{changes}")), "{}", out.stdout);
+    assert_eq!(sent(&server), []);
+
+    let out = attach("to-issue", &server, "write", "issue", &given);
+    done(&out);
+    let head = format!("Changed issue PROJ-1 Login fails\n{}/browse/PROJ-1 (server lab)\n", server.url);
+    assert_eq!(out.stdout, format!("{head}{changes}"));
+    let expected = [("보고 1%22.pdf", CONTENT), ("a.log", b"")];
+    assert_eq!(sent(&server), expected.map(|(name, bytes)| (TO_ISSUE.to_owned(), name.to_owned(), bytes.to_vec())));
+}
+
+#[test]
+fn json_names_the_files_with_their_size() {
+    let home = clean("attach-json");
+    fs::write(home.join("a.pdf"), CONTENT).expect("file");
+    let server = taking(|_, _| None);
+    let url = format!("{}{TO_ISSUE}", server.url);
+    let request = json!({"method": "POST", "url": url, "file": {"name": "a.pdf", "bytes": 12}});
+    let preview = json_of(&attach("attach-json", &server, "preview", "issue", &["a.pdf", "--json"]));
+    assert_eq!(preview, json!({"server": "lab", "requests": [request]}));
+    let written = json_of(&attach("attach-json", &server, "write", "issue", &["a.pdf", "--json"]));
+    let changed = ["Attachment a.pdf: - -> 12 bytes"];
+    assert_eq!(written, json!({"server": "lab", "changed": changed, "responses": [[{"id": "200"}]]}));
+}
+
+#[test]
+fn a_file_of_a_page_gets_a_new_version_only_on_demand() {
+    let home = clean("to-page");
+    for name in ["old.txt", "new.txt", "OLD.txt"] {
+        fs::write(home.join(name), name).expect("file");
+    }
+    let to_page = |grade: &str, options: &[&str]| {
+        let server = taking(|_, _| None);
+        (attach("to-page", &server, grade, "page", options), server)
+    };
+    for (options, words) in [
+        (
+            &["new.txt", "old.txt"][..],
+            &["page 123 Notes has old.txt already", "--new-version", "nothing was changed"][..],
+        ),
+        (&["OLD.txt"], &["has old.txt already"]),
+        // Confluence takes these for one name.
+        (&["OLD.txt", "--new-version"], &["OLD.txt", "the name is old.txt there", "nothing was changed"]),
+        (&["old.txt", "OLD.txt", "--new-version"], &["two of the files", "OLD.txt"]),
+        (&["new.txt", "./new.txt"], &["two of the files", "new.txt"]),
+    ] {
+        for grade in ["preview", "write"] {
+            let (out, server) = to_page(grade, options);
+            failed(&out, 2, words);
+            assert_eq!(sent(&server), [], "{options:?}");
+        }
+    }
+    let changes = "Attachment new.txt: - -> 7 bytes\nAttachment old.txt: 70 bytes, version 3 -> 7 bytes, version 4\n";
+    let options = ["new.txt", "old.txt", "--new-version"];
+    let (out, server) = to_page("preview", &options);
+    done(&out);
+    assert!(out.stdout.ends_with(&format!("\n\nChange of page 123 Notes\n{changes}")), "{}", out.stdout);
+    assert_eq!(sent(&server), []);
+
+    let (out, server) = to_page("write", &options);
+    done(&out);
+    let head = format!("Changed page 123 Notes\n{}/pages/viewpage.action?pageId=123 (server lab)\n", server.url);
+    assert_eq!(out.stdout, format!("{head}{changes}"));
+    let version = format!("{TO_PAGE}/att9/data");
+    let expected = [(TO_PAGE, "new.txt"), (&version, "old.txt")];
+    assert_eq!(sent(&server), expected.map(|(path, name)| (path.to_owned(), name.to_owned(), name.into())));
+}
+
+#[test]
+fn files_are_attached_to_pages_only() {
+    let home = clean("no-page");
+    fs::write(home.join("a.txt"), "a").expect("file");
+    let server = taking(|line, _| {
+        let comment = json!({"id": "123", "type": "comment", "title": "Re: Notes"});
+        (line == "GET /rest/api/content/123?expand=space").then(|| ok(comment.clone()))
+    });
+    failed(&attach("no-page", &server, "write", "page", &["a.txt"]), 4, &["123 is no page; its type is comment"]);
+    assert_eq!(sent(&server), []);
+}
+
+#[test]
+fn a_failure_names_what_is_attached_and_what_is_not() {
+    let home = clean("middle");
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        fs::write(home.join(name), "x").expect("file");
+    }
+    let changed = "changed: Attachment a.txt: - -> 1 bytes; not changed: ";
+    let left = "Attachment b.txt: - -> 1 bytes, Attachment c.txt: - -> 1 bytes";
+    let maybe = "may have been changed all the same: Attachment b.txt: - -> 1 bytes; ";
+    for what in ["issue", "page"] {
+        for (code, reply, expected) in [
+            (4, status(403, json!({"message": "No"})), format!("; {changed}{left}")),
+            (1, status(400, json!({"message": "Same file name"})), format!("Same file name; {changed}{left}")),
+            (1, status(500, json!({"message": "Disk"})), format!("{maybe}{changed}Attachment c.txt: - -> 1 bytes")),
+            (1, status(0, Value::Null), format!("{maybe}{changed}Attachment c.txt: - -> 1 bytes")),
+            (1, ok(json!({"message": "Log in"})), format!("{maybe}{changed}Attachment c.txt: - -> 1 bytes")),
+        ] {
+            let reply = Mutex::new(Some(reply));
+            let server = taking(move |_, before| if before == 1 { reply.lock().expect("reply").take() } else { None });
+            let out = attach("middle", &server, "write", what, &["a.txt", "b.txt", "c.txt"]);
+            failed(&out, code, &[&expected]);
+            assert_eq!(server.lines().iter().filter(|line| line.starts_with("POST ")).count(), 2, "{expected}");
+        }
+    }
+}
+
+#[test]
+fn what_is_no_file_with_a_name_is_refused_before_a_request() {
+    let home = clean("no-file");
+    fs::create_dir_all(home.join("folder")).expect("folder");
+    let odd = ["a\"; x=\"b.txt", "a\nb.txt", " a.txt", "a.txt "];
+    for name in odd.iter().chain(&["good.txt"]) {
+        fs::write(home.join(name), "x").expect("file");
+    }
+    let server = taking(|_, _| None);
+    let missing = ["gone.txt", "good.txt/"].map(|name| (name, "cannot read"));
+    let none = ["folder", "folder/", ".", "..", "/dev/null"].map(|name| (name, "is no file"));
+    let odd = odd.map(|name| (name, "rename it"));
+    for (name, problem) in missing.into_iter().chain(none).chain(odd) {
+        for (grade, what) in [("preview", "issue"), ("write", "issue"), ("write", "page")] {
+            let out = attach("no-file", &server, grade, what, &["good.txt", name]);
+            failed(&out, 2, &[problem, "nothing was changed"]);
+        }
+    }
+    failed(&attach("no-file", &server, "write", "issue", &["good.txt", ""]), 2, &["<FILE>..."]);
+    assert_eq!(server.lines(), [""; 0]);
+}
+
+#[test]
+fn a_file_that_jira_does_not_take_is_refused_before_the_first_is_sent() {
+    let home = clean("limit");
+    fs::write(home.join("small.bin"), b"12345").expect("file");
+    fs::write(home.join("large.bin"), b"123456").expect("file");
+    for (meta, words) in [
+        (
+            json!({"enabled": true, "uploadLimit": 5}),
+            &["more than 5 bytes", "large.bin has 6", "nothing was changed"][..],
+        ),
+        (json!({"enabled": false}), &["server lab", "no attachments", "nothing was changed"]),
+    ] {
+        for grade in ["preview", "write"] {
+            let meta = meta.clone();
+            let server = taking(move |line, _| line.ends_with("/attachment/meta").then(|| ok(meta.clone())));
+            failed(&attach("limit", &server, grade, "issue", &["small.bin", "large.bin"]), 2, words);
+            assert_eq!(sent(&server), []);
+        }
+    }
+    let meta = json!({"enabled": true, "uploadLimit": 5});
+    let server = taking(move |line, _| line.ends_with("/attachment/meta").then(|| ok(meta.clone())));
+    done(&attach("limit", &server, "write", "issue", &["small.bin"]));
+}
+
+#[test]
+fn a_large_file_arrives_byte_by_byte() {
+    let home = clean("large");
+    // With the start of what atldc puts between the parts of a request.
+    let content: Vec<u8> = (0..20_000_000u32).map(|at| (at % 251) as u8).chain(*b"\r\n--atldc-0--\r\n").collect();
+    fs::write(home.join("large.bin"), &content).expect("file");
+    for (what, path) in [("issue", TO_ISSUE), ("page", TO_PAGE)] {
+        let server = taking(|_, _| None);
+        done(&attach("large", &server, "write", what, &["large.bin"]));
+        let all = sent(&server);
+        assert_eq!((all.len(), all[0].0.as_str(), all[0].1.as_str()), (1, path, "large.bin"));
+        assert!(all[0].2 == content, "{what}");
+    }
 }

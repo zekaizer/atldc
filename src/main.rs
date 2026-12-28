@@ -1,3 +1,4 @@
+mod attachments;
 mod change;
 mod cli;
 mod confluence;
