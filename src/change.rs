@@ -17,7 +17,7 @@ use crate::copy::{self, Copy};
 use crate::fields::Boards;
 use crate::http::{Client, Failure, Method, Request};
 use crate::parts::Output;
-use crate::servers::Selected;
+use crate::servers::{Access, Call, Selected};
 use crate::{attachments, confluence, fields, jira, links, mermaid, pages, theme, worklog};
 
 /// A body on the server that a command replaces, or deletes with all that has it.
@@ -103,19 +103,22 @@ pub fn unshown(old: &str, new: &str, contents: impl Fn() -> Result<Contents, Fai
 
 pub const UNCHANGED: &str = "nothing was changed";
 
-/// Sends the change if `sends` is set. Else shows what would be sent, and connects only to look at what exists.
+/// Sends the change if the call is more than a `Read`. Else shows what would be sent, and connects only to look at what
+/// exists.
 pub fn run<'a>(
     change: &Change,
+    call: &Call<'_>,
     server: &Selected<'a>,
     connect: impl FnOnce() -> Result<Client<'a>, String>,
-    sends: bool,
-    json: bool,
 ) -> Result<Output, Failure> {
     let base = server.base;
     let connection = LazyCell::new(connect);
     let connected = || connection.as_ref().map_err(|e| Failure::refused(e.clone()));
-    let client = if sends { Some(connected()?) } else { None };
-    let printer = Printer { server, client, json };
+    let client = match call.access {
+        Access::Read => None,
+        Access::Write | Access::Delete => Some(connected()?),
+    };
+    let printer = Printer { server, client, json: call.json };
     let to_storage: Convert<'_> =
         &|markdown, file, draw| markdown_to_storage(markdown, file, draw, server.confluence_macros, &theme::MARKUP);
     let to_wiki: Convert<'_> = &|markdown, file, draw| markdown_to_wiki(markdown, file, draw, &theme::MARKUP);

@@ -21,15 +21,21 @@ impl fmt::Display for Product {
     }
 }
 
+/// What a call does to the server. The config can refuse all but `Read`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Access {
+    Read,
+    Write,
+    Delete,
+}
+
 /// What decides the server of a call.
-pub struct Call {
+pub struct Call<'a> {
     pub product: Product,
     /// The issues or pages the call names, as typed: an id or a URL each.
-    pub targets: Vec<String>,
-    pub server: Option<String>,
-    pub writes: bool,
-    /// Set for a write that deletes.
-    pub deletes: bool,
+    pub targets: Vec<&'a String>,
+    pub server: Option<&'a String>,
+    pub access: Access,
     pub json: bool,
 }
 
@@ -119,7 +125,7 @@ impl Config {
 
     /// The one server the call can mean. Refuses instead of choosing: the same id can be another issue or page on
     /// another server.
-    pub fn select(&self, call: &Call) -> Result<Selected<'_>, String> {
+    pub fn select(&self, call: &Call<'_>) -> Result<Selected<'_>, String> {
         let product = call.product;
         let dir = self.path.parent().unwrap_or(Path::new(""));
         let all: Vec<Selected<'_>> = self
@@ -141,7 +147,7 @@ impl Config {
         let listed = names(&all);
 
         let mut left = all;
-        if let Some(server) = &call.server {
+        if let Some(server) = call.server {
             left.retain(|s| s.name == server);
             if left.is_empty() {
                 let problem = if self.servers.contains_key(server) { "has no" } else { "is not registered for" };
@@ -166,16 +172,18 @@ impl Config {
         }
 
         let selected = left.remove(0);
-        if call.writes && self.servers[selected.name].read_only {
-            let path = self.path.display();
-            return Err(format!("server {} is read_only in {path}; read and preview still work", selected.name));
+        let (name, path) = (selected.name, self.path.display());
+        let server = &self.servers[name];
+        match call.access {
+            Access::Write | Access::Delete if server.read_only => {
+                Err(format!("server {name} is read_only in {path}; read and preview still work"))
+            }
+            Access::Delete if !server.allow_delete => {
+                let rule = "write deletes only with allow_delete = true for the server";
+                Err(format!("{rule}, which server {name} does not have in {path}; preview still works"))
+            }
+            Access::Read | Access::Write | Access::Delete => Ok(selected),
         }
-        if call.deletes && !self.servers[selected.name].allow_delete {
-            let path = self.path.display();
-            let rule = "write deletes only with allow_delete = true for the server";
-            return Err(format!("{rule}, which server {} does not have in {path}; preview still works", selected.name));
-        }
-        Ok(selected)
     }
 
     /// The servers whose base URL holds `url`. More than one only if they have the same base URL.
