@@ -1,5 +1,6 @@
 //! What `preview` and `write` print for a change. `write` sends it first.
 
+use std::borrow::Borrow;
 use std::collections::BTreeSet;
 
 use dc_markup::{Body, Image};
@@ -55,6 +56,15 @@ fn preview(not_done: &str, server: &str, base: &Url) -> String {
     format!("Preview: nothing was {not_done}. The same command with write sends this to server {server} at {base}")
 }
 
+/// `failure` with what the requests before the one at `index` have `done`, and what is left. The one at `index` is in
+/// neither if it is not sure. `names` has a name for each request.
+fn stopped(failure: Failure, index: usize, done: &str, names: &[impl Borrow<str>]) -> Failure {
+    let left = &names[index + usize::from(failure.unsure)..];
+    let lists = [(done.to_owned(), &names[..index]), (format!("not {done}"), left)];
+    let lists = lists.into_iter().filter(|(_, names)| !names.is_empty());
+    lists.fold(failure, |failure, (what, names)| failure.and(&format!("{what}: {}", names.join(", "))))
+}
+
 pub struct Printer<'a> {
     pub server: &'a Selected<'a>,
     /// None for a preview.
@@ -80,15 +90,9 @@ impl Printer<'_> {
                     failure.code = if index == 0 { Failure::REFUSED } else { failure.code };
                     failure = failure.and("somebody else was faster; read it again");
                 }
-                let made: Vec<_> = steps[..index].iter().map(line).collect();
-                let left: Vec<_> = steps[index + usize::from(failure.unsure)..].iter().map(line).collect();
-                let unsure = format!("this may have been changed all the same: {}", line(&steps[index]));
-                [("changed", made), ("not changed", left)]
-                    .into_iter()
-                    .filter(|(_, lines)| !lines.is_empty())
-                    .fold(failure.if_unsure(&unsure), |failure, (what, lines)| {
-                        failure.and(&format!("{what}: {}", lines.join(", ")))
-                    })
+                let lines: Vec<_> = steps.iter().map(line).collect();
+                let unsure = format!("this may have been changed all the same: {}", lines[index]);
+                stopped(failure.if_unsure(&unsure), index, "changed", &lines)
             })?;
             answers.push(answer);
         }
@@ -222,14 +226,8 @@ impl Printer<'_> {
         for (index, request) in requests.iter().enumerate() {
             let Some(client) = self.client else { break };
             client.send(request).map_err(|failure| {
-                let left = &names[index + usize::from(failure.unsure)..];
-                let mut failure = failure.if_unsure(&format!("{} may have been deleted all the same", names[index]));
-                for (what, names) in [("deleted", &names[..index]), ("not deleted", left)] {
-                    if !names.is_empty() {
-                        failure = failure.and(&format!("{what}: {}", names.join(", ")));
-                    }
-                }
-                failure
+                let unsure = format!("{} may have been deleted all the same", names[index]);
+                stopped(failure.if_unsure(&unsure), index, "deleted", &names)
             })?;
         }
         let count = format!("{} unused image{} of {name}", names.len(), if names.len() == 1 { "" } else { "s" });
