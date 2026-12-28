@@ -716,13 +716,23 @@ pub fn refuse_unknown(client: &Client<'_>, server: &Selected<'_>, used: &BTreeSe
     Ok(())
 }
 
-/// Refuses if the server lacks one of the users that a body is to mention: it would take the body and tell nobody. A key
-/// comes from what the server gave, so it is not asked for.
+/// Refuses if the server lacks one of the users that a body is to mention: it would take the body and tell nobody. `read`
+/// gives a key where the server does not give the name, so for a key only the answer that nobody has it is a reason.
 pub fn refuse_unknown_users<'a>(
     client: &Client<'_>,
     users: impl IntoIterator<Item = &'a String>,
 ) -> Result<(), Failure> {
-    for name in users.into_iter().filter(|name| !name.starts_with(USER_KEY)) {
+    for name in users {
+        if let Some(key) = name.strip_prefix(USER_KEY) {
+            let found = client.get(&["rest", "api", "user"], &[("key", key)], "username");
+            if found.is_err_and(|failure| failure.status == Some(404)) {
+                let (server, no_mention) = (client.server, no_mention(name));
+                return Err(Failure::refused(format!(
+                    "server {server} has no user with the key {key:?}; {no_mention}; nothing was sent"
+                )));
+            }
+            continue;
+        }
         client.get(&["rest", "api", "user"], &[("username", name)], "username").map_err(|failure| {
             if failure.status != Some(404) {
                 return failure.and("nothing was sent");

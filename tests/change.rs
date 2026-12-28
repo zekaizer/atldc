@@ -526,7 +526,7 @@ fn known_user(question: &str) -> Reply {
     match question {
         "key=k1" | "username=lee" => ok(json!({"username": "lee", "userKey": "k1", "displayName": "Lee"})),
         "key=k2" | "username=park" => ok(json!({"username": "park", "userKey": "k2", "displayName": "Park"})),
-        "username=choi" => ok(json!({"username": "choi", "userKey": "k3", "displayName": "Choi"})),
+        "key=k3" | "username=choi" => ok(json!({"username": "choi", "userKey": "k3", "displayName": "Choi"})),
         _ => status(404, json!({"message": "No user"})),
     }
 }
@@ -563,6 +563,7 @@ fn a_mention_that_stays_keeps_its_key() {
             ("[~lee]", "[~userkey:k1]", "", String::new(), None),
             ("End", "[~lee]", "End", "<ac:link><ri:user ri:userkey=\"k1\" /></ac:link>".to_owned(), None),
             ("End", "End [~choi] [~choi]", "End", format!("End {choi} {choi}"), Some("username=choi")),
+            ("End", "[~userkey:k3]", "End", choi.replace("username=\"choi", "userkey=\"k3"), Some("key=k3")),
         ] {
             let (out, asked) = update_mentions("stays-user", &server, "write", command, &text.replace(from, to));
             done(&out);
@@ -573,6 +574,8 @@ fn a_mention_that_stays_keeps_its_key() {
         let (out, asked) = update_mentions("stays-user", &server, "write", command, &text.replace("End", "[~min]"));
         failed(&out, 2, &["no user \"min\"", "nothing was sent"]);
         assert_eq!(asked, ["key=k1", "key=k2", "username=min"]);
+        let (out, _) = update_mentions("stays-user", &server, "write", command, &text.replace("End", "[~userkey:k9]"));
+        failed(&out, 2, &["no user with the key \"k9\"", "nothing was sent"]);
         // A preview compares the users, but does not look for the new one.
         let (out, asked) = update_mentions("stays-user", &server, "preview", command, &text.replace("End", "[~min]"));
         done(&out);
@@ -592,6 +595,10 @@ fn a_text_with_the_keys_of_users_needs_no_names() {
             assert_eq!(sent(&server)["body"]["storage"]["value"], json!(MENTIONS.replacen(from, to, 1)));
             assert_eq!(asked, [""; 0]);
         }
+        // Only the key that the old text lacks. The server does not say that it is unknown.
+        let (out, asked) = update_mentions("keys", &server, "write", command, &text.replace("End", "[~userkey:k3]"));
+        done(&out);
+        assert_eq!(asked, ["key=k3"]);
         // Without the names nobody knows if this is one of the two.
         let changed = changes(&server).len();
         for grade in GRADES {

@@ -1602,17 +1602,42 @@ fn a_name_cannot_change_the_search() {
     assert_eq!(searches, [format!("GET {}", search_for("Lee%27+OR+%28type+%3D+page%29"))]);
 }
 
-/// `read` gives a key where Confluence has no name of the user, and only what it gave has one.
+/// `read` gives a key where Confluence does not give the name of the user, so that is no reason to refuse it.
 #[test]
 fn a_mention_by_key_is_sent_as_it_was_read() {
     let body = file("by-key", "[~userkey:2c92]\n");
+    let replies: [fn() -> Reply; 4] = [
+        || ok(json!({"username": "kim", "userKey": "2c92"})),
+        refusal,
+        || status(500, json!({"message": "Boom"})),
+        || ok(json!({"message": "Blocked"})),
+    ];
+    for reply in replies {
+        for args in &TEXTS[..2] {
+            let server = with_users(reply);
+            let out = run("by-key", &lab(&server), &[&["write"], *args, &[&body]].concat());
+            done(&out);
+            assert_eq!(asked_users(&server), ["?key=2c92"]);
+            let sent = sent_to(&server, "POST /rest/api/content")["body"].to_string();
+            assert!(sent.contains("<ri:user ri:userkey=\\\"2c92\\\" />"), "{sent}");
+        }
+    }
+}
+
+/// Such as one from another server, or with a slip.
+#[test]
+fn a_key_of_nobody_stops_the_write() {
+    let body = file("no-key", "[~userkey:2c92]\n");
     for args in &TEXTS[..2] {
         let server = with_users(no_user);
-        let out = run("by-key", &lab(&server), &[&["write"], *args, &[&body]].concat());
-        done(&out);
-        assert_eq!(asked_users(&server), [""; 0]);
-        let sent = sent_to(&server, "POST /rest/api/content")["body"].to_string();
-        assert!(sent.contains("<ri:user ri:userkey=\\\"2c92\\\" />"), "{sent}");
+        let out = run("no-key", &lab(&server), &[&["write"], *args, &[&body]].concat());
+        let message = "server lab has no user with the key \"2c92\"; \\[~userkey:2c92] mentions nobody and stays text; \
+            nothing was sent\n";
+        failed(&out, 2, &[message]);
+        assert_eq!(asked_users(&server), ["?key=2c92"], "a search by name finds no key");
+        assert_eq!(changes(&server), [""; 0]);
+        done(&run("no-key", &lab(&server), &[&["preview"], *args, &[&body]].concat()));
+        assert_eq!(asked_users(&server).len(), 1);
     }
 }
 

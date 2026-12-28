@@ -46,7 +46,8 @@ documentation of CQL for Data Center does not name this field.
    is known. A mention of nobody looks right to the one who sends it, so without the question nobody would notice.
    On Confluence, a search that fails leaves only the list out, and the refusal stays the answer.
 7. **A user whom the replaced text mentions already is not asked for**, so that a text with somebody who left can be
-   changed. Nor is a key, which only comes from what the server gave.
+   changed. A key that this text lacks is asked for, as Confluence 9.2 takes a key that nobody has too. As `read` gives
+   a key where the server does not give the name, `write` refuses it only if the answer is that there is no such user.
 8. **`preview` does not ask if a user exists**, as for macros. In a field, `issue edit` does, as for every value of a
    field.
 9. **An update of a page or of a comment on it compares users by their key**, as the old text has keys and the new one
