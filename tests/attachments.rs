@@ -346,7 +346,16 @@ fn a_failure_names_what_is_attached_and_what_is_not() {
 fn what_is_no_file_with_a_name_is_refused_before_a_request() {
     let home = clean("no-file");
     fs::create_dir_all(home.join("folder")).expect("folder");
-    let odd = ["a\"; x=\"b.txt", "a\nb.txt", " a.txt", "a.txt "];
+    let odd = [
+        "a\"; x=\"b.txt",
+        "a\nb.txt",
+        " a.txt",
+        "a.txt ",
+        // As a mail program can leave a name. The server decodes it, or answers 400 if it cannot.
+        "=?UTF-8?B?67O06rOg?=.txt",
+        "a =?utf-8?q?b=5Fc?= d.txt",
+        "=?x?y??=",
+    ];
     for name in odd.iter().chain(&["good.txt"]) {
         fs::write(home.join(name), "x").expect("file");
     }
@@ -362,6 +371,19 @@ fn what_is_no_file_with_a_name_is_refused_before_a_request() {
     }
     failed(&attach("no-file", &server, "write", "issue", &["good.txt", ""]), 2, &["<FILE>..."]);
     assert_eq!(server.lines(), [""; 0]);
+}
+
+/// Confluence 9.2 keeps these names.
+#[test]
+fn a_name_that_only_looks_encoded_is_taken() {
+    let home = clean("not-encoded");
+    let names = ["=?x.txt", "a=?UTF-8?Q?b?=.txt", "=?UTF-8?B?67O0", "a?=b.txt", "=?a?=.txt"];
+    for name in names {
+        fs::write(home.join(name), "x").expect("file");
+    }
+    let server = taking(|_, _| None);
+    done(&attach("not-encoded", &server, "write", "page", &names));
+    assert_eq!(sent(&server).into_iter().map(|(_, name, _)| name).collect::<Vec<_>>(), names);
 }
 
 #[test]

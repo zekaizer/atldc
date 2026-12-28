@@ -89,6 +89,8 @@ Measured with Jira 9.12 and Confluence 7.19 and 9.2:
 - Jira says how large a file may be. It answers one that is a byte larger with a 404, and closes the connection while a
   much larger one is sent.
 - Jira ends the name of a file at a `"` before a `;`, and drops the spaces around it.
+- A mail program can leave a name such as `=?UTF-8?B?67O06rOg?=.pdf`. Confluence 9.2 decodes such a word and drops what is
+  right after it, here `.pdf`, or answers 400 if it cannot.
 
 ## Decision
 

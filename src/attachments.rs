@@ -17,11 +17,18 @@ use crate::jira;
 pub const ANY_TYPE: &str = "application/octet-stream";
 
 /// Whether a server gives an attached file this name, and no part of it. Jira ends a name at `";` and drops the spaces
-/// around it. So does Confluence, which also drops what is before a `/`.
+/// around it. So does Confluence, which also drops what is before a `/` and decodes a word as in the header of a mail.
 pub fn is_kept(name: &str) -> bool {
     !name.is_empty()
         && !name.contains(|c: char| c.is_control() || matches!(c, '"' | '/'))
         && name.trim_matches(' ') == name
+        && !name.split(' ').any(is_encoded)
+}
+
+/// Whether `word` starts as `=?UTF-8?B?67O06rOg?=` does, with a charset, an encoding and a text.
+fn is_encoded(word: &str) -> bool {
+    let mut parts = word.strip_prefix("=?").into_iter().flat_map(|rest| rest.splitn(3, '?'));
+    parts.nth(2).is_some_and(|text| text.contains("?="))
 }
 
 /// `name` in the one form that all its forms have in common. An `é` can be one character, or two as in the names from macOS,
@@ -43,8 +50,8 @@ fn read_one(path: &Path) -> Result<Image, Failure> {
     }
     let Some(name) = path.file_name().and_then(|name| name.to_str()).filter(|name| is_kept(name)) else {
         return Err(Failure::refused(format!(
-            "a server may change the name of {path:?}; rename it, without quotes, control characters and spaces at its \
-             ends, and in UTF-8; {UNCHANGED}"
+            "a server may change the name of {path:?}; rename it, without quotes, control characters, spaces at its ends \
+             and words such as =?UTF-8?B?YQ==?=, and in UTF-8; {UNCHANGED}"
         )));
     };
     Ok(Image { name: name.to_owned(), media_type: ANY_TYPE.into(), content: fs::read(path).map_err(unread)? })
