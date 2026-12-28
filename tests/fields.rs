@@ -384,6 +384,10 @@ fn an_option_that_can_mean_two_things_is_refused() {
             "Summary takes no \"-\", which stands for an empty field; --set \"Summary=\" empties it\n",
         ),
         (&["--set", "Notes=-"], "--set \"Notes=\" empties it\n"),
+        (
+            &["--set", "Notes=<!-- later -->"],
+            "Notes takes no text of which the conversion leaves nothing; --set \"Notes=\" empties it\n",
+        ),
         (&["--add", "Labels=-"], "--set \"Labels=\" empties it\n"),
         (&["--add", "Watchers=-"], "Watchers takes no \"-\", which stands for an empty field\n"),
         (&["--set", "Labels=a, b,"], empty),

@@ -306,6 +306,9 @@ impl Form<'_> {
                 (_, given) if is_text(field) => {
                     let body = markdown_to_wiki(given, &|_| None, &|_| None, &theme::MARKUP);
                     let body = body.map_err(|e| Failure::refused(format!("cannot convert {name}: {e}")))?;
+                    if body.text.trim().is_empty() {
+                        return Err(takes_no(field, "text of which the conversion leaves nothing"));
+                    }
                     jira::refuse_unknown_users(self.client, &body.users)?;
                     change.lost = body.lost;
                     vec![(json!(body.text), one_line(&body.text))]
