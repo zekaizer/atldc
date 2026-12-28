@@ -715,15 +715,15 @@
   },
   {
     "name": "no-macros",
-    "markdown": "[macro] [macro a b] [macro ] \\[macro toc] \\[macro toc: a=1\\] `[macro toc]` [Macro toc] [macro toc](https://a.b) ![macro toc](https://a.b/c.png)\n\n    [macro toc]",
-    "storage": "<p>[macro] [macro a b] [macro ] [macro toc] [macro toc: a=1] <code>[macro toc]</code> [Macro toc] <a href=\"https://a.b\">macro toc</a> <ac:image ac:alt=\"macro toc\"><ri:url ri:value=\"https://a.b/c.png\" /></ac:image></p><ac:structured-macro ac:name=\"code\"><ac:parameter ac:name=\"language\">text</ac:parameter><ac:plain-text-body><![CDATA[[macro toc]]]></ac:plain-text-body></ac:structured-macro>",
+    "markdown": "[macro] [macro a b] [macro a b c=1] [macro a =1] [macro: toc] [macro ] \\[macro toc] \\[macro toc: a=1\\] `[macro toc]` [Macro toc] [macro toc](https://a.b) ![macro toc](https://a.b/c.png)\n\n    [macro toc]",
+    "storage": "<p>[macro] [macro a b] [macro a b c=1] [macro a =1] [macro: toc] [macro ] [macro toc] [macro toc: a=1] <code>[macro toc]</code> [Macro toc] <a href=\"https://a.b\">macro toc</a> <ac:image ac:alt=\"macro toc\"><ri:url ri:value=\"https://a.b/c.png\" /></ac:image></p><ac:structured-macro ac:name=\"code\"><ac:parameter ac:name=\"language\">text</ac:parameter><ac:plain-text-body><![CDATA[[macro toc]]]></ac:plain-text-body></ac:structured-macro>",
     "lost": ""
   },
   {
     "name": "macros-that-the-notation-cannot-have",
-    "markdown": "[macro a: b] [macro b:] [macro c: d=1, d=2] [macro d: a=`b`] [macro e: a=<b>] [macro f: [A](https://x.y/)] [macro g: a=[~kim]] [macro h: a=b\\] [macro i: a=b\\]c] [macro j: a](b) `[macro k: a](b)` [macro l: a](https://x.y/) [see [macro m: a](b) or [~kim]](https://x.y/)",
-    "storage": "<p>[macro a: b] [macro b:] [macro c: d=1, d=2] [macro d: a=<code>b</code>] [macro e: a=&lt;b&gt;] [macro f: <a href=\"https://x.y/\">A</a>] [macro g: a=<ac:link><ri:user ri:username=\"kim\" /></ac:link>] [macro h: a=b] [macro i: a=b]c] [macro j: a](b) <code>[macro k: a](b)</code> <a href=\"https://x.y/\">macro l: a</a> <a href=\"https://x.y/\">see [macro m: a](b) or [~kim]</a></p>",
-    "lost": "macro a, macro b, macro c, macro d, macro e, macro f, macro g, macro h, macro i, macro j, macro m, mention in a link"
+    "markdown": "[macro a: b] [macro b:] [macro c: d=1, d=2] [macro d: a=`b`] [macro e: a=<b>] [macro f: [A](https://x.y/)] [macro g: a=[~kim]] [macro h: a=b\\] [macro i: a=b\\]c] [macro j: a](b) `[macro k: a](b)` [macro l: a](https://x.y/) [see [macro m: a](b) or [~kim]](https://x.y/) [macro n a=1](b) [macro o a=1, b=2]",
+    "storage": "<p>[macro a: b] [macro b:] [macro c: d=1, d=2] [macro d: a=<code>b</code>] [macro e: a=&lt;b&gt;] [macro f: <a href=\"https://x.y/\">A</a>] [macro g: a=<ac:link><ri:user ri:username=\"kim\" /></ac:link>] [macro h: a=b] [macro i: a=b]c] [macro j: a](b) <code>[macro k: a](b)</code> <a href=\"https://x.y/\">macro l: a</a> <a href=\"https://x.y/\">see [macro m: a](b) or [~kim]</a> [macro n a=1](b) [macro o a=1, b=2]</p>",
+    "lost": "macro a, macro b, macro c, macro d, macro e, macro f, macro g, macro h, macro i, macro j, macro m, macro n, macro o, mention in a link"
   },
   {
     "name": "link-heading-with-a-macro",

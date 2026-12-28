@@ -319,11 +319,13 @@ pub(crate) fn in_anchor(text: &str) -> String {
     shown + &text[done..]
 }
 
-/// The name of the macro that `text` stands for, which is behind a bracket.
+/// The name of the macro that `text` stands for, which is behind a bracket. With a parameter it is one without the colon
+/// too, which the notation cannot have.
 fn macro_name(text: &str) -> Option<&str> {
     let rest = text.strip_prefix("macro ")?;
-    let end = rest.find([':', ']'])?;
-    Some(&rest[..end]).filter(|name| is_name(name))
+    let (name, rest) = rest.split_at(rest.find([':', ']', ' '])?);
+    let is_key = |rest: &str| rest.split_once('=').is_some_and(|(key, _)| is_name(key));
+    (is_name(name) && rest.strip_prefix(' ').is_none_or(is_key)).then_some(name)
 }
 
 /// Whether `text`, which is behind a label, makes a link of it that a server can have, or an image. Other words in

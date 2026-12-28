@@ -61,6 +61,7 @@ const NOISE: &[&str] = &[
     "[~a_b c]",
     "[~a [b]]",
     "[~a&b]",
+    "[macro toc a=",
     "[~a](b (c) d)",
     "[~a](b)",
     "[~a](#a",
