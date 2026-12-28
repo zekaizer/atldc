@@ -98,8 +98,9 @@ Commands:
   atldc <preview|write> page comment <PAGE> --body-file <FILE> [--reply-to <COMMENT>]
   atldc <preview|write> page update <PAGE> --body-file <FILE> --body-hash <HASH> [--allow-loss] [--note <TEXT>]
                                      Change the body. FILE has all of it, and only the parts whose Markdown differs are
-                                     replaced: macros, colours, comments and layouts in the others stay. read page
-                                     history shows the note
+                                     replaced: macros, colours, comments and layouts in the others stay. Those of a text
+                                     that FILE has not any more go with it, and the answer names them. read page history
+                                     shows the note
   atldc <preview|write> page update-comment <PAGE> <COMMENT> --body-file <FILE> --body-hash <HASH> [--allow-loss]
   atldc <preview|write> page restore <PAGE> --version <N> --body-hash <HASH> [--note <TEXT>]
                                      Bring the body of an old version back, with its macros and layout. HASH is that of

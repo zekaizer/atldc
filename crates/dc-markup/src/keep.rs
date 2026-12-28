@@ -38,6 +38,8 @@ pub struct Changed {
     pub body: Body,
     /// What is gone from the parts that changed, as Markdown cannot hold it.
     pub lost: Lost,
+    /// What Markdown cannot hold either, but is gone together with the text that had it.
+    pub removed: Lost,
 }
 
 /// The body that `old` becomes if `markdown` takes the place of its Markdown.
@@ -69,7 +71,11 @@ pub fn change_storage(
             let parsed = parse_with(markdown, file, &draw, theme.images, None)?;
             let mut lost = Lost::default();
             lost.add(&format!("all of it, as it is not converted: {problem}"));
-            return Ok(Changed { body: body(whole(&parsed, HashSet::new(), macros, theme), parsed.images), lost });
+            return Ok(Changed {
+                body: body(whole(&parsed, HashSet::new(), macros, theme), parsed.images),
+                lost,
+                removed: Lost::default(),
+            });
         }
     };
 
@@ -140,27 +146,41 @@ pub fn change_storage(
     let new = keys.blocks(&parsed.blocks);
     if forms.iter().any(|form| keys.blocks(&form.blocks) == new) {
         let body = Body { text: old.storage.to_owned(), ..Body::default() };
-        return Ok(Changed { body, lost: Lost::default() });
+        return Ok(Changed { body, lost: Lost::default(), removed: Lost::default() });
     }
     // Of text that reads in another way than it was meant, the origins say nothing.
     forms.retain(|form| form.blocks.len() == before.origins.len());
     let whole = whole(&parsed, before.anchors.clone(), macros, theme);
-    // An element around a new part can change what it says, so the result has to say what the whole text does.
+    // What a body says, and what is lost of it.
     let says = |storage: &str| {
-        let mut text = read(storage, &|_| None).ok()?.converted.text;
+        let Outline { converted, lost, .. } = read(storage, &|_| None).ok()?;
+        let mut text = converted.text;
         // The levels of a list in a cell are spaces, which only an element keeps.
         while text.contains("<br> ") {
             text = text.replace("<br> ", "<br>");
         }
-        Some(keys.blocks(&parse_old(&text).ok()?.blocks))
+        Some((keys.blocks(&parse_old(&text).ok()?.blocks), lost))
     };
     let changed = if new.is_empty() { None } else { change(old, &before, &forms, &parsed, macros, theme) };
-    let mut changed = match changed.filter(|(writer, _)| says(&writer.text) == says(&whole.text)) {
-        Some((writer, lost)) => Changed { body: body(writer, parsed.images), lost },
-        None => Changed { body: body(whole, parsed.images), lost: before.converted.lost },
+    let (all, part) = (says(&whole.text), changed.as_ref().and_then(|(writer, _)| says(&writer.text)));
+    // An element around a new part can change what it says, so the result has to say what the whole text does.
+    let is_same = part.as_ref().map(|(said, _)| said) == all.as_ref().map(|(said, _)| said);
+    let (mut writer, mut removed, has) = match changed.filter(|_| is_same) {
+        Some((writer, removed)) => (writer, removed, part),
+        None => (whole, Lost::default(), all),
     };
-    changed.body.users.retain(|user| !users.contains(user));
-    Ok(changed)
+    // Whatever the old body has and the new one has not is lost, but for what is gone with its text.
+    let mut lost = before.lost;
+    lost.remove(&has.map(|(_, lost)| lost).unwrap_or_default());
+    // What stands for a macro is text where it is new. If such a macro is gone, the text was to be the macro.
+    let as_text = lost.common(&writer.lost, |what| what.starts_with("macro "));
+    writer.lost.remove(&as_text);
+    removed.remove(&as_text);
+    let removed = removed.common(&lost, |_| true);
+    lost.remove(&removed);
+    let mut body = body(writer, parsed.images);
+    body.users.retain(|user| !users.contains(user));
+    Ok(Changed { body, lost, removed })
 }
 
 /// Puts the key of the user in the place of the name, if it is known.
@@ -221,7 +241,7 @@ fn body(writer: Writer<'_>, mut images: Vec<Image>) -> Body {
     Body { text: writer.text, lost: writer.lost, images, macros: writer.shown, users: writer.users }
 }
 
-/// The writer with the body, and what is lost. `None` is a body that only changes as a whole.
+/// The writer with the body, and what is gone with its text. `None` is a body that only changes as a whole.
 fn change<'a>(
     old: &Stored<'a>,
     before: &Outline,
@@ -241,17 +261,14 @@ fn change<'a>(
         keys: Keys(&parsed.diagrams),
         writer,
         splices: Vec::new(),
-        lost: Lost::default(),
+        has_new: false,
+        lines: Vec::new(),
         gone: Vec::new(),
-        new: HashSet::new(),
     };
     let blocks: Vec<&[Block]> = forms.iter().map(|form| form.blocks.as_slice()).collect();
     let start = before.origins.iter().find_map(|origin| origin.places.first()).map(|place| place.start);
     let steps = editor.blocks(&before.origins, &blocks, &parsed.blocks, start)?;
     let text = editor.spliced()?;
-    if !editor.splices.is_empty() {
-        editor.lost.extend(before.like_anchors.clone());
-    }
     for step in steps {
         let mut lost = match step {
             Step::Change(_, j) | Step::Add(j) => parsed.lost[j].clone(),
@@ -262,18 +279,10 @@ fn change<'a>(
         }
         editor.writer.lost.extend(lost);
     }
-    // A line that is now somewhere else is not gone, but written anew.
-    let (moved, gone): (Vec<_>, Vec<_>) =
-        take(&mut editor.gone).into_iter().partition(|(text, _)| editor.new.contains(text));
-    moved.into_iter().for_each(|(_, lost)| editor.lost.extend(lost));
-    let mut lost = Lost::default();
-    gone.into_iter().for_each(|(_, gone)| lost.extend(gone));
-    // What stands for a macro is text where it is new. If such a macro is gone, the text was to be the macro.
-    let moved = lost.common(&editor.writer.lost, |what| what.starts_with("macro "));
-    editor.writer.lost.remove(&moved);
-    editor.lost.extend(moved);
+    // The rest of a table can show another alignment, although nothing there has changed.
+    let removed = if editor.has_new { editor.removed(blocks[0], &parsed.blocks) } else { before.lost.clone() };
     editor.writer.text = text;
-    Some((editor.writer, editor.lost))
+    Some((editor.writer, removed))
 }
 
 /// Texts that are equal if and only if two parts of the model say the same. Blank lines between the items of a list say
@@ -371,10 +380,12 @@ enum Step {
     Keep(usize),
     /// An old one and what takes its place.
     Change(usize, usize),
-    /// Whether what is lost of it counts: the Markdown can still have its text.
+    /// Whether it is open if this one is gone or another one.
     Remove(usize, bool),
+    /// An old one that `Move` puts somewhere else.
+    Leave(usize),
     Add(usize),
-    /// An old one that is now somewhere else.
+    /// An old one that is now here.
     Move(usize, usize),
 }
 
@@ -507,11 +518,18 @@ fn plan(origins: &[Origin], old: &[Unit], new: &[Unit], can_change: &dyn Fn(usiz
         }
         start = end + 1;
     }
+    let mut is_left = vec![false; old.len()];
+    for from in &from {
+        if let Match::Moved(i) = from {
+            is_left[*i] = true;
+        }
+    }
+    let gone = |i: usize| if is_left[i] { Step::Leave(i) } else { Step::Remove(i, counts[i]) };
     let mut steps = Vec::new();
     let mut next = 0;
     for (j, from) in from.iter().enumerate() {
         if let Match::Same(i) | Match::Alike(i) = from {
-            steps.extend((next..*i).map(|i| Step::Remove(i, counts[i])));
+            steps.extend((next..*i).map(gone));
             next = i + 1;
         }
         steps.push(match from {
@@ -521,7 +539,7 @@ fn plan(origins: &[Origin], old: &[Unit], new: &[Unit], can_change: &dyn Fn(usiz
             Match::Nothing => Step::Add(j),
         });
     }
-    steps.extend((next..old.len()).map(|i| Step::Remove(i, counts[i])));
+    steps.extend((next..old.len()).map(gone));
     steps
 }
 
@@ -531,11 +549,13 @@ struct Editor<'a, 'k> {
     writer: Writer<'a>,
     /// What takes the place of what.
     splices: Vec<(Range<usize>, String)>,
-    lost: Lost,
-    /// What was in the lines that were taken out and is not in `lost`, with the text of each line.
-    gone: Vec<(String, Lost)>,
-    /// The texts of the lines that were written anew.
-    new: HashSet<String>,
+    /// Whether some of that is not from the old body.
+    has_new: bool,
+    /// The words of each line that was taken out.
+    lines: Vec<Vec<String>>,
+    /// What is lost of each part that was taken out if its text is gone, with the place of the text in `lines`. Of a part
+    /// that is not here it is open whether it is gone or has changed.
+    gone: Vec<(Range<usize>, Lost)>,
 }
 
 /// Those that give `false` or `None` cannot change a part without what is around it.
@@ -552,31 +572,77 @@ impl Editor<'_, '_> {
     }
 
     fn written(&mut self, write: impl FnOnce(&mut Writer<'_>)) -> String {
+        self.has_new = true;
         write(&mut self.writer);
         take(&mut self.writer.text)
     }
 
-    fn remove(&mut self, origin: &Origin, old: Piece<'_>, counts: bool) {
-        if counts {
-            self.lost.extend(origin.all_lost());
-        } else {
-            old.add_texts(Some(origin), &mut self.gone);
-        }
+    fn remove(&mut self, origin: &Origin, old: Piece<'_>, is_open: bool) {
+        self.take_out(Some(origin), old, is_open);
+        self.leave(origin);
+    }
+
+    fn leave(&mut self, origin: &Origin) {
         self.splices.extend(origin.places.iter().map(|place| (place.clone(), String::new())));
     }
 
-    fn replace(&mut self, origin: &Origin, new: String) {
-        self.lost.extend(origin.all_lost());
-        let places = origin.places.iter().cloned();
-        self.splices.extend(places.zip([new].into_iter().chain(std::iter::repeat(String::new()))));
+    /// Notes the text of a part and what is lost with it, and the same of the parts inside.
+    fn take_out(&mut self, origin: Option<&Origin>, old: Piece<'_>, is_open: bool) {
+        let start = self.lines.len();
+        self.lines.push(old.words());
+        let inner = old.inner();
+        // An empty header is no row of the model, but has an origin.
+        let origins = origin.map(|origin| &origin.inner[origin.inner.len().saturating_sub(inner.len())..]);
+        for (i, piece) in inner.into_iter().enumerate() {
+            self.take_out(origins.and_then(|origins| origins.get(i)), piece, is_open);
+        }
+        if let Some(origin) = origin.filter(|_| !is_open) {
+            let mut lost = origin.lost.clone();
+            lost.extend(origin.shell.clone());
+            if !lost.is_empty() {
+                self.gone.push((start..self.lines.len(), lost));
+            }
+        }
     }
 
-    /// `write` writes `new`.
-    fn write(&mut self, new: Piece<'_>, write: impl FnOnce(&mut Writer<'_>)) -> String {
-        let mut texts = Vec::new();
-        new.add_texts(None, &mut texts);
-        self.new.extend(texts.into_iter().map(|(text, _)| text));
-        self.written(write)
+    /// What is lost of the parts whose text is gone: less than half of it has come somewhere in the text `new`, by each two
+    /// words that are next to each other.
+    fn removed(&self, old: &[Block], new: &[Block]) -> Lost {
+        let mut removed = Lost::default();
+        if self.gone.is_empty() {
+            return removed;
+        }
+        let lines = |blocks: &[Block]| {
+            let mut lines = Vec::new();
+            Piece::Item(blocks).add_lines(&mut lines);
+            lines
+        };
+        // How often each word and each two are in the new text and not in the old parts that are still there.
+        let mut come: HashMap<&[String], isize> = HashMap::new();
+        let (old, new) = (lines(old), lines(new));
+        for (lines, count) in [(&new, 1), (&old, -1), (&self.lines, 1)] {
+            for words in lines {
+                words.chunks(1).chain(words.windows(2)).for_each(|part| *come.entry(part).or_default() += count);
+            }
+        }
+        for (place, lost) in &self.gone {
+            let (mut all, mut still) = (0, 0);
+            for words in &self.lines[place.clone()] {
+                for part in words.windows(words.len().clamp(1, 2)) {
+                    all += 1;
+                    still += usize::from(come[part] > 0);
+                }
+            }
+            if still == 0 || still * 2 < all {
+                removed.extend(lost.clone());
+            }
+        }
+        removed
+    }
+
+    fn replace(&mut self, origin: &Origin, new: String) {
+        let places = origin.places.iter().cloned();
+        self.splices.extend(places.zip([new].into_iter().chain(std::iter::repeat(String::new()))));
     }
 
     /// Does `change`, or else puts what `write` writes in the place of the origin.
@@ -584,16 +650,16 @@ impl Editor<'_, '_> {
         &mut self,
         origin: &Origin,
         change: impl FnOnce(&mut Self) -> bool,
-        new: Piece<'_>,
         write: impl FnOnce(&mut Writer<'_>),
     ) {
-        let (splices, gone) = (self.splices.len(), self.gone.len());
-        let (lost, writer) = (self.lost.clone(), self.writer.clone());
+        let (splices, lines, gone) = (self.splices.len(), self.lines.len(), self.gone.len());
+        let writer = self.writer.clone();
         if !change(self) {
             self.splices.truncate(splices);
+            self.lines.truncate(lines);
             self.gone.truncate(gone);
-            (self.lost, self.writer) = (lost, writer);
-            let new = self.write(new, write);
+            self.writer = writer;
+            let new = self.written(write);
             self.replace(origin, new);
         }
     }
@@ -625,7 +691,7 @@ impl Editor<'_, '_> {
         let mut at = start;
         for step in &steps {
             match *step {
-                Step::Remove(..) => has_gap = true,
+                Step::Remove(..) | Step::Leave(_) => has_gap = true,
                 Step::Keep(i) | Step::Change(i, _) if was_bare && has_gap && is_bare(&origins[i]) => {
                     let place = &origins[i].places[0];
                     self.splices.push((place.start..place.start, "<p>".to_owned()));
@@ -637,16 +703,19 @@ impl Editor<'_, '_> {
                 Step::Change(i, j) => {
                     let old: Vec<_> = old.iter().map(|form| &form[i]).collect();
                     let origin = &origins[i];
-                    let part = Piece::Block(&new[j]);
-                    self.try_change(origin, |e| e.block(origin, &old, &new[j]), part, |w| w.block(&new[j]));
+                    self.try_change(origin, |e| e.block(origin, &old, &new[j]), |w| w.block(&new[j]));
                     at = Some(origin.after);
                 }
-                Step::Remove(i, counts) => {
-                    self.remove(&origins[i], Piece::Block(&old[0][i]), counts);
+                Step::Remove(i, is_open) => {
+                    self.remove(&origins[i], Piece::Block(&old[0][i]), is_open);
+                    at = Some(origins[i].after);
+                }
+                Step::Leave(i) => {
+                    self.leave(&origins[i]);
                     at = Some(origins[i].after);
                 }
                 Step::Add(j) => {
-                    let text = self.write(Piece::Block(&new[j]), |w| w.block(&new[j]));
+                    let text = self.written(|w| w.block(&new[j]));
                     // The last block can be in a cell of a layout, where notes are none.
                     let at = if matches!(new[j], Block::Footnotes(_)) { self.storage.len() } else { at? };
                     self.splices.push((at..at, text));
@@ -661,7 +730,7 @@ impl Editor<'_, '_> {
                 }
             }
             match *step {
-                Step::Remove(..) => {}
+                Step::Remove(..) | Step::Leave(_) => {}
                 Step::Keep(i) | Step::Change(i, _) => {
                     let is_bare = is_bare(&origins[i]);
                     if was_bare && has_gap && is_bare {
@@ -709,7 +778,6 @@ impl Editor<'_, '_> {
             (_, Block::Code { text, .. }) if is_code_in_place(origin, old[0], new) => {
                 let Some(place) = origin.line.clone() else { return false };
                 let text = self.written(|w| w.code(text));
-                self.lost.extend(origin.lost.clone());
                 self.splices.push((place, text));
                 true
             }
@@ -758,6 +826,7 @@ impl Editor<'_, '_> {
         let mut writer = self.writer.clone();
         let Some(changes) = self.words(origin, old, new, &mut writer) else { return false };
         self.writer = writer;
+        self.has_new |= !changes.is_empty();
         self.splices.extend(changes);
         true
     }
@@ -767,8 +836,7 @@ impl Editor<'_, '_> {
             return true;
         }
         let Some(place) = origin.line.clone() else { return false };
-        let text = self.write(Piece::Line(new), |w| w.line(new));
-        self.lost.extend(origin.lost.clone());
+        let text = self.written(|w| w.line(new));
         self.splices.push((place, text));
         true
     }
@@ -812,15 +880,19 @@ impl Editor<'_, '_> {
                         }
                         !forms.is_empty() && e.blocks(&origin.inner, &forms, blocks, origin.start).is_some()
                     };
-                    self.try_change(origin, change, Piece::Item(blocks), |w| write(w, j));
+                    self.try_change(origin, change, |w| write(w, j));
                     at = origin.after;
                 }
-                Step::Remove(i, counts) => {
-                    self.remove(&origins[i], Piece::Item(old[0][i].1), counts);
+                Step::Remove(i, is_open) => {
+                    self.remove(&origins[i], Piece::Item(old[0][i].1), is_open);
+                    at = origins[i].after;
+                }
+                Step::Leave(i) => {
+                    self.leave(&origins[i]);
                     at = origins[i].after;
                 }
                 Step::Add(j) => {
-                    let text = self.write(Piece::Item(new[j].1), |w| write(w, j));
+                    let text = self.written(|w| write(w, j));
                     self.splices.push((at..at, text));
                 }
                 Step::Move(i, _) => {
@@ -883,15 +955,19 @@ impl Editor<'_, '_> {
                                 },
                             )
                     };
-                    self.try_change(origin, change, Piece::Row(new[j]), |w| write(w, j));
+                    self.try_change(origin, change, |w| write(w, j));
                     at = after(i);
                 }
-                Step::Remove(i, counts) => {
-                    self.remove(&origins[i], Piece::Row(old[i]), counts);
+                Step::Remove(i, is_open) => {
+                    self.remove(&origins[i], Piece::Row(old[i]), is_open);
+                    at = after(i);
+                }
+                Step::Leave(i) => {
+                    self.leave(&origins[i]);
                     at = after(i);
                 }
                 Step::Add(j) => {
-                    let text = self.write(Piece::Row(new[j]), |w| write(w, j));
+                    let text = self.written(|w| write(w, j));
                     self.splices.push((at..at, text));
                 }
                 Step::Move(i, _) => {
@@ -911,7 +987,7 @@ impl Editor<'_, '_> {
         let tag = &self.storage[place.clone()];
         // The server shows all of a `th` in bold.
         if tag.starts_with("<th") && !is_header && !matches!(new, [] | [Inline::Styled(Style::Strong, _)]) {
-            let text = self.write(Piece::Line(new), |w| w.cell("td", align, new));
+            let text = self.written(|w| w.cell("td", align, new));
             self.replace(origin, text);
             return true;
         }
@@ -921,7 +997,7 @@ impl Editor<'_, '_> {
         // An element of one tag, `<td/>`.
         let name = tag[1..].split(|c: char| c == '/' || c.is_whitespace()).next().unwrap_or_default();
         let (end, name) = (place.end, format!("</{name}>"));
-        let text = self.write(Piece::Line(new), |w| w.line(new));
+        let text = self.written(|w| w.line(new));
         self.splices.push((end - "/>".len()..end, format!(">{text}{name}")));
         true
     }
@@ -936,40 +1012,65 @@ enum Piece<'a> {
     Line(&'a [Inline]),
 }
 
-impl Piece<'_> {
-    /// The letters of each line with what is lost of it. What is lost of an element around several goes with the first.
-    fn add_texts(self, origin: Option<&Origin>, texts: &mut Vec<(String, Lost)>) {
-        let first = texts.len();
-        let of_text = |text: &str| {
-            let text: String = text.split_whitespace().collect();
-            (!text.is_empty()).then(|| (text, origin.map(Origin::all_lost).unwrap_or_default()))
-        };
-        let inner: Vec<_> = match self {
-            Piece::Line(line) => return texts.extend(of_text(&plain(line))),
+impl<'a> Piece<'a> {
+    /// The parts inside that have an origin each.
+    fn inner(self) -> Vec<Self> {
+        match self {
+            Piece::Line(_) => Vec::new(),
             Piece::Row(row) => row.iter().map(|cell| Piece::Line(cell)).collect(),
             Piece::Item(blocks) => blocks.iter().map(Piece::Block).collect(),
             Piece::Block(block) => match block {
-                Block::Paragraph(line) | Block::Plain(line) | Block::Heading(_, line) => {
-                    return texts.extend(of_text(&plain(line)));
-                }
-                Block::Code { text, .. } => return texts.extend(of_text(text)),
                 Block::Quote(body) | Block::Callout { body, .. } => body.iter().map(Piece::Block).collect(),
                 Block::List { items, .. } | Block::Footnotes(items) => {
                     items.iter().map(|item| Piece::Item(item)).collect()
                 }
                 Block::Tasks(tasks) => tasks.iter().map(|task| Piece::Item(&task.body)).collect(),
                 Block::Table { header, rows, .. } => header.iter().chain(rows).map(|row| Piece::Row(row)).collect(),
-                Block::Rule => Vec::new(),
+                _ => Vec::new(),
             },
-        };
-        // An empty header is no row of the model, but has an origin.
-        let origins = origin.map(|origin| &origin.inner[origin.inner.len().saturating_sub(inner.len())..]);
-        for (i, piece) in inner.iter().enumerate() {
-            piece.add_texts(origins.and_then(|origins| origins.get(i)), texts);
         }
-        if let (Some(origin), Some((_, lost))) = (origin, texts.get_mut(first)) {
-            lost.extend(origin.lost.clone());
-            lost.extend(origin.shell.clone());
+    }
+
+    /// Its line, without those of the parts inside.
+    fn line(self) -> &'a [Inline] {
+        match self {
+            Piece::Line(line) => line,
+            Piece::Block(Block::Paragraph(line) | Block::Plain(line) | Block::Heading(_, line)) => line,
+            Piece::Block(Block::Callout { title, .. }) => title,
+            _ => &[],
+        }
+    }
+
+    /// Those of its line or its code, in small letters. The name of an image or of a user is one.
+    fn words(self) -> Vec<String> {
+        let mut words = Vec::new();
+        match self {
+            Piece::Block(Block::Code { text, .. }) => add_words(text, &mut words),
+            _ => add_line_words(self.line(), &mut words),
+        }
+        words
+    }
+
+    /// The words of each line in it.
+    fn add_lines(self, lines: &mut Vec<Vec<String>>) {
+        lines.push(self.words());
+        self.inner().into_iter().for_each(|piece| piece.add_lines(lines));
+    }
+}
+
+fn add_words(text: &str, words: &mut Vec<String>) {
+    words.extend(text.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty()).map(str::to_lowercase));
+}
+
+fn add_line_words(line: &[Inline], words: &mut Vec<String>) {
+    for inline in line {
+        match inline {
+            Inline::Text(text) | Inline::Code(text) | Inline::Anchor(text) => add_words(text, words),
+            Inline::Styled(_, line) | Inline::Link { content: line, .. } => add_line_words(line, words),
+            Inline::Image { from: Source::Url(name) | Source::Attachment(name), .. } | Inline::Mention(name) => {
+                words.push(name.clone());
+            }
+            Inline::Break | Inline::Footnote { .. } => {}
         }
     }
 }

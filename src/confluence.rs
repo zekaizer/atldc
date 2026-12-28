@@ -630,6 +630,7 @@ pub fn old_page(client: &Client<'_>, page: &Page) -> Result<(Value, Old), Failur
         body: stored(&found).to_owned(),
         format: change::STORAGE,
         loss: None,
+        removed: None,
         users: BTreeSet::new(),
     };
     Ok((found, old))
@@ -645,6 +646,7 @@ pub fn old_comment(client: &Client<'_>, page: &Page, id: &str) -> Result<(Value,
         body: stored(&found).to_owned(),
         format: change::STORAGE,
         loss: None,
+        removed: None,
         users: BTreeSet::new(),
     };
     Ok((found, old))

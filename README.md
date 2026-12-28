@@ -119,7 +119,7 @@ Only the parts whose Markdown you have changed are replaced. The others stay as 
 cannot hold, such as macros, colours, comments and layouts.
 
 If somebody has changed the page since, or if a part that you have changed loses such a thing, atldc refuses and says
-so. The same goes for the comments on a page. The texts of an issue are replaced as a whole, so there anything that
+so. What goes together with a text that you have removed is named as `removed with its text`. The same goes for the comments on a page. The texts of an issue are replaced as a whole, so there anything that
 Markdown cannot hold is refused. `delete` and `delete-comment` need the hash too.
 
 The images of a text are attached to its issue or page and stay there when the text changes. Such a change names

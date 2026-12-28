@@ -50,8 +50,8 @@ pub struct Outline {
     pub attachments: HashSet<String>,
     /// The names of the anchors that the text shows as `{#name}`.
     pub anchors: HashSet<String>,
-    /// The texts that look like one of these.
-    pub like_anchors: Lost,
+    /// What is lost if every `{#name}` of these is an anchor.
+    pub lost: Lost,
 }
 
 /// As `storage_to_markdown`.
@@ -104,6 +104,7 @@ pub fn outline(
     }
     let Writer { shown, mentioned, diagrams, anchors, like_anchors, targets, mut lost, .. } = writer;
     origins.iter().for_each(|origin| lost.extend(origin.all_lost()));
+    let mut unlinked = lost.clone();
     let count = |names: &HashMap<String, usize>, name: &String| names.get(name).copied().unwrap_or_default();
     for (name, macros) in &anchors {
         let kept = if targets.contains(name) { count(&like_anchors, name) } else { 0 };
@@ -113,14 +114,13 @@ pub fn outline(
         let new = count(&anchors, name)..count(&like_anchors, name);
         new.for_each(|_| lost.add("text like an anchor"));
     }
-    let mut like = Lost::default();
     for (name, macros) in &anchors {
-        (*macros..count(&like_anchors, name)).for_each(|_| like.add("text like an anchor"));
+        (*macros..count(&like_anchors, name)).for_each(|_| unlinked.add("text like an anchor"));
     }
     let mut attachments = HashSet::new();
     collect_attachments(&nodes, &mut attachments);
     let converted = Converted { text, lost, files: shown, as_code: diagrams.names, users: mentioned };
-    Ok(Outline { converted, origins, attachments, anchors: anchors.into_keys().collect(), like_anchors: like })
+    Ok(Outline { converted, origins, attachments, anchors: anchors.into_keys().collect(), lost: unlinked })
 }
 
 fn below(base: &Url, path: &[&str]) -> Url {

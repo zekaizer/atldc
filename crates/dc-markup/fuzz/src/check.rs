@@ -549,7 +549,19 @@ pub fn unchanged_stays(storage: &str) {
     assert!(is_same, "lost: {}\n{storage}\n---\n{markdown}\n---\n{}", got.lost, got.body.text);
 }
 
-/// A body with a change of its Markdown shows what the Markdown shows.
+/// How often each thing is in a text of `Lost`.
+fn counts(text: &str) -> HashMap<&str, usize> {
+    let mut counts = HashMap::new();
+    for what in text.split(", ").filter(|what| !what.is_empty()) {
+        let several = what.strip_suffix(')').and_then(|what| what.rsplit_once(" ("));
+        let several = several.and_then(|(what, count)| Some((what, count.parse().ok()?)));
+        let (what, count) = several.unwrap_or((what, 1));
+        *counts.entry(what).or_default() += count;
+    }
+    counts
+}
+
+/// A body with a change of its Markdown shows what the Markdown shows, and what is gone of the rest is named.
 pub fn change_shows(storage: &str, edit: impl Fn(&str) -> String) {
     let Some(nodes) = parse(storage, DEEPEST) else { return };
     let Ok((markdown, lost)) = read_with(storage, &user) else { return };
@@ -563,9 +575,19 @@ pub fn change_shows(storage: &str, edit: impl Fn(&str) -> String) {
     {
         return;
     }
-    let got = change(storage, &new).body.text;
+    let Changed { body: Body { text: got, lost: simplified, .. }, lost: refused, removed } = change(storage, &new);
     let context = || format!("{storage}\n---\n{markdown}\n---\n{new}\n---\n{got}");
     let after = parse(&got, usize::MAX - 1).unwrap_or_else(|| panic!("not well-formed\n{}", context()));
+    if let Ok((_, left)) = read_with(&got, &user) {
+        let named = [refused, removed, simplified].map(|lost| lost.to_string()).join(", ");
+        let [before, left, named] = [&lost, &left, &named].map(|lost| counts(lost));
+        for (what, count) in before {
+            let gone = count.saturating_sub(left.get(what).copied().unwrap_or_default());
+            // The Markdown shows an anchor.
+            let is_named = what == "anchor" || named.get(what).copied().unwrap_or_default() >= gone;
+            assert!(is_named, "{gone} {what} without a word: {named:?}\n{}", context());
+        }
+    }
     // Both are read and written once more, as that makes one of the many forms of a body.
     let settled = |body: &str| {
         let (markdown, _) = read_with(body, &user).ok()?;

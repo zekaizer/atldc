@@ -37,9 +37,11 @@ Markdown again and compare it with the new one.
    goes behind the one before it, into the same element.
 6. **The line `[macro NAME: …]` stands for the macro.** Without the line the macro is gone and its body stays. A changed
    value changes the parameter. Any other change of the line makes it text, and the macro is lost.
-7. **An update is refused if a changed part loses something**, and the refusal names only that. A part that is taken out
-   is no loss. It is one if its text is now somewhere else, or if another part between the same neighbours has changed,
-   as it is open then which one is gone. `--allow-loss` allows the losses.
+7. **Whatever Markdown cannot hold and the result has not any more is named.** atldc finds it by a comparison of the old
+   body with the result. It is a loss, and the update is refused, unless it was in a part that is gone together with its
+   text. The answer names that as `removed with its text`. The text is still there if at least half of it, by each two
+   words that are next to each other, is new somewhere else in the Markdown. If another part between the same neighbours
+   has changed, it is open which one is gone, so that is a loss too. `--allow-loss` allows the losses.
 8. **The result is read again.** If it does not say what the new Markdown says, atldc converts the whole text, and all
    that is lost counts.
 
@@ -47,7 +49,7 @@ Markdown again and compare it with the new one.
 
 - With the same 400 pages, one word more at up to 12 places of each is refused for 10 of 4222 changes, where it was
   3130. All 10 are in code without a macro that has colours or a link.
-- The last change of 347 of the pages, made as a change of the Markdown, is refused for 32, where it was 267. Most of
+- The last change of 347 of the pages, made as a change of the Markdown, is refused for 34, where it was 267. Most of
   these do lose something, such as the label of a status or a sentence with a comment.
 - The comparison costs up to 0.2 seconds of the processor for the largest of these pages.
 - The history of a page shows what the caller has changed, and no other differences.

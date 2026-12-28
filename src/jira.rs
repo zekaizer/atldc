@@ -656,6 +656,7 @@ pub fn old_issue(client: &Client<'_>, key: &str) -> Result<(Value, Old), Failure
         body: description(&issue).to_owned(),
         format: change::WIKI,
         loss,
+        removed: None,
         users,
     };
     Ok((issue, old))
@@ -723,6 +724,7 @@ pub fn old_comment(client: &Client<'_>, key: &str, id: &str) -> Result<(Value, O
         name: format!("comment {id} on {key}"),
         url: comment_link(client.base, key, id),
         loss,
+        removed: None,
         users,
         body,
         format: change::WIKI,

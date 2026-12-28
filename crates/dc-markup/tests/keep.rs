@@ -158,6 +158,65 @@ fn a_line_that_moves_into_another_part_is_a_loss() {
     );
 }
 
+/// What a change of `storage` to `markdown` loses, and what it removes together with its text.
+#[track_caller]
+fn check_gone(storage: &str, markdown: &str, [lost, removed]: [&str; 2]) {
+    let got = change(storage, markdown);
+    assert_eq!([got.lost.to_string(), got.removed.to_string()], [lost, removed], "of {markdown:?}: {}", got.body.text);
+}
+
+const COMMENT: &str = r#"<ac:inline-comment-marker ac:ref="1">Login works</ac:inline-comment-marker>"#;
+
+#[test]
+fn what_is_gone_with_its_text_is_told() {
+    let storage = format!("<p>{COMMENT} {STATUS}</p><p>b</p><p>c d</p>");
+    check_gone(&storage, "b\n\nc d", ["", "inline comment, status"]);
+    check_gone(&storage, "b\n\nc d e", ["", "inline comment, status"]);
+    check_gone(&storage, "Login works [DONE]\n\nc d", ["", ""]);
+    let toc = format!("{TOC}<p>b</p>");
+    check_gone(&toc, "b", ["", "macro toc"]);
+    let items = format!("<ul><li>a</li><li>{COMMENT}<ul><li>{STATUS} x</li></ul></li></ul>");
+    check_gone(&items, "- a", ["", "inline comment, status"]);
+    let rows = format!(
+        "<table><tbody><tr><th>A</th><th>B</th></tr><tr><td>{COMMENT}</td><td style=\"color: red;\">1</td></tr><tr><td>2</td><td>3</td></tr></tbody></table>"
+    );
+    check_gone(&rows, "| A | B |\n| --- | --- |\n| 2 | 3 |", ["", "colour, inline comment"]);
+    // Two of three cells are centred, and the text shows this for the column.
+    let row = |align: &str, text: &str| format!("<tr><td style=\"text-align: {align};\">{text}</td></tr>");
+    let rows = ["<tr><th>A</th></tr>".to_owned(), row("center", "1"), row("center", "2"), row("right", "3")].concat();
+    check_gone(&format!("<table><tbody>{rows}</tbody></table>"), "| A |\n| :-: |\n| 1 |\n| 2 |", ["", "alignment"]);
+    let anchor = "<p><ac:structured-macro ac:name=\"anchor\"><ac:parameter ac:name=\"\">n</ac:parameter></ac:structured-macro>a</p><p>b</p>";
+    // The Markdown shows an anchor, whether a link goes there or not.
+    check_gone(anchor, "a\n\nb", ["", ""]);
+    check_gone(anchor, "{#n}a\n\nb [c](#n)", ["", ""]);
+}
+
+#[test]
+fn what_is_gone_from_a_text_that_is_somewhere_else_is_lost() {
+    let storage = format!("<p>{COMMENT} {STATUS}</p><p>b</p><ul><li>c</li></ul>");
+    let all = ["inline comment, status", ""];
+    for text in [
+        // The same line, with another word, in a line that was there, in two lines, and in capitals.
+        "b\n\n- c\n- Login works [DONE]",
+        "b\n\n- c\n\nLogin works now [DONE]",
+        "b\n\n- c Login works [DONE]",
+        "b\n\n- c\n- Login works\n- [DONE] it is",
+        "b\n\n- c\n\nThe login works: done",
+    ] {
+        check_gone(&storage, text, all);
+    }
+    // The line of an image has no words.
+    let image = "<ac:image ac:align=\"center\"><ri:attachment ri:filename=\"a b.png\" /></ac:image>";
+    let storage = format!("<p>{image}</p><p>b</p><ul><li>c</li></ul>");
+    check_gone(&storage, "b\n\n- c", ["", "image layout"]);
+    check_gone(&storage, "b\n\n- c\n\n  ![](<attachment:a b.png>)", ["image layout", ""]);
+    check_gone(&storage, "b\n\n- c ![](<attachment:a b.png>)", ["image layout", ""]);
+    // The colour of a panel is lost with one half of its text.
+    let panel = "<ac:structured-macro ac:name=\"panel\"><ac:parameter ac:name=\"bgColor\">red</ac:parameter><ac:rich-text-body><p>a b c</p><p>d e f</p></ac:rich-text-body></ac:structured-macro><p>g</p>";
+    check_gone(panel, "g\n\nd e f", ["colour", ""]);
+    check_gone(panel, "g", ["", "colour"]);
+}
+
 #[test]
 fn a_macro_line_that_was_copied_is_text() {
     let storage = format!("{TOC}<p>a</p>");

@@ -343,6 +343,27 @@ fn a_refusal_names_only_what_the_changed_parts_lose() {
 }
 
 #[test]
+fn what_goes_with_its_text_is_named() {
+    let line = "removed with its text: colour, inline comment\n";
+    for command in &UPDATES[..2] {
+        let server = serve_image(png);
+        let [(file, text), _] = read_twice("removed", &server, command);
+        let less = text.replace("One marked word\n\n", "");
+        assert_ne!(less, text);
+        for grade in GRADES {
+            let call = |text: &str, more: &[&str]| update_rich("removed", grade, command, (&file, text), more);
+            let out = call(&less, &[]);
+            done(&out);
+            assert!(out.stdout.contains(line), "{}", out.stdout);
+            assert_eq!(json_of(&call(&less, &["--json"]))["removed"], "colour, inline comment");
+            assert_eq!(json_of(&call(&text, &["--json"]))["removed"], Value::Null);
+            // The text is still there.
+            failed(&call(&format!("{less}\n\n- One marked word"), &[]), 2, &["loses", "colour, inline comment"]);
+        }
+    }
+}
+
+#[test]
 fn an_image_with_another_content_is_attached_and_takes_the_place() {
     let server = serve_image(png);
     let [_, (file, text)] = read_twice("content", &server, UPDATES[0]);

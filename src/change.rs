@@ -31,6 +31,8 @@ pub struct Old {
     pub format: &'static str,
     /// What Markdown cannot hold of the parts of `body` that a change replaces.
     pub loss: Option<String>,
+    /// What Markdown cannot hold and is gone together with its text.
+    pub removed: Option<String>,
     /// Who `body` mentions, as in `dc_markup::Body`. Empty for a page and its comments, where `change_storage` compares them.
     pub users: BTreeSet<String>,
 }
@@ -150,16 +152,18 @@ pub fn run<'a>(
         let names = confluence::Names::new(Some(client), std::slice::from_ref(&found));
         let users = |key: &str| names.name(key);
         let stored = Stored { storage: &old.body, base, space, attachment: &attachment, users: &users };
-        let mut loss = None;
+        let (mut loss, mut gone) = (None, None);
         let body = text.convert(|markdown, file, draw| {
-            let Changed { body, lost } = change_storage(&stored, markdown, file, draw, macros, &theme::MARKUP)?;
+            let Changed { body, lost, removed } =
+                change_storage(&stored, markdown, file, draw, macros, &theme::MARKUP)?;
             loss = (!lost.is_empty()).then(|| lost.to_string());
+            gone = (!removed.is_empty()).then(|| removed.to_string());
             Ok(body)
         });
         if let Some(failure) = failed.take() {
             return Err(failure);
         }
-        let (body, old) = (&body?, &Old { loss, format: CHANGED_STORAGE, ..old });
+        let (body, old) = (&body?, &Old { loss, removed: gone, format: CHANGED_STORAGE, ..old });
         let mut new_names = body.users.iter().filter(|user| !user.starts_with(USER_KEY));
         if let (Some(failure), Some(name)) = (names.failure.take(), new_names.next()) {
             let note = format!("so it is open if {} mentions [~{name}] already; {UNCHANGED}", old.name);
@@ -211,7 +215,9 @@ pub fn run<'a>(
                     },
                 )
             };
-            printer.finish(&post, &body, &[], &about, send, |made| jira::made_issue_text(base, title, made))
+            printer.finish(&post, &body, &Effects::default(), &about, send, |made| {
+                jira::made_issue_text(base, title, made)
+            })
         }
         Change::Issue(ChangeIssue::Comment { issue, body, .. }) => {
             let key = jira::key(issue)?;
@@ -225,7 +231,7 @@ pub fn run<'a>(
                 create_comment(client, &post, &jira::attachments_url(base, &key), &missing)
             };
             let made = |made: &Value| jira::made_comment_text(base, &key, made);
-            printer.finish(&post, &body, &[], &about, send, made)
+            printer.finish(&post, &body, &Effects::default(), &about, send, made)
         }
         Change::Issue(ChangeIssue::LogWork { issue, time, started, body_file, .. }) => {
             let key = jira::key(issue)?;
@@ -245,7 +251,7 @@ pub fn run<'a>(
                 jira::refuse_unknown_users(client, &body.users)?;
                 create(client, &post)
             };
-            printer.finish(&post, &body, &[], &about, send, |made| worklog::made_text(base, &key, made))
+            printer.finish(&post, &body, &Effects::default(), &about, send, |made| worklog::made_text(base, &key, made))
         }
         Change::Issue(ChangeIssue::Update { issue, replace, .. }) => {
             let key = jira::key(issue)?;
@@ -344,7 +350,7 @@ pub fn run<'a>(
                 create_page(client, &post, &body.images)
             };
             let made = |made: &Value| confluence::made_text("page", made);
-            printer.finish(&post, &body, &[], &about, send, made)
+            printer.finish(&post, &body, &Effects::default(), &about, send, made)
         }
         Change::Page(ChangePage::Copy { page, title, space, parent, allow_loss, .. }) => {
             let page = confluence::page(page, base)?;
@@ -372,7 +378,7 @@ pub fn run<'a>(
                 create_comment(client, &post, &confluence::attachments_url(base, &page), &missing)
             };
             let made = |made: &Value| confluence::made_text("comment", made);
-            printer.finish(&post, &body, &[], &about, send, made)
+            printer.finish(&post, &body, &Effects::default(), &about, send, made)
         }
         Change::Page(ChangePage::Update { page, replace, note, .. }) => {
             let page = confluence::page(page, base)?;
@@ -626,6 +632,23 @@ fn shown(what: &str, format: &str, body: &Body) -> String {
     format!("{images}\n{what} ({format}{note}):\n{}\n", body.text)
 }
 
+/// What a change does that its text does not say.
+#[derive(Default)]
+struct Effects {
+    /// As in `Old`.
+    removed: Option<String>,
+    /// The images that nothing shows any more.
+    unshown: Vec<String>,
+}
+
+impl Effects {
+    fn text(&self) -> String {
+        let removed = self.removed.as_ref();
+        let removed = removed.map_or(String::new(), |removed| format!("removed with its text: {removed}\n"));
+        removed + &unshown_text(&self.unshown)
+    }
+}
+
 pub fn unshown_text(names: &[String]) -> String {
     if names.is_empty() {
         return String::new();
@@ -784,9 +807,9 @@ impl Printer<'_> {
     ) -> Result<Output, Failure> {
         let Old { name, body, format, .. } = old;
         old.check(hash)?;
-        let unshown = &unshown(body, "", contents)?;
+        let effects = &Effects { removed: None, unshown: unshown(body, "", contents)? };
         let request = Request::delete(url);
-        let effect = format!("{effect}\n{}", unshown_text(unshown));
+        let effect = format!("{effect}\n{}", effects.text());
         let about = format!("Deletion of {name}\n{effect}\nBody ({format}):\n{body}\n");
         let send = |client: &Client<'_>| {
             client.send(&request).map_err(|failure| {
@@ -794,7 +817,7 @@ impl Printer<'_> {
                 failure.and(&format!("{name} {done}"))
             })
         };
-        self.finish(&request, &Body::default(), unshown, &about, send, |_| name.clone())
+        self.finish(&request, &Body::default(), effects, &about, send, |_| name.clone())
     }
 
     /// Deletes `unused`, which are images of `name`, one by one.
@@ -851,11 +874,11 @@ impl Printer<'_> {
                 )));
             }
         };
-        let unshown = &unshown(&old.body, &body.text, contents)?;
-        let (unshown_text, new) = (unshown_text(unshown), shown("New body", old.format, body));
+        let effects = &Effects { removed: old.removed.clone(), unshown: unshown(&old.body, &body.text, contents)? };
+        let (effects_text, new) = (effects.text(), shown("New body", old.format, body));
         let note = request.body["version"]["message"].as_str();
         let note = note.map_or(String::new(), |note| format!("Note: {}\n", jira::one_line(note)));
-        let about = format!("Change of {name}\n{note}{loss}{unshown_text}{new}");
+        let about = format!("Change of {name}\n{note}{loss}{effects_text}{new}");
         let send = |client: &Client<'_>| {
             let note =
                 format!("{name} was not changed; to send it again is safe, as images that are attached are skipped");
@@ -876,16 +899,16 @@ impl Printer<'_> {
                 }
             })
         };
-        self.finish(request, body, unshown, &about, send, |_| format!("{name}\n{}", old.url))
+        self.finish(request, body, effects, &about, send, |_| format!("{name}\n{}", old.url))
     }
 
     /// `about` is the text of a preview, `send` sends `post` with the images of `body`, and `made` gives the text for its
-    /// answer. `unshown` are the images that nothing shows any more.
+    /// answer.
     fn finish(
         &self,
         post: &Request,
         body: &Body,
-        unshown: &[String],
+        effects: &Effects,
         about: &str,
         send: impl FnOnce(&Client<'_>) -> Result<Value, Failure>,
         made: impl Fn(&Value) -> String,
@@ -897,7 +920,10 @@ impl Printer<'_> {
         let is_new = matches!(post.method, Method::Post);
         let line = |mut out: Value| {
             if !is_new {
-                out["unshown"] = json!(unshown);
+                out["unshown"] = json!(effects.unshown);
+            }
+            if matches!(post.method, Method::Put) {
+                out["removed"] = json!(effects.removed);
             }
             crate::json_line(&out)
         };
@@ -924,7 +950,7 @@ impl Printer<'_> {
                     Method::Put => "Changed",
                     Method::Delete => "Deleted",
                 };
-                format!("{done} {} (server {name})\n{attached}{simplified}{}", made(&answer), unshown_text(unshown))
+                format!("{done} {} (server {name})\n{attached}{simplified}{}", made(&answer), effects.text())
             }
         };
         Ok(Output { text, note: None })
