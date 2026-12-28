@@ -449,6 +449,49 @@ fn one_attachment_is_deleted() {
     }
 }
 
+/// The refusal of a name that several have gives their ids, and a file can have one of those for a name.
+#[test]
+fn a_name_that_is_the_id_of_another_is_refused() {
+    clean("name-or-id");
+    let kind = || json!("text/plain");
+    let try_all = |all: Value, wanted: &str| {
+        let server = taking(move |line, _| {
+            let issue = json!({"key": "PROJ-1", "fields": {"summary": "Login fails", "attachment": all}});
+            line.starts_with("GET /rest/api/2/issue/PROJ-1?").then(|| ok(issue))
+        });
+        let deleted = delete("name-or-id", &server, "write", "issue", wanted);
+        let saved = save("name-or-id", &server, wanted, "x.txt");
+        let lines = server.lines();
+        let id = lines.iter().find_map(|line| line.strip_prefix("DELETE /rest/api/2/attachment/").map(str::to_owned));
+        (deleted, saved, id)
+    };
+    let mixed = || json!([file("9", "a.log", kind(), 5), file("11", "a.log", kind(), 5), file("20", "9", kind(), 5)]);
+    let refusal = |wanted: &str, all: &str| {
+        format!(
+            "{wanted:?} is the name and the id of different attachments of issue PROJ-1; give one of these: {all}\n"
+        )
+    };
+    let (deleted, saved, _) = try_all(mixed(), "9");
+    let words = refusal("9", "\"a.log (9)\", \"9 (20)\"");
+    failed(&deleted, 2, &[&words]);
+    failed(&saved, 2, &[&words]);
+    for (wanted, id) in [("a.log (9)", "9"), ("9 (20)", "20"), ("11", "11"), ("20", "20")] {
+        let (deleted, _, gone) = try_all(mixed(), wanted);
+        done(&deleted);
+        assert_eq!(gone.as_deref(), Some(id), "{wanted}");
+    }
+    // The id is that of one with this name.
+    let same = || json!([file("9", "9", kind(), 5), file("20", "9", kind(), 5)]);
+    failed(&try_all(same(), "9").0, 2, &[&refusal("9", "\"9 (9)\", \"9 (20)\"")]);
+    let (deleted, _, gone) = try_all(json!([file("9", "9", kind(), 5)]), "9");
+    done(&deleted);
+    assert_eq!(gone.as_deref(), Some("9"));
+    // A name can look like what a refusal gives.
+    let like = json!([file("9", "a.log", kind(), 5), file("20", "a.log (9)", kind(), 5)]);
+    let words = refusal("a.log (9)", "\"a.log (9)\", \"a.log (9) (20)\"");
+    failed(&try_all(like, "a.log (9)").0, 2, &[&words]);
+}
+
 /// Confluence deletes all versions at once.
 #[test]
 fn the_versions_that_go_along_are_counted() {

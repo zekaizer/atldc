@@ -440,15 +440,24 @@ pub fn added(attachment: &Value) -> String {
     format!("{}, {}", text(&attachment["created"]), or_dash(&attachment["author"]))
 }
 
-/// The newest attachment with the name `wanted`, and the older ones. If there is none, that with the id `wanted`.
+/// The newest attachment with the name `wanted`, and the older ones. If there is none, that with the id `wanted`, or with
+/// both as in `a.log (9)`. Refuses what is the name of one and the id of another.
 pub fn named<'a>(issue: &'a Value, wanted: &str) -> Result<(&'a Value, Vec<&'a Value>), Failure> {
     let all = by_age(issue);
-    let with = |field: &str| all.iter().copied().filter(|one| one[field] == wanted).collect::<Vec<_>>();
-    let mut found = with("filename");
-    let newest = found.pop().or_else(|| with("id").pop());
-    let newest = newest.ok_or_else(|| {
-        let names: Vec<_> =
-            all.iter().map(|one| format!("{} ({})", text(&one["filename"]), text(&one["id"]))).collect();
+    let full = |one: &Value| format!("{} ({})", text(&one["filename"]), text(&one["id"]));
+    let has_name = |one: &Value| one["filename"] == wanted;
+    let has_id = |one: &Value| one["id"] == wanted || full(one) == wanted;
+    let mut found: Vec<_> = all.iter().copied().filter(|one| has_name(one) || has_id(one)).collect();
+    if found.len() > 1 && found.iter().any(|one| has_id(one)) {
+        let found: Vec<_> = found.iter().map(|one| format!("{:?}", full(one))).collect();
+        return Err(Failure::refused(format!(
+            "{wanted:?} is the name and the id of different attachments of issue {}; give one of these: {}",
+            text(&issue["key"]),
+            found.join(", ")
+        )));
+    }
+    let newest = found.pop().ok_or_else(|| {
+        let names: Vec<_> = all.iter().map(|one| full(one)).collect();
         let known = if names.is_empty() { "none".to_owned() } else { fields::listed(&names, ", ") };
         let message = format!("issue {} has no attachment {wanted:?}; it has: {known}", text(&issue["key"]));
         Failure::new(Failure::NOT_FOUND, message)

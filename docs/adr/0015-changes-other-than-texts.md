@@ -128,7 +128,8 @@ Measured with Jira 9.12 and Confluence 7.19 and 9.2:
    ADR 11 says.
 10. **`read issue attachments` and `read issue attachment` do for issues what ADR 12 decides for pages.** Several files
     of an issue can have one name. The newest is saved, as Jira shows that one in a text, and the output gives the ids
-    of the others. An id can stand in place of the name.
+    of the others. An id can stand in place of the name. What is the name of one file and the id of another is refused,
+    and the refusal gives both as `NAME (ID)`, which the commands take too.
 11. **`issue delete-attachment` and `page delete-attachment` take back what was attached.** They need `allow_delete`,
     as Jira has no trash. In 200 issues of the Apache Software Foundation with attachments, people had added 384 files
     and removed 38. If several files of an issue have the name, the refusal gives their ids. The preview shows
