@@ -4,7 +4,7 @@ Date: 2026-12-28
 
 ## Status
 
-Accepted. Adds to ADR 5 and ADR 7, and does for users what ADR 10 does for macros in its point 6.
+Accepted. Adds to ADR 5, ADR 7 and ADR 16, and does for users what ADR 10 does for macros in its point 6.
 
 ## Context
 
@@ -40,14 +40,21 @@ the name, but a server can refuse it with a 403, as that of Apache does to those
 6. **`write` asks for each user that it is to mention, before it sends anything**, and refuses one that the server
    does not have. On Jira it names those that match. A mention of nobody looks right to the one who sends it, so
    without the question nobody would notice.
-7. **A mention that the replaced text has already is not asked for**, so that a text with somebody who left can be
+7. **A user whom the replaced text mentions already is not asked for**, so that a text with somebody who left can be
    changed. Nor is a key, which only comes from what the server gave.
-8. **`preview` does not ask for users**, as for macros. In a field, `issue edit` does, as for every value of a field.
+8. **`preview` does not ask if a user exists**, as for macros. In a field, `issue edit` does, as for every value of a
+   field.
+9. **An update of a page or of a comment on it compares users by their key**, as the old text has keys and the new one
+   names. If the new text has a mention by name, atldc asks for the names of the keys in the old text, each once and
+   only until it has found all names of the new one. `preview` does so too. A user who is found keeps the key, also in a
+   line that is converted.
+10. **If the server gives no names, an update with a mention by name fails and changes nothing.** It is open then if the
+    user is a new one. A text with keys only, as `read` gives it in this case, needs no names and works.
 
 ## Consequences
 
-- A page with 12 mentions costs up to 12 more requests to read. It costs as many to change on Confluence, where the
-  text that is replaced has keys and the new one names.
+- A page with 12 mentions costs up to 12 more requests to read, and up to 12 to change if the new text has a mention by
+  name. Each user who is new there costs one more. Without a mention by name a change costs none.
 - Signs that a name can have on Jira but that are marks in Markdown, such as `*`, `<` or a backtick, make no mention.
   On Jira such a mention is read as `@name` and stays a loss.
 - A link to a user with a text of its own is a loss too. As a mention it would show the name.

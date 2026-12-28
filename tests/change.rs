@@ -5,7 +5,9 @@ mod common;
 
 use serde_json::{Value, json};
 
-use common::{Out, Reply, Server, done, failed, file, json_of, lab, lab_with_macros, ok, run, status};
+use common::{
+    Out, Reply, Server, call, configure, done, failed, file, home, json_of, lab, lab_with_macros, ok, run, status,
+};
 
 const GRADES: [&str; 2] = ["preview", "write"];
 const UPDATE_PAGE: [&str; 3] = ["page", "update", "123"];
@@ -229,10 +231,165 @@ fn a_body_with_what_markdown_cannot_hold_is_replaced_only_on_demand() {
     }
 }
 
+/// A body with parts that Markdown cannot hold, and with an image whose name is not one of atldc.
+const RICH: &str = "<ac:layout><ac:layout-section ac:type=\"two_equal\"><ac:layout-cell>\
+    <ac:structured-macro ac:name=\"toc\" ac:macro-id=\"m1\" />\
+    <p style=\"color: red;\">One <ac:inline-comment-marker ac:ref=\"r1\">marked</ac:inline-comment-marker> word</p>\
+    </ac:layout-cell><ac:layout-cell>\
+    <p><ac:image ac:align=\"right\"><ri:attachment ri:filename=\"screenshot.png\" /></ac:image></p>\
+    <p><ac:link><ri:user ri:userkey=\"k1\" /></ac:link> and <ac:emoticon ac:name=\"tick\" /></p>\
+    </ac:layout-cell></ac:layout-section></ac:layout>";
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\nold";
+
+fn rich() -> Bodies {
+    Bodies { page: RICH, page_comment: RICH, ..plain() }
+}
+
+/// As `Bodies::serve`, with the image that `RICH` shows.
+fn serve_image(image: impl Fn() -> Reply + Send + 'static) -> Server {
+    Server::by_line(move |line, _| match line {
+        "GET /rest/api/content/123/child/attachment?filename=screenshot.png" => ok(json!({"results": [{}]})),
+        "GET /download/attachments/123/screenshot.png?download=true" => image(),
+        _ => rich().answer(line),
+    })
+}
+
+/// The Markdown of the page or comment, printed and saved. The image is beside the file of the second one.
+fn read_twice(name: &str, server: &Server, command: &[&str]) -> [(String, String); 2] {
+    let shown = if command.len() == 3 { vec!["page", "show", "123"] } else { vec!["page", "comment", "123", "778"] };
+    let printed = run(name, &lab(server), &[&["read"], &shown[..]].concat());
+    done(&printed);
+    let printed = printed.stdout.split_once("no write takes it):\n").expect("body").1.to_owned();
+    let folder = home(name);
+    for file in ["page.md", "screenshot.png"] {
+        _ = std::fs::remove_file(folder.join(file));
+    }
+    done(&call(name, &[&["read"], &shown[..], &["--save", "page.md"]].concat(), ""));
+    let saved = std::fs::read_to_string(folder.join("page.md")).expect("page.md");
+    assert!(
+        saved.contains("(screenshot.png)") && printed.contains("(attachment:screenshot.png)"),
+        "{saved}\n{printed}"
+    );
+    [("printed.md".to_owned(), printed), ("page.md".to_owned(), saved)]
+}
+
+fn png() -> Reply {
+    Reply { body: PNG.into(), ..ok(Value::Null) }
+}
+
+/// Runs an update of `RICH` with `text` in the file `file` of the folder that atldc runs in.
+fn update_rich(name: &str, grade: &str, command: &[&str], (file, text): (&str, &str), more: &[&str]) -> Out {
+    std::fs::write(home(name).join(file), text).expect("file");
+    call(name, &[&[grade], command, &["--body-file", file, "--body-hash", &hash(RICH)], more].concat(), "")
+}
+
+#[test]
+fn what_the_markdown_does_not_change_stays_as_it_is() {
+    for command in &UPDATES[..2] {
+        let server = serve_image(png);
+        for (file, text) in read_twice("stays", &server, command) {
+            for (from, to, old, new) in [
+                ("", "", "", ""),
+                ("\n", "\r\n", "", ""),
+                ("word", "text", " word</p>", " text</p>"),
+                ("marked", "noted", ">marked<", ">noted<"),
+                (
+                    "One marked word",
+                    "One marked word\n\nTwo **new**",
+                    "word</p>",
+                    "word</p><p>Two <strong>new</strong></p>",
+                ),
+                (
+                    "One marked word\n\n",
+                    "",
+                    &RICH[RICH.find("<p style").expect("p")..RICH.find("</ac:layout-cell>").expect("cell")],
+                    "",
+                ),
+            ] {
+                let text = if from.is_empty() { text.clone() } else { text.replace(from, to) };
+                let out = update_rich("stays", "write", command, (&file, &text), &[]);
+                done(&out);
+                let body = &sent(&server)["body"]["storage"]["value"];
+                assert_eq!(body.as_str(), Some(RICH.replacen(old, new, 1).as_str()), "{file}: {from:?} is {to:?}");
+                assert!(!out.stdout.contains("attached") && !out.stdout.contains("simplified"), "{}", out.stdout);
+            }
+        }
+        let attached = changes(&server).into_iter().filter(|line| !line.starts_with("PUT ")).collect::<Vec<_>>();
+        assert_eq!(attached, [""; 0]);
+    }
+}
+
+#[test]
+fn a_refusal_names_only_what_the_changed_parts_lose() {
+    for command in &UPDATES[..2] {
+        let server = serve_image(png);
+        let [(file, text), _] = read_twice("names", &server, command);
+        // The words around the emoticon can change, but not the emoticon.
+        let text = text.replace(":tick:", "x").replace("(tick)", "x");
+        for grade in GRADES {
+            let out = update_rich("names", grade, command, (&file, &text), &[]);
+            failed(&out, 2, &["Markdown cannot hold", "emoticon", "nothing was changed", "--allow-loss"]);
+            for kept in ["layout", "colour", "inline comment", "toc"] {
+                assert!(!out.stderr.contains(kept), "{kept}: {}", out.stderr);
+            }
+        }
+        assert_eq!(changes(&server), [""; 0]);
+        done(&update_rich("names", "write", command, (&file, &text), &["--allow-loss"]));
+        let body = sent(&server)["body"]["storage"]["value"].as_str().expect("body").to_owned();
+        let changed = RICH.find("<p><ac:link>").expect("p");
+        assert_eq!(body[..changed], RICH[..changed]);
+        assert!(!body.contains("ac:emoticon"), "{body}");
+    }
+}
+
+#[test]
+fn an_image_with_another_content_is_attached_and_takes_the_place() {
+    let server = serve_image(png);
+    let [_, (file, text)] = read_twice("content", &server, UPDATES[0]);
+    std::fs::write(home("content").join("screenshot.png"), [PNG, b"er"].concat()).expect("image");
+    let out = update_rich("content", "write", UPDATES[0], (&file, &text), &["--allow-loss"]);
+    done(&out);
+    let [image, _] = &changes(&server)[..] else { panic!("{:?}", server.lines()) };
+    assert_eq!(image, "POST /rest/api/content/123/child/attachment");
+    assert!(sent(&server).to_string().contains("screenshot-"), "{}", sent(&server));
+    assert!(sent(&server).to_string().contains("ac:name=\\\"toc\\\""), "{}", sent(&server));
+}
+
+#[test]
+fn an_image_that_cannot_be_compared_stops_the_update() {
+    let server = serve_image(png);
+    let [_, (file, text)] = read_twice("compared", &server, UPDATES[0]);
+    let server = serve_image(|| status(403, json!({"message": "No permission"})));
+    for grade in GRADES {
+        configure("compared", &lab(&server));
+        failed(&update_rich("compared", grade, UPDATES[0], (&file, &text), &[]), 4, &["403"]);
+    }
+    assert_eq!(changes(&server), [""; 0]);
+    // Nothing is downloaded for a body that somebody has changed.
+    let older = hash("Older");
+    let args = [&["write"], UPDATES[0], &["--body-file", &file, "--body-hash", &older]].concat();
+    let before = server.lines().len();
+    failed(&call("compared", &args, ""), 2, &["read it again"]);
+    assert!(!server.lines()[before..].iter().any(|line| line.contains("download")), "{:?}", server.lines());
+}
+
+#[test]
+fn an_empty_text_does_not_empty_the_cells_of_a_layout() {
+    for text in ["", "\n", "<!-- a -->\n"] {
+        let server = rich().serve();
+        configure("empty", &lab(&server));
+        failed(&update_rich("empty", "write", UPDATES[0], ("empty.md", text), &["--allow-loss"]), 2, &["is empty"]);
+        assert_eq!(changes(&server), [""; 0]);
+    }
+}
+
 #[test]
 fn a_preview_of_an_update_shows_the_new_body_and_changes_nothing() {
     for (command, about) in [
-        (UPDATES[0], "Change of page 123 Notes\n\nNew body (Confluence storage format):\n<p>New <em>text</em></p>\n"),
+        (
+            UPDATES[0],
+            "Change of page 123 Notes\n\nNew body (Confluence storage format; what has the same Markdown as before is unchanged):\n<p>New <em>text</em></p>\n",
+        ),
         (UPDATES[3], "Change of comment 10100 on PROJ-1\n\nNew body (Jira wiki markup):\nNew _text_\n"),
     ] {
         let server = plain().serve();
@@ -351,6 +508,99 @@ fn a_macro_that_the_server_does_not_have_stops_the_update() {
         failed(&run("macro", &lab_with_macros(&server), &args), 2, &["no macro plantuml"]);
     }
     assert!(!changes(&server).iter().any(|line| line.starts_with("PUT ")), "{:?}", server.lines());
+}
+
+const MENTIONS: &str = "<p style=\"color: red;\">Ask <ac:link><ri:user ri:userkey=\"k1\" /></ac:link> or \
+    <ac:link><ri:user ri:userkey=\"k2\" /></ac:link> first</p><p>End</p>";
+
+/// `names` answers the questions for the name of a user.
+fn serve_mentions(names: impl Fn(&str) -> Reply + Send + 'static) -> Server {
+    let bodies = Bodies { page: MENTIONS, page_comment: MENTIONS, ..plain() };
+    Server::by_line(move |line, _| match line.split_once("/rest/api/user?") {
+        Some((_, question)) => names(question),
+        None => bodies.answer(line),
+    })
+}
+
+fn known_user(question: &str) -> Reply {
+    match question {
+        "key=k1" | "username=lee" => ok(json!({"username": "lee", "userKey": "k1", "displayName": "Lee"})),
+        "key=k2" | "username=park" => ok(json!({"username": "park", "userKey": "k2", "displayName": "Park"})),
+        "username=choi" => ok(json!({"username": "choi", "userKey": "k3", "displayName": "Choi"})),
+        _ => status(404, json!({"message": "No user"})),
+    }
+}
+
+/// Saves the page or comment to `name.md` and gives its text.
+fn save_mentions(name: &str, server: &Server, command: &[&str]) -> String {
+    let shown = if command.len() == 3 { vec!["page", "show", "123"] } else { vec!["page", "comment", "123", "778"] };
+    configure(name, &lab(server));
+    _ = std::fs::remove_file(home(name).join("saved.md"));
+    done(&call(name, &[&["read"], &shown[..], &["--save", "saved.md"]].concat(), ""));
+    std::fs::read_to_string(home(name).join("saved.md")).expect("saved.md")
+}
+
+/// Runs an update of `MENTIONS` with `text`, and gives the questions for users that it asks.
+fn update_mentions(name: &str, server: &Server, grade: &str, command: &[&str], text: &str) -> (Out, Vec<String>) {
+    std::fs::write(home(name).join("changed.md"), text).expect("file");
+    let before = server.lines().len();
+    let hash = hash(MENTIONS);
+    let out = call(name, &[&[grade], command, &["--body-file", "changed.md", "--body-hash", &hash]].concat(), "");
+    let lines = server.lines().split_off(before);
+    (out, lines.iter().filter_map(|line| Some(line.split_once("/api/user?")?.1.to_owned())).collect())
+}
+
+#[test]
+fn a_mention_that_stays_keeps_its_key() {
+    let choi = "<ac:link><ri:user ri:username=\"choi\" /></ac:link>";
+    for command in &UPDATES[..2] {
+        let server = serve_mentions(known_user);
+        let text = save_mentions("stays-user", &server, command);
+        assert_eq!(text, "Ask [~lee] or [~park] first\n\nEnd\n");
+        for (from, to, old, new, more) in [
+            ("End", "Stop", "End", "Stop".to_owned(), None),
+            ("first", "now", "first", "now".to_owned(), None),
+            ("[~lee]", "[~userkey:k1]", "", String::new(), None),
+            ("End", "[~lee]", "End", "<ac:link><ri:user ri:userkey=\"k1\" /></ac:link>".to_owned(), None),
+            ("End", "End [~choi] [~choi]", "End", format!("End {choi} {choi}"), Some("username=choi")),
+        ] {
+            let (out, asked) = update_mentions("stays-user", &server, "write", command, &text.replace(from, to));
+            done(&out);
+            let want = MENTIONS.replacen(old, &new, 1);
+            assert_eq!(sent(&server)["body"]["storage"]["value"], json!(want), "{from} is {to}");
+            assert_eq!(asked, ["key=k1", "key=k2"].into_iter().chain(more).collect::<Vec<_>>(), "{from} is {to}");
+        }
+        let (out, asked) = update_mentions("stays-user", &server, "write", command, &text.replace("End", "[~min]"));
+        failed(&out, 2, &["no user \"min\"", "nothing was sent"]);
+        assert_eq!(asked, ["key=k1", "key=k2", "username=min"]);
+        // A preview compares the users, but does not look for the new one.
+        let (out, asked) = update_mentions("stays-user", &server, "preview", command, &text.replace("End", "[~min]"));
+        done(&out);
+        assert_eq!(asked, ["key=k1", "key=k2"]);
+    }
+}
+
+#[test]
+fn a_text_with_the_keys_of_users_needs_no_names() {
+    for command in &UPDATES[..2] {
+        let server = serve_mentions(|_| status(403, json!({"message": "No permission"})));
+        let text = save_mentions("keys", &server, command);
+        assert_eq!(text, "Ask [~userkey:k1] or [~userkey:k2] first\n\nEnd\n");
+        for (from, to) in [("End", "End"), ("End", "Stop"), ("first", "now")] {
+            let (out, asked) = update_mentions("keys", &server, "write", command, &text.replace(from, to));
+            done(&out);
+            assert_eq!(sent(&server)["body"]["storage"]["value"], json!(MENTIONS.replacen(from, to, 1)));
+            assert_eq!(asked, [""; 0]);
+        }
+        // Without the names nobody knows if this is one of the two.
+        let changed = changes(&server).len();
+        for grade in GRADES {
+            let (out, asked) = update_mentions("keys", &server, grade, command, &text.replace("End", "[~lee]"));
+            failed(&out, 4, &["403", "[~lee]", "nothing was changed"]);
+            assert_eq!(asked, ["key=k1"], "no more after a failure");
+        }
+        assert_eq!(changes(&server).len(), changed);
+    }
 }
 
 /// Somebody who left stays in the text, and only a new mention is meant to reach someone.

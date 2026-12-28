@@ -89,7 +89,9 @@ Commands:
   atldc <preview|write> page create --space <KEY> --title <TEXT> [--parent <PAGE>] --body-file <FILE>
   atldc <preview|write> page comment <PAGE> --body-file <FILE> [--reply-to <COMMENT>]
   atldc <preview|write> page update <PAGE> --body-file <FILE> --body-hash <HASH> [--allow-loss] [--note <TEXT>]
-                                     Replace the body. read page history shows the note
+                                     Change the body. FILE has all of it, and only the parts whose Markdown differs are
+                                     replaced: macros, colours, comments and layouts in the others stay. read page
+                                     history shows the note
   atldc <preview|write> page update-comment <PAGE> <COMMENT> --body-file <FILE> --body-hash <HASH> [--allow-loss]
   atldc <preview|write> page rename <PAGE> --title <TEXT>
   atldc <preview|write> page move <PAGE> --parent <PAGE>
@@ -145,7 +147,8 @@ Options:
   --body-hash <HASH>   The hash that read prints with the body that is to be replaced or deleted. If the body on the
                        server has another hash by now, nothing is changed
   --allow-loss         Replace a body although it has something that Markdown cannot hold, which is then gone. Without
-                       this it is refused, with a list of what that is
+                       this it is refused, with a list of what that is. Of a page or a comment on it, that counts only
+                       in the parts that are replaced
   --set <FIELD=VALUE>  Give a field this value, both as issue show prints them: \"Priority=High\", \"Labels=a, b\". A user is
                        given by the user name, or as currentUser(), and a sprint by its name or id. \"Assignee=\" empties the
                        field, and \"Sprint=\" moves the issue to the backlog

@@ -268,7 +268,7 @@ pub struct Names<'a> {
     client: Option<&'a Client<'a>>,
     /// As the server gives them, by key. Null is one that it does not have.
     users: RefCell<BTreeMap<String, Value>>,
-    failure: RefCell<Option<String>>,
+    pub failure: RefCell<Option<Failure>>,
     mentioned: RefCell<BTreeSet<String>>,
 }
 
@@ -280,7 +280,7 @@ impl<'a> Names<'a> {
         Self { client, users: RefCell::new(users), failure: RefCell::default(), mentioned: RefCell::default() }
     }
 
-    fn name(&self, key: &str) -> Option<String> {
+    pub fn name(&self, key: &str) -> Option<String> {
         let known = self.users.borrow().get(key).cloned();
         let found = match (known, self.client) {
             (Some(user), _) => user,
@@ -288,7 +288,7 @@ impl<'a> Names<'a> {
                 let user = match client.get(&["rest", "api", "user"], &[("key", key)], "username") {
                     Err(failure) if failure.status == Some(404) => Value::Null,
                     Err(failure) => {
-                        self.failure.replace(Some(failure.message));
+                        self.failure.replace(Some(failure));
                         return None;
                     }
                     Ok(user) => user,
@@ -308,7 +308,7 @@ impl<'a> Names<'a> {
         let mentioned = self.mentioned.borrow().iter().cloned().collect::<Vec<_>>().join(", ");
         let known = if mentioned.is_empty() { String::new() } else { format!("Mentioned: {mentioned}\n") };
         let unknown = self.failure.borrow().as_ref().map_or(String::new(), |failure| {
-            format!("Mentioned by key, as the server gave no names: {}\n", one_line(failure))
+            format!("Mentioned by key, as the server gave no names: {}\n", one_line(&failure.message))
         });
         known + &unknown
     }
@@ -433,6 +433,11 @@ fn save_body(
     Ok(names.text() + &saved)
 }
 
+/// What is in an attachment. `None` is one that is not there or that is too large.
+pub fn attachment_content(client: &Client<'_>, page: &str, name: &str) -> Result<Option<Vec<u8>>, Failure> {
+    if is_attached(client, page, name)? { client.download(&attachment_file(client, page, name)) } else { Ok(None) }
+}
+
 /// Where the file of an attachment is.
 fn attachment_file(client: &Client<'_>, page: &str, name: &str) -> Url {
     let mut url = client.url(&["download", "attachments", page, name]);
@@ -452,15 +457,7 @@ fn markdown(
     macros: &Macros,
     users: Users<'_>,
 ) -> Result<Converted, String> {
-    storage_to_markdown(
-        stored(content),
-        client.base,
-        content["space"]["key"].as_str().unwrap_or(""),
-        image,
-        macros,
-        users,
-        &theme::MARKUP,
-    )
+    storage_to_markdown(stored(content), client.base, space_of(content), image, macros, users, &theme::MARKUP)
 }
 
 /// The title of the page and its URL.
@@ -606,43 +603,33 @@ pub fn named(client: &Client<'_>, page: &Page) -> Result<(String, String), Failu
     Ok((text(&found["id"]), name(&found)))
 }
 
-/// The page as it is, for a change of it.
-pub fn old_page(client: &Client<'_>, page: &Page, macros: &Macros) -> Result<(Value, Old), Failure> {
+/// The page as it is, for a change of it. What is lost and who is new depend on the new text.
+pub fn old_page(client: &Client<'_>, page: &Page) -> Result<(Value, Old), Failure> {
     let found = find_page(client, page, "body.storage,version,space")?;
-    let (loss, users) = held(client, &found, macros);
     let old = Old {
         name: name(&found),
         url: page_link(client, &text(&found["id"])),
         body: stored(&found).to_owned(),
         format: change::STORAGE,
-        loss,
-        users,
+        loss: None,
+        users: BTreeSet::new(),
     };
     Ok((found, old))
 }
 
 /// As `old_page`, for a comment.
-pub fn old_comment(client: &Client<'_>, page: &Page, id: &str, macros: &Macros) -> Result<(Value, Old), Failure> {
+pub fn old_comment(client: &Client<'_>, page: &Page, id: &str) -> Result<(Value, Old), Failure> {
     let found = show_comment(client, page, id)?;
     let page = text(&found["container"]["id"]);
-    let (loss, users) = held(client, &found, macros);
     let old = Old {
         name: format!("comment {id} on page {page}"),
         url: comment_link(client, &page, id),
         body: stored(&found).to_owned(),
         format: change::STORAGE,
-        loss,
-        users,
+        loss: None,
+        users: BTreeSet::new(),
     };
     Ok((found, old))
-}
-
-/// What Markdown cannot hold of the body, and who the body mentions.
-fn held(client: &Client<'_>, content: &Value, macros: &Macros) -> (Option<String>, BTreeSet<String>) {
-    match markdown(client, content, &|_| None, macros, &|_| None) {
-        Ok(markdown) => ((!markdown.lost.is_empty()).then(|| markdown.lost.to_string()), markdown.users),
-        Err(e) => (Some(format!("all of it, as it is not converted: {e}")), BTreeSet::new()),
-    }
 }
 
 /// The next version of `old`, which is a page or a comment. The server keeps the body and the parent if none is given.
@@ -684,6 +671,11 @@ pub fn contents(client: &Client<'_>, content: &Value) -> Result<Contents, Failur
 pub fn page_of(content: &Value) -> &str {
     let page = if content["type"] == "comment" { &content["container"] } else { content };
     page["id"].as_str().unwrap_or("-")
+}
+
+/// The key of the space that the page or comment is in.
+pub fn space_of(content: &Value) -> &str {
+    content["space"]["key"].as_str().unwrap_or("")
 }
 
 /// Where a change of the page or comment goes.

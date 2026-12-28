@@ -1,0 +1,65 @@
+# 16. Unchanged parts of a page stay
+
+Date: 2026-12-28
+
+## Status
+
+Accepted. Replaces point 3 of ADR 11 for pages and their comments, and what ADR 11 says against keeping the parts that
+Markdown cannot hold.
+
+## Context
+
+`page update` wrote the whole body from the Markdown again. A body with anything that Markdown cannot hold was refused,
+and `--allow-loss` removed all of it, also from parts that nobody had changed.
+
+Measured with the 400 pages of the public Confluence of Apache that were changed last: 285 have something like that.
+Most often it is a macro such as the table of contents, a colour, a Jira macro or a status. So atldc could not correct
+one word in seven of ten pages.
+
+When a body is replaced, atldc has the old body, and the hash proves that the caller has read it. It can make the same
+Markdown again and compare it with the new one.
+
+## Decision
+
+1. **A part whose Markdown is the same keeps its storage format, byte for byte.** Only what has changed is converted.
+   This holds for `page update` and `page update-comment`.
+2. **The parts are blocks, items of lists, rows and cells of tables, and the words of a line.** Quotes, callouts and
+   macros with a body are compared inside too. A word changes in its place if it is in one text of the storage format,
+   and a date in its `<time>`. Any other change of a line converts the line.
+3. **The parts are compared by what the Markdown says, not by how it is written.** The end of the lines, empty lines, or
+   `__a__` for `**a**` are no change. The text of `read page show` and a file of `--save` count as the same, and an image
+   beside such a file is the attachment as long as its content is the same. A mention is compared by its user, so the
+   name and the key of a user are the same (ADR 17).
+4. **The longest common sequence decides which parts are the same.** Between two of these, a changed part takes the place
+   of an old one of the same kind, in their order. A part that is the same as an old one at another place of the same list,
+   table or body is moved. Nothing is compared by similarity.
+5. **What Markdown does not show stays**: the cells of a layout, empty paragraphs, the attributes of a list. A new part
+   goes behind the one before it, into the same element.
+6. **The line `[macro NAME: …]` stands for the macro.** Without the line the macro is gone and its body stays. A changed
+   value changes the parameter. Any other change of the line makes it text, and the macro is lost.
+7. **An update is refused if a changed part loses something**, and the refusal names only that. A part that is taken out
+   is no loss. It is one if its text is now somewhere else, or if another part between the same neighbours has changed,
+   as it is open then which one is gone. `--allow-loss` allows the losses.
+8. **The result is read again.** If it does not say what the new Markdown says, atldc converts the whole text, and all
+   that is lost counts.
+
+## Consequences
+
+- With the same 400 pages, one word more at up to 12 places of each is refused for 10 of 4222 changes, where it was
+  3130. All 10 are in code without a macro that has colours or a link.
+- The last change of 347 of the pages, made as a change of the Markdown, is refused for 32, where it was 267. Most of
+  these do lose something, such as the label of a status or a sentence with a comment.
+- The comparison costs up to 0.2 seconds of the processor for the largest of these pages.
+- The history of a page shows what the caller has changed, and no other differences.
+- Colours and comments stay with the words around a change. A new word gets the colour of the word before it.
+- An update of a saved text can download images to compare them. An image of atldc has a hash in its name and needs none.
+- `issue update` stays as in ADR 11. Wiki markup holds little that Markdown cannot, and its texts have no such elements.
+
+## Alternatives rejected
+
+- **Only whole blocks.** One word in a line with a status would lose the status, and one in a table all colours of the table.
+- **Marks in the Markdown for the parts that it cannot hold.** Every reader would pay for them, and an agent can break
+  them.
+- **Pairs by similarity.** Which part keeps its comment would depend on a limit that nobody sees.
+- **Commands for single changes, such as replacing a text.** They would need a second way to name a place, and the
+  loss would stay the same for a line that has to be converted.
