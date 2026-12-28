@@ -1042,6 +1042,53 @@ fn several_issues_move_to_a_status() {
     assert_eq!(out.stdout.matches("\nStatus: Open -> In Progress\n").count(), 2, "{}", out.stdout);
 }
 
+/// PROJ-5 is at the status, with a way to `other` only.
+fn server_with_one_moved(other: &'static str) -> Server {
+    Server::by_line(move |line, _| match line {
+        line if line.starts_with("GET /rest/api/2/issue/PROJ-5?") => {
+            let mut issue = issue_without_sprint();
+            issue["fields"]["status"] = json!({"name": "In Progress"});
+            ok(issue)
+        }
+        line if line.starts_with("GET /rest/api/2/issue/PROJ-5/transitions?") => {
+            ok(json!({"transitions": [{"id": "51", "name": "Next", "to": {"name": other}, "fields": {}}]}))
+        }
+        line => answer(line),
+    })
+}
+
+#[test]
+fn an_issue_that_has_the_status_already_is_no_change() {
+    let call = |name: &str, server: &Server, grade: &str, options: &[&str]| {
+        both(name, server, grade, "transition", &[&["--to", "in progress"], options].concat())
+    };
+    let first = ("POST /rest/api/2/issue/PROJ-1/transitions".to_owned(), json!({"transition": {"id": "21"}}));
+    for grade in ["preview", "write"] {
+        let server = server_with_one_moved("Open");
+        let out = call("moved-already", &server, grade, &[]);
+        done(&out);
+        let name = "issue PROJ-5 Login fails, which is In Progress already";
+        let shown = format!("\nStatus: Open -> In Progress\n\nNo change of {name}\n{}/browse/PROJ-5 (", server.url);
+        assert!(out.stdout.contains(&shown), "{}", out.stdout);
+        assert_eq!(changes_of(&server), if grade == "write" { vec![first.clone()] } else { vec![] });
+        let changes = if grade == "write" { "changed" } else { "changes" };
+        let found = json_of(&call("moved-already", &server_with_one_moved("Open"), grade, &["--json"]));
+        assert_eq!(found["issues"][1]["name"], json!(name));
+        assert_eq!(found["issues"][1][changes], json!([]));
+
+        let server = server_with_one_moved("Open");
+        let words = "PROJ-5: issue PROJ-5 is In Progress already and has no transition to it that could change fields; \
+                     issue edit changes them\n";
+        failed(&call("moved-set", &server, grade, &["--set", "Priority=High"]), 2, &["nothing was changed", words]);
+        assert_eq!(changes_of(&server), []);
+    }
+    // A transition can lead back to the status.
+    let server = server_with_one_moved("In Progress");
+    done(&call("moved-again", &server, "write", &[]));
+    let second = ("POST /rest/api/2/issue/PROJ-5/transitions".to_owned(), json!({"transition": {"id": "51"}}));
+    assert_eq!(changes_of(&server), [first, second]);
+}
+
 #[test]
 fn json_has_each_of_several_issues() {
     let server = server();

@@ -185,6 +185,7 @@ pub fn edit(client: &Client<'_>, boards: &Boards, key: &str, entries: &Entries) 
 }
 
 /// Moves the issue `key` to the status `to`, or by the transition with this name or id, and gives fields a value on the way.
+/// If it has the status and no transition leads back to it, there is nothing to do.
 pub fn transition(client: &Client<'_>, boards: &Boards, key: &str, to: &str, set: &[Entry]) -> Result<Steps, Failure> {
     let issue = client.get(&["rest", "api", "2", "issue", key], &[("expand", "names")], "key")?;
     let path = ["rest", "api", "2", "issue", key, "transitions"];
@@ -198,6 +199,14 @@ pub fn transition(client: &Client<'_>, boards: &Boards, key: &str, to: &str, set
         fitting = vec![listed];
     }
     let status = or_dash(&issue["fields"]["status"]);
+    if fitting.is_empty() && is_same(&status, to) {
+        if !set.is_empty() {
+            let reason = "already and has no transition to it that could change fields; issue edit changes them";
+            return Err(Failure::refused(format!("issue {key} is {status} {reason}")));
+        }
+        let name = format!("{}, which is {status} already", jira::name(&issue));
+        return Ok(Steps { name, url: client.url(&["browse", key]), steps: Vec::new() });
+    }
     let [transition] = fitting[..] else {
         return Err(Failure::refused(if fitting.is_empty() {
             let reachable = jira::reachable(&found["transitions"]).unwrap_or_else(|| "no other status".to_owned());
