@@ -657,8 +657,7 @@ impl Editor<'_, '_> {
         let pairs = |old: &[Token<'_>], new: &[Token<'_>]| {
             let keys = |tokens: &[Token<'_>]| tokens.iter().map(|token| format!("{token:?}")).collect::<Vec<_>>();
             let (old, new) = (keys(old), keys(new));
-            let all = |count: usize| (0..count).collect::<Vec<_>>();
-            common(&all(old.len()), &all(new.len()), &|i, j| old[i] == new[j])
+            common(old.len(), new.len(), |i, j| old[i] == new[j])
         };
         // Behind a macro with a body its line has no place for more.
         if origin.line.is_none() && is_macro(old) && !is_macro(new) {

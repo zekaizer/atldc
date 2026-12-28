@@ -102,9 +102,8 @@ impl<'p> Gap<'p> {
         const MOST: usize = 1 << 20;
         let (count, width) = (self.olds.len(), self.news.len());
         if count * width > MOST {
-            let all = |count: usize| (0..count).collect::<Vec<_>>();
             let has_half = |a: usize, b: usize| self.shared(a, b) * 2 >= self.old_words[a].len();
-            return common(&all(count), &all(width), &|a, b| is_kind(a, b) && (!self.hides[a] || has_half(a, b)));
+            return common(count, width, |a, b| is_kind(a, b) && (!self.hides[a] || has_half(a, b)));
         }
         let most = count.min(width) + 1;
         let mut found = Vec::new();
@@ -165,11 +164,10 @@ pub fn plan(
         Nothing,
     }
     let is_same = |i: usize, j: usize| old[i].keys.contains(&new[j].keys[0]);
-    let all = |count: usize| (0..count).collect::<Vec<_>>();
     let mut from = vec![Match::Nothing; new.len()];
     let mut is_used = vec![false; old.len()];
     let mut counts = vec![false; old.len()];
-    let pairs = common(&all(old.len()), &all(new.len()), &is_same);
+    let pairs = common(old.len(), new.len(), is_same);
     for (i, j) in &pairs {
         from[*j] = Match::Same(*i);
         is_used[*i] = true;
