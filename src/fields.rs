@@ -59,6 +59,16 @@ const ELSEWHERE: [(&str, &str); 5] = [
     ("attachment", "issue attach"),
 ];
 
+/// What JQL calls some fields, and the name that atldc has for the summary.
+const OTHER_NAMES: [(&str, &str); 6] = [
+    ("type", "issuetype"),
+    ("due", "duedate"),
+    ("fixVersion", "fixVersions"),
+    ("affectedVersion", "versions"),
+    ("component", "components"),
+    ("title", "summary"),
+];
+
 /// Kinds of custom field that Jira Software has.
 const SPRINT: &str = "com.pyxis.greenhopper.jira:gh-sprint";
 const EPIC: &str = "com.pyxis.greenhopper.jira:gh-epic-link";
@@ -311,14 +321,16 @@ impl Form<'_> {
         let others = self.issue["names"].as_object().into_iter().flatten().map(|(id, name)| (id.as_str(), name));
         let mut all: Vec<_> = known.chain(others.filter(|(id, _)| self.fields[id].is_null())).collect();
         let is_same = |known: &str| known.to_lowercase() == wanted.to_lowercase();
+        let is_other = |id: &str| OTHER_NAMES.iter().any(|(known, of)| is_same(known) && *of == id);
         let distance = |(id, name): &(&str, &Value)| match name.as_str() {
             _ if is_same(id) => 0,
             Some(name) if name == wanted => 1,
             Some(name) if is_same(name) => 2,
-            _ => 3,
+            _ if is_other(id) => 3,
+            _ => 4,
         };
         let nearest = all.iter().map(distance).min();
-        all.retain(|field| distance(field) < 3 && Some(distance(field)) == nearest);
+        all.retain(|field| distance(field) < 4 && Some(distance(field)) == nearest);
         let is_there = |(id, _): &(&str, &Value)| !self.fields[id].is_null();
         if all.iter().any(is_there) {
             all.retain(is_there);
