@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::slice::from_ref;
 
 use crate::model::{Align, Block, Cell, Inline, Kind, Source, Style, Target, Task, USER_KEY, is_user, plain};
-use crate::parse::parse;
+use crate::parse::{in_anchor, parse};
 use crate::read::without_anchors;
 use crate::theme::Css;
 use crate::words::line_key;
@@ -298,7 +298,7 @@ impl<'a> Writer<'a> {
                         }
                         Target::Anchor(name) => self.link_to(name, |w| w.line(content)),
                         Target::Heading { text, earlier } => {
-                            let mut name = without_anchors(text, |name| self.anchors.contains(name));
+                            let mut name = without_anchors(&in_anchor(text), |name| self.anchors.contains(name));
                             if *earlier > 0 {
                                 name += &format!(".{earlier}");
                             }

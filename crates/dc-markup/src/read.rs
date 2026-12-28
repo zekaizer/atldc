@@ -16,7 +16,7 @@ use crate::markdown::{
 };
 use crate::model::{Align, Kind, Macro, Style, USER_KEY, is_user, pixels};
 use crate::origin::{Origin, Span};
-use crate::parse::is_notation;
+use crate::parse::{in_anchor, is_notation};
 use crate::theme::stored;
 use crate::{Converted, Files, Lost, Macros, Theme, Users};
 
@@ -1697,9 +1697,11 @@ fn finish(line: Line) -> Vec<Piece> {
 /// What a line says without its marks, as `plain` of the model.
 fn plain(pieces: &[Piece]) -> String {
     let text = pieces.iter().map(|piece| match piece {
-        Piece::Text(text) | Piece::Code(text) | Piece::Url(text) | Piece::Image { alt: text, .. } => text,
-        Piece::Break => " ",
-        _ => "",
+        Piece::Text(text) | Piece::Code(text) | Piece::Url(text) | Piece::Image { alt: text, .. } => text.clone(),
+        Piece::Break => " ".to_owned(),
+        Piece::Mention(name) => format!("[~{name}]"),
+        Piece::Macro(shown) => shown.to_string(),
+        _ => String::new(),
     });
     text.collect()
 }
@@ -1712,7 +1714,7 @@ fn names(headings: &[String], anchors: &HashMap<String, usize>, targets: &HashSe
     let mut names = HashMap::new();
     let mut earlier = HashMap::new();
     for (text, name) in headings.iter().zip(heading_names(&shown)) {
-        let text = without_anchors(text, |name| anchors.contains_key(name));
+        let text = without_anchors(&in_anchor(text), |name| anchors.contains_key(name));
         let anchor: String = text.split_whitespace().collect();
         let count: &mut usize = earlier.entry(anchor.clone()).or_default();
         let anchor = if *count == 0 { anchor } else { format!("{anchor}.{count}") };
@@ -2312,6 +2314,24 @@ mod tests {
         check_lost(&of(users), "\\[macro m: p=@2c92 @kim]", &[("macro m", 1), ("user link", 2)]);
         let unknown = "<ri:shortcut ri:key=\"jira\" ri:parameter=\"A-1\" />";
         check_lost(&of(unknown), "\\[macro m: p=ri:shortcut jira A-1]", &[("macro m", 1), ("ri:shortcut", 1)]);
+    }
+
+    /// Confluence takes the values of the parameters for text of the heading, and has no text for a user.
+    #[test]
+    fn a_link_to_a_heading_with_a_macro() {
+        let status = macro_of(
+            "status",
+            "<ac:parameter ac:name=\"colour\">Green</ac:parameter><ac:parameter ac:name=\"title\">A b</ac:parameter>",
+        );
+        let kim = "<ac:link><ri:user ri:username=\"kim\" /></ac:link>";
+        for (heading, anchor, expected) in [
+            (format!("a {status} c"), "aGreenAbc", "a [macro status: colour=Green, title=A b] c"),
+            (format!("{}Top", macro_of("toc", "")), "Top", "[macro toc]Top"),
+            (format!("By {kim} x"), "Byx", "By [~kim] x"),
+        ] {
+            let page = |to: &str| format!("<h2>{heading}</h2><p>{}</p>", link_to(to));
+            check(&page(anchor), &format!("## {expected}\n\n[x](<#{expected}>)"));
+        }
     }
 
     /// Pages that were last changed in Confluence 4 or 5 have it.

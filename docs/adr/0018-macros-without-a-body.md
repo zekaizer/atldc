@@ -62,6 +62,8 @@ Measured with Confluence 9.2:
 - A server without this action of the macro browser is only asked whether it has the macro, as in ADR 10.
 - A page with a macro with a body, such as `details`, cannot be sent as a new page as it was read: the line of the macro
   has to go first. `page copy` takes it as it is.
+- The anchor of a heading has the values of its macros. A link to such a heading works if they are in the order in which
+  Confluence stores them.
 
 ## Alternatives rejected
 

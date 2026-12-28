@@ -298,6 +298,18 @@ fn labels(text: &str) -> Vec<(usize, Option<&str>)> {
     labels
 }
 
+/// `text` of a heading as Confluence has it in the anchor: with the values of a macro, and nothing for a mention.
+pub(crate) fn in_anchor(text: &str) -> String {
+    let (mut shown, mut done) = (String::new(), 0);
+    for (start, label) in labels(text) {
+        let Some(label) = label else { continue };
+        shown += &text[done..start];
+        shown.extend(Macro::read(label).into_iter().flat_map(|read| read.parameters).map(|(_, value)| value));
+        done = start + "[]".len() + label.len();
+    }
+    shown + &text[done..]
+}
+
 /// The name of the macro that `text` stands for, which is behind a bracket.
 fn macro_name(text: &str) -> Option<&str> {
     let rest = text.strip_prefix("macro ")?;

@@ -708,6 +708,12 @@
     "lost": "macro a, macro b, macro c, macro d, macro e, macro f, macro g"
   },
   {
+    "name": "link-heading-with-a-macro",
+    "markdown": "## a [macro status: colour=Green, title=A b] c\n\n## [macro toc]Top\n\n## By [~kim]\n\n[1](#a-macro-status-colourgreen-titlea-b-c) [2](#macro-toctop) [3](#by-kim)",
+    "storage": "<h2>a <ac:structured-macro ac:name=\"status\"><ac:parameter ac:name=\"colour\">Green</ac:parameter><ac:parameter ac:name=\"title\">A b</ac:parameter></ac:structured-macro> c</h2><h2><ac:structured-macro ac:name=\"toc\" />Top</h2><h2>By <ac:link><ri:user ri:username=\"kim\" /></ac:link></h2><p><ac:link ac:anchor=\"a GreenA b c\"><ac:link-body>1</ac:link-body></ac:link> <ac:link ac:anchor=\"Top\"><ac:link-body>2</ac:link-body></ac:link> <ac:link ac:anchor=\"By\"><ac:link-body>3</ac:link-body></ac:link></p>",
+    "lost": ""
+  },
+  {
     "name": "bracket-before-a-mention-in-code",
     "markdown": "[a `[~b` c] [~d]\n\n> [~Kim\n> Lee]",
     "storage": "<p>[a <code>[~b</code> c] <ac:link><ri:user ri:username=\"d\" /></ac:link></p><blockquote><p><ac:link><ri:user ri:username=\"Kim Lee\" /></ac:link></p></blockquote>",
