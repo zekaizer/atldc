@@ -95,6 +95,9 @@ const READS: &[&[&str]] = &[
     &["read", "page", "search", "space = DEV"],
     &["read", "issue", "fields", "--project", "OPS", "--type", "Bug"],
     &["read", "issue", "show", "PROJ-123", "--fields", "Status,Assignee"],
+    &["read", "issue", "comment", "PROJ-123", "10100", "--save", "c.md"],
+    &["read", "page", "comments", "123456", "--part", "2"],
+    &["read", "page", "comment", "123456", "778", "--part", "all"],
 ];
 const WRITES: &[&[&str]] = &[
     &["issue", "create", "--project", "OPS", "--type", "Bug", "--title", "Login fails", "--body-file", "note.md"],
@@ -133,9 +136,18 @@ fn refuses_other_shapes() {
         &["read", "page", "show", "1", "--part", "2", "--json"],
         &["read", "page", "search", "x", "--part", "2"],
         &["read", "issue", "show", "PROJ-123", "--fields", "Status", "--json"],
+        &["read", "page", "comments", "123456", "--save", "c.md"],
+        &["read", "issue", "comment", "PROJ-123"],
     ];
     for args in cases {
         refused(&atldc("shapes", Some(ONE), args), &["Usage: atldc"]);
+    }
+}
+
+#[test]
+fn a_comment_is_named_by_its_id() {
+    for comment in ["https://wiki.lab.example.com/x", "", "1/../2"] {
+        refused(&atldc("comment-id", Some(ONE), &["read", "page", "comment", "123456", comment]), &["id of a comment"]);
     }
 }
 

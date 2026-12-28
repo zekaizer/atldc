@@ -256,17 +256,52 @@ pub fn show_text(client: &Client<'_>, issue: &Value, only: &[String]) -> Long {
 }
 
 /// Without a `>` before its lines, a text could go on with a comment of someone else.
-fn quote(text: &str) -> String {
+pub fn quote(text: &str) -> String {
     let line = |line: &str| if line.is_empty() { ">".to_owned() } else { format!("> {line}") };
     text.replace(LINE_ENDS, " ").split('\n').map(line).collect::<Vec<_>>().join("\n")
 }
 
-/// Writes the description to `file` and says what the other fields are.
-pub fn save(client: &Client<'_>, issue: &Value, only: &[String], file: &Path) -> Result<String, Failure> {
+pub fn show_comment(client: &Client<'_>, key: &str, id: &str) -> Result<Value, Failure> {
+    client.get(&["rest", "api", "2", "issue", key, "comment", id], &[], "id")
+}
+
+/// The issue `key` with its attachments only.
+fn with_attachments(client: &Client<'_>, key: &str) -> Result<Value, Failure> {
+    client.get(&["rest", "api", "2", "issue", key], &[("fields", "attachment")], "key")
+}
+
+fn comment_head(client: &Client<'_>, key: &str, comment: &Value) -> String {
+    let [id, created, updated] = [&comment["id"], &comment["created"], &comment["updated"]].map(text);
+    let user = |user: &Value| plain(user).unwrap_or_else(|| "-".to_owned());
+    let mut out =
+        format!("Comment {id} on {key}\n{} (server {})\n\n", comment_link(client.base, key, &id), client.server);
+    out += &format!("Author: {}, {created}\n", user(&comment["author"]));
+    if updated != created {
+        out += &format!("Updated: {updated}, {}\n", user(&comment["updateAuthor"]));
+    }
+    let visibility = &comment["visibility"];
+    if visibility.is_object() {
+        out += &format!("Visible to: {} {}\n", text(&visibility["type"]), text(&visibility["value"]));
+    }
+    out
+}
+
+pub fn comment_text(client: &Client<'_>, key: &str, comment: &Value) -> Result<Long, Failure> {
+    let issue = with_attachments(client, key)?;
+    let markdown = wiki_to_markdown(comment["body"].as_str().unwrap_or_default(), &attachment_names(&issue), &|_| None);
+    let head = format!("{}\nBody ({}):\n", comment_head(client, key, comment), save::format(&markdown));
+    Ok(Long { what: "comment", head, body: markdown.text + "\n", markdown: true })
+}
+
+pub fn save_comment(client: &Client<'_>, key: &str, comment: &Value, file: &Path) -> Result<String, Failure> {
+    let issue = with_attachments(client, key)?;
+    let saved = save_body(client, &issue, "Body", comment["body"].as_str().unwrap_or_default(), file)?;
+    Ok(comment_head(client, key, comment) + &saved)
+}
+
+/// Writes `wiki`, which is a text of the issue, to `file`.
+fn save_body(client: &Client<'_>, issue: &Value, what: &str, wiki: &str, file: &Path) -> Result<String, Failure> {
     let key = text(&issue["key"]);
-    let Some(wiki) = wiki(&issue["fields"]["description"]) else {
-        return Err(Failure::new(Failure::OTHER, format!("issue {key} has no description, so nothing was saved")));
-    };
     let download = |name: &str| {
         // Jira shows the last of the attachments with one name.
         let named = attachments(issue).iter().filter(|attachment| attachment["filename"] == name);
@@ -275,7 +310,16 @@ pub fn save(client: &Client<'_>, issue: &Value, only: &[String], file: &Path) ->
         client.download(&client.url(&["secure", "attachment", &id.ok_or_else(none)?.to_string(), name]))
     };
     let names = attachment_names(issue);
-    let saved = save::save("Description", file, download, |image| Ok(wiki_to_markdown(wiki, &names, image)))?;
+    save::save(what, file, download, |image| Ok(wiki_to_markdown(wiki, &names, image)))
+}
+
+/// Writes the description to `file` and says what the other fields are.
+pub fn save(client: &Client<'_>, issue: &Value, only: &[String], file: &Path) -> Result<String, Failure> {
+    let key = text(&issue["key"]);
+    let Some(wiki) = wiki(&issue["fields"]["description"]) else {
+        return Err(Failure::new(Failure::OTHER, format!("issue {key} has no description, so nothing was saved")));
+    };
+    let saved = save_body(client, issue, "Description", wiki, file)?;
 
     let (mut out, bodies) = fields_text(issue, only);
     for (name, _) in &bodies[1..] {
@@ -326,7 +370,7 @@ pub fn missing<'a>(client: &Client<'_>, key: &str, images: &'a [Image]) -> Resul
     if images.is_empty() {
         return Ok(Vec::new());
     }
-    let issue = client.get(&["rest", "api", "2", "issue", key], &[("fields", "attachment")], "key")?;
+    let issue = with_attachments(client, key)?;
     let has = |image: &Image| attachments(&issue).iter().any(|known| known["filename"] == image.name.as_str());
     Ok(images.iter().filter(|image| !has(image)).collect())
 }
@@ -340,9 +384,14 @@ pub fn made_issue_text(base: &Url, title: &str, made: &Value) -> String {
 /// The new comment on the issue `key` and its URL.
 pub fn made_comment_text(base: &Url, key: &str, made: &Value) -> String {
     let id = made["id"].as_str().unwrap_or("-");
+    format!("comment {id} on {key}\n{}", comment_link(base, key, id))
+}
+
+/// What a browser shows the comment at.
+fn comment_link(base: &Url, key: &str, id: &str) -> Url {
     let mut url = below(base, &["browse", key]);
     url.query_pairs_mut().append_pair("focusedCommentId", id);
-    format!("comment {id} on {key}\n{url}")
+    url
 }
 
 /// A text in wiki markup. `None` if the field is empty.

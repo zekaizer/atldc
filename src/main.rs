@@ -61,7 +61,17 @@ fn read(command: &Read, client: &Client<'_>, macros: &Macros, json: bool) -> Res
             jira::refuse_unknown(&found, fields)?;
             let shown = match &cut.save {
                 Some(file) => whole(jira::save(client, &found, fields, file)?),
-                None => parts::choose(&jira::show_text(client, &found, fields), cut.part.as_ref()),
+                None => parts::choose(&jira::show_text(client, &found, fields), cut.parts.part.as_ref()),
+            };
+            (found, shown)
+        }
+        Read::Issue(ReadIssue::Comment { issue, comment, cut, .. }) => {
+            let key = jira::key(issue).map_err(Failure::refused)?;
+            cut.save.as_deref().map_or(Ok(()), save::check)?;
+            let found = jira::show_comment(client, &key, comment)?;
+            let shown = match &cut.save {
+                Some(file) => whole(jira::save_comment(client, &key, &found, file)?),
+                None => parts::choose(&jira::comment_text(client, &key, &found)?, cut.parts.part.as_ref()),
             };
             (found, shown)
         }
@@ -81,7 +91,23 @@ fn read(command: &Read, client: &Client<'_>, macros: &Macros, json: bool) -> Res
             let found = confluence::show(client, &page)?;
             let shown = match &cut.save {
                 Some(file) => whole(confluence::save(client, &found, file, macros)?),
-                None => parts::choose(&confluence::show_text(client, &found, macros), cut.part.as_ref()),
+                None => parts::choose(&confluence::show_text(client, &found, macros), cut.parts.part.as_ref()),
+            };
+            (found, shown)
+        }
+        Read::Page(ReadPage::Comments { page, parts, .. }) => {
+            let page = confluence::page(page, client.base).map_err(Failure::refused)?;
+            let (page, found) = confluence::comments(client, &page)?;
+            let shown = parts::choose(&confluence::comments_text(client, &page, &found, macros), parts.part.as_ref());
+            (Value::Array(found), shown)
+        }
+        Read::Page(ReadPage::Comment { page, comment, cut, .. }) => {
+            let page = confluence::page(page, client.base).map_err(Failure::refused)?;
+            cut.save.as_deref().map_or(Ok(()), save::check)?;
+            let found = confluence::show_comment(client, &page, comment)?;
+            let shown = match &cut.save {
+                Some(file) => whole(confluence::save_comment(client, &found, file, macros)?),
+                None => parts::choose(&confluence::comment_text(client, &found, macros), cut.parts.part.as_ref()),
             };
             (found, shown)
         }

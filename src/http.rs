@@ -108,7 +108,9 @@ impl<'a> Client<'a> {
     /// The answer of the API, which always has `name`.
     pub fn get(&self, path: &[&str], query: &[(&str, &str)], name: &str) -> Result<Value, Failure> {
         let mut url = self.url(path);
-        url.query_pairs_mut().extend_pairs(query);
+        if !query.is_empty() {
+            url.query_pairs_mut().extend_pairs(query);
+        }
         self.named(self.ask(|| self.send(&url))?, name)
     }
 

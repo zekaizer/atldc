@@ -422,6 +422,38 @@ Images not saved, as only attached SVG, PNG, JPEG, GIF, WebP and BMP files up to
 }
 
 #[test]
+fn a_comment_is_saved_with_its_images() {
+    let home = clean("comment");
+    let server = Server::start(|path, _| match path.split('?').next().expect("path") {
+        "/rest/api/content/778" => ok(json!({
+            "id": "778", "type": "comment", "container": {"id": "123"}, "space": {"key": "DEV"}, "version": {"number": 1},
+            "body": {"storage": {"value": "<p>One</p><p><ac:image><ri:attachment ri:filename=\"b.png\" /></ac:image></p>"}}
+        })),
+        "/rest/api/content/123/child/attachment" => ok(json!({"results": [{"id": "att1"}]})),
+        "/rest/api/2/issue/PROJ-1/comment/5" => ok(json!({"id": "5", "body": "Two\r\n\r\n!b.png!"})),
+        "/rest/api/2/issue/PROJ-1" => {
+            ok(json!({"key": "PROJ-1", "fields": {"attachment": [{"id": "7", "filename": "b.png"}]}}))
+        }
+        "/download/attachments/123/b.png" | "/secure/attachment/7/b.png" => {
+            Reply { body: PNG.into(), ..ok(Value::Null) }
+        }
+        other => panic!("{other}"),
+    });
+    for (args, markdown) in [
+        (["read", "page", "comment", "123", "778", "--save", "page/c.md"], "One\n\n![](b.png)\n"),
+        (["read", "issue", "comment", "PROJ-1", "5", "--save", "issue/c.md"], "Two\n\n![](b.png)\n"),
+    ] {
+        let out = run("comment", &lab(&server), &args);
+        done(&out);
+        let folder = args[6].split('/').next().expect("folder");
+        let saved = format!("\nBody (Markdown): saved to {}\nImages: {folder}/b.png\n", args[6]);
+        assert!(out.stdout.ends_with(&saved), "{}", out.stdout);
+        assert_eq!(fs::read_to_string(home.join(args[6])).expect("Markdown"), markdown);
+        assert_eq!(fs::read(home.join(folder).join("b.png")).expect("image"), PNG);
+    }
+}
+
+#[test]
 fn an_issue_without_a_description_is_not_saved() {
     let home = clean("empty");
     let server = Server::start(|_, _| ok(json!({"key": "PROJ-1", "fields": {"summary": "a", "description": null}})));

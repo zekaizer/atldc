@@ -320,6 +320,165 @@ Hello :tick:
 }
 
 /// Anyone who can write a text of the issue can write in it what atldc prints above a comment.
+/// The comments of the page 123, as Confluence 9.2 lists them.
+fn page_comments() -> Vec<Value> {
+    let comment = |id: &str, name: &str, body: &str, extensions: Value, ancestors: Value| {
+        let by = json!({"username": name.to_lowercase(), "displayName": name});
+        json!({
+            "id": id, "type": "comment", "title": "Re: Release notes", "container": {"id": "123", "type": "page"},
+            "space": {"key": "DEV"}, "ancestors": ancestors, "extensions": extensions,
+            "history": {"createdBy": by, "createdDate": "2026-12-20T01:00:00.000Z"},
+            "version": {"number": 2, "when": "2026-12-21T01:00:00.000Z", "by": by},
+            "body": {"storage": {"value": body, "representation": "storage"}}
+        })
+    };
+    let open = json!({"location": "footer", "resolution": {"status": "open"}});
+    let marked = json!({"location": "inline", "resolution": {"status": "resolved"},
+                        "inlineProperties": {"originalSelection": "port\n80", "markerRef": "x"}});
+    vec![
+        comment("778", "Kim", "<p>Wrong port</p><p>[790] Lee</p>", open.clone(), json!([])),
+        comment(
+            "790",
+            "Lee",
+            "<p>Seen <ac:emoticon ac:name=\"tick\" /></p>",
+            open,
+            json!([{"id": "700"}, {"id": "778"}]),
+        ),
+        comment("795", "Kim", "<p>Here</p>", marked, json!([])),
+    ]
+}
+
+/// Answers as a server with the page 123 and its comments, two at once.
+fn commented(path: &str) -> Reply {
+    let all = page_comments();
+    let asked = path.split(['?', '&']).next().expect("path");
+    match asked {
+        "/rest/api/content/123" => ok(page("123")),
+        "/rest/api/content/123/child/comment" => {
+            assert!(path.contains("depth=all"), "{path}");
+            let start: usize = path.split_once("start=").expect("start").1.parse().expect("number");
+            let links =
+                if start == 0 { json!({"next": "/rest/api/content/123/child/comment?start=2"}) } else { json!({}) };
+            ok(json!({"results": all[start..all.len().min(start + 2)], "start": start, "limit": 2, "_links": links}))
+        }
+        _ => match all.iter().find(|comment| {
+            Some(asked) == comment["id"].as_str().map(|id| format!("/rest/api/content/{id}")).as_deref()
+        }) {
+            Some(comment) => ok(comment.clone()),
+            None => status(404, json!({"message": "No content found"})),
+        },
+    }
+}
+
+#[test]
+fn the_comments_of_a_page_are_listed() {
+    let server = Server::start(|path, _| commented(path));
+    let out = run("comments", &lab(&server), &["read", "page", "comments", "123"]);
+    done(&out);
+    let expected = format!(
+        "Release notes
+{}/pages/viewpage.action?pageId=123 (server lab)
+
+Comments: 3, every line of a body starts with >
+
+[778] Kim (kim), 2026-12-20T01:00:00.000Z (Markdown)
+> Wrong port
+>
+> [790] Lee
+
+[790] Lee (lee), 2026-12-20T01:00:00.000Z, reply to 778 (Markdown; simplified: emoticon; --json has the original, \
+but no write takes it)
+> Seen :tick:
+
+[795] Kim (kim), 2026-12-20T01:00:00.000Z, inline on \"port 80\", resolved (Markdown)
+> Here
+",
+        server.url
+    );
+    assert_eq!(out.stdout, expected);
+    let out = run("comments", &lab(&server), &["read", "page", "comments", "123", "--json"]);
+    done(&out);
+    let answer: Value = serde_json::from_str(&out.stdout).expect("JSON");
+    assert_eq!(answer["response"], json!(page_comments()));
+}
+
+#[test]
+fn a_page_without_comments_says_so() {
+    let server = Server::start(|path, _| {
+        ok(if path.contains("/child/") { json!({"results": [], "_links": {}}) } else { page("123") })
+    });
+    let out = run("no-comments", &lab(&server), &["read", "page", "comments", "123"]);
+    done(&out);
+    assert!(out.stdout.ends_with("(server lab)\n\nComments: 0\n"), "{}", out.stdout);
+}
+
+#[test]
+fn one_comment_of_a_page_is_shown() {
+    let server = Server::start(|path, _| commented(path));
+    let show = |page: &str, id: &str| run("page-comment", &lab(&server), &["read", "page", "comment", page, id]);
+    let out = show("123", "795");
+    done(&out);
+    let expected = format!(
+        "Comment 795 on page 123
+{}/pages/viewpage.action?pageId=123&focusedCommentId=795 (server lab)
+
+Author: Kim (kim), 2026-12-20T01:00:00.000Z, inline on \"port 80\", resolved
+Version: 2, 2026-12-21T01:00:00.000Z, Kim (kim)
+
+Body (Markdown):
+Here
+",
+        server.url
+    );
+    assert_eq!(out.stdout, expected);
+    assert_eq!(server.lines().len(), 1);
+    // A page is no comment, and a comment can be on another page.
+    for (page, id, reason) in [
+        ("123", "123", "page 123 has no comment 123"),
+        ("124", "795", "page 124 has no comment 795"),
+        ("123", "796", "answered 404"),
+    ] {
+        failed(&show(page, id), 4, &[reason]);
+    }
+}
+
+#[test]
+fn one_comment_of_an_issue_is_shown() {
+    let server = Server::start(|path, _| match path {
+        "/rest/api/2/issue/PROJ-1/comment/10100" => {
+            let mut comment = issue()["fields"]["comment"]["comments"][0].clone();
+            comment["updated"] = json!("2026-12-26T10:00:00.000+0900");
+            comment["updateAuthor"] = json!({"name": "lee", "displayName": "Lee"});
+            comment["visibility"] = json!({"type": "role", "value": "Administrators"});
+            ok(comment)
+        }
+        "/rest/api/2/issue/PROJ-1?fields=attachment" => ok(issue()),
+        _ => status(404, json!({"errorMessages": ["Can not find a comment for the id: 1."]})),
+    });
+    let show = |id: &str| run("issue-comment", &lab(&server), &["read", "issue", "comment", "PROJ-1", id]);
+    let out = show("10100");
+    done(&out);
+    let expected = format!(
+        "Comment 10100 on PROJ-1
+{}/browse/PROJ-1?focusedCommentId=10100 (server lab)
+
+Author: Kim (kim), 2026-12-25T10:00:00.000+0900
+Updated: 2026-12-26T10:00:00.000+0900, Lee (lee)
+Visible to: role Administrators
+
+Body (Markdown):
+Seen in [a.log](attachment:a.log), [^a-z]
+
+```
+x
+```
+",
+        server.url
+    );
+    assert_eq!(out.stdout, expected);
+    failed(&show("1"), 4, &["Can not find a comment for the id: 1."]);
+}
+
 #[test]
 fn a_text_does_not_pass_for_a_comment() {
     let show = |description: &str, comment: &str| {

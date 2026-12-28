@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use url::Url;
 
 use crate::http::{Client, Failure, Post, below};
-use crate::jira::one_line;
+use crate::jira::{one_line, quote};
 use crate::parts::Long;
 use crate::save;
 use crate::servers::Selected;
@@ -121,60 +121,144 @@ fn find(client: &Client<'_>, page: &Page, expand: &str) -> Result<Value, Failure
     }
 }
 
+/// What a request for a comment is to expand.
+const COMMENT: &str =
+    "body.storage,version,space,container,ancestors,history,extensions.inlineProperties,extensions.resolution";
+
+/// The page, without its body, and all its comments with the replies.
+pub fn comments(client: &Client<'_>, page: &Page) -> Result<(Value, Vec<Value>), Failure> {
+    let page = find(client, page, "space")?;
+    let path = ["rest", "api", "content", &text(&page["id"]), "child", "comment"];
+    let comments = client.all(&path, &[("depth", "all"), ("limit", "100"), ("expand", COMMENT)], "results")?;
+    Ok((page, comments))
+}
+
+pub fn show_comment(client: &Client<'_>, page: &Page, id: &str) -> Result<Value, Failure> {
+    let page = page_id(Some(client), page)?;
+    let found = client.get(&["rest", "api", "content", id], &[("expand", COMMENT)], "id")?;
+    if found["type"] != "comment" || found["container"]["id"] != page.as_str() {
+        return Err(Failure::new(Failure::NOT_FOUND, format!("page {page} has no comment {id}")));
+    }
+    Ok(found)
+}
+
 pub fn show_text(client: &Client<'_>, page: &Value, macros: &Macros) -> Long {
-    let (format, body, markdown) = match markdown(client, page, &|_| None, macros) {
+    long("page", &head(client, page), client, page, macros)
+}
+
+pub fn comment_text(client: &Client<'_>, comment: &Value, macros: &Macros) -> Long {
+    long("comment", &comment_head(client, comment), client, comment, macros)
+}
+
+fn long(what: &'static str, head: &str, client: &Client<'_>, content: &Value, macros: &Macros) -> Long {
+    let (format, body, markdown) = body(client, content, macros);
+    Long { what, head: format!("{head}\nBody ({format}):\n"), body: body + "\n", markdown }
+}
+
+/// What the text is, the text, and if it is Markdown.
+fn body(client: &Client<'_>, content: &Value, macros: &Macros) -> (String, String, bool) {
+    match markdown(client, content, &|_| None, macros) {
         Ok(markdown) => (save::format(&markdown), markdown.text, true),
-        Err(e) => (format!("Confluence storage format; not converted: {e}"), stored(page).to_owned(), false),
-    };
-    let head = head(client, page) + &format!("\nBody ({format}):\n");
-    Long { what: "page", head, body: body + "\n", markdown }
+        Err(e) => (format!("Confluence storage format; not converted: {e}"), stored(content).to_owned(), false),
+    }
+}
+
+pub fn comments_text(client: &Client<'_>, page: &Value, comments: &[Value], macros: &Macros) -> Long {
+    let url = page_link(client, &text(&page["id"]));
+    let head = format!("{}\n{url} (server {})\n\n", text(&page["title"]), client.server);
+    let rule = if comments.is_empty() { "" } else { ", every line of a body starts with >" };
+    let mut out = format!("Comments: {}{rule}\n", comments.len());
+    for comment in comments {
+        let (format, body, _) = body(client, comment, macros);
+        out += &format!("\n[{}] {} ({format})\n{}\n", text(&comment["id"]), origin(comment), quote(&body));
+    }
+    Long { what: "list of comments", head, body: out, markdown: true }
+}
+
+/// Who made the comment, when, and on what.
+fn origin(comment: &Value) -> String {
+    let (history, extensions) = (&comment["history"], &comment["extensions"]);
+    let mut out = format!("{}, {}", user(&history["createdBy"]), text(&history["createdDate"]));
+    if let Some(parent) = comment["ancestors"].as_array().and_then(|all| all.last()) {
+        out += &format!(", reply to {}", text(&parent["id"]));
+    }
+    if extensions["location"] == "inline" {
+        out += &format!(", inline on \"{}\"", text(&extensions["inlineProperties"]["originalSelection"]));
+    }
+    if extensions["resolution"]["status"] == "resolved" {
+        out += ", resolved";
+    }
+    out
+}
+
+fn comment_head(client: &Client<'_>, comment: &Value) -> String {
+    let (id, page) = (text(&comment["id"]), text(&comment["container"]["id"]));
+    let mut url = page_link(client, &page);
+    url.query_pairs_mut().append_pair("focusedCommentId", &id);
+    let head = format!("Comment {id} on page {page}\n{url} (server {})\n\n", client.server);
+    format!("{head}Author: {}\n{}", origin(comment), version(comment))
 }
 
 /// Writes the body to `file` and says what `show_text` says of the rest.
 pub fn save(client: &Client<'_>, page: &Value, file: &Path, macros: &Macros) -> Result<String, Failure> {
-    let id = text(&page["id"]);
+    Ok(head(client, page) + &save_body(client, page, &text(&page["id"]), file, macros)?)
+}
+
+pub fn save_comment(client: &Client<'_>, comment: &Value, file: &Path, macros: &Macros) -> Result<String, Failure> {
+    let page = text(&comment["container"]["id"]);
+    Ok(comment_head(client, comment) + &save_body(client, comment, &page, file, macros)?)
+}
+
+/// The images of `content` are attached to the page `id`.
+fn save_body(client: &Client<'_>, content: &Value, id: &str, file: &Path, macros: &Macros) -> Result<String, Failure> {
     let download = |name: &str| {
         // The server answers a request for an attachment that is not there as if the token were wrong.
-        if !is_attached(client, &id, name)? {
+        if !is_attached(client, id, name)? {
             return Err(Failure::new(Failure::NOT_FOUND, format!("page {id} has no attachment {name}")));
         }
-        let mut url = client.url(&["download", "attachments", &id, name]);
+        let mut url = client.url(&["download", "attachments", id, name]);
         // Confluence 9.2 else compresses a JPEG again, with another result from time to time.
         url.set_query(Some("download=true"));
         client.download(&url)
     };
-    let saved = save::save("Body", file, download, |image| markdown(client, page, image, macros))?;
-    Ok(head(client, page) + &saved)
+    save::save("Body", file, download, |image| markdown(client, content, image, macros))
 }
 
-fn stored(page: &Value) -> &str {
-    page["body"]["storage"]["value"].as_str().unwrap_or("")
+fn stored(content: &Value) -> &str {
+    content["body"]["storage"]["value"].as_str().unwrap_or("")
 }
 
-fn markdown(client: &Client<'_>, page: &Value, image: Files<'_>, macros: &Macros) -> Result<Converted, String> {
-    storage_to_markdown(stored(page), client.base, page["space"]["key"].as_str().unwrap_or(""), image, macros)
+fn markdown(client: &Client<'_>, content: &Value, image: Files<'_>, macros: &Macros) -> Result<Converted, String> {
+    storage_to_markdown(stored(content), client.base, content["space"]["key"].as_str().unwrap_or(""), image, macros)
 }
 
 fn head(client: &Client<'_>, page: &Value) -> String {
     let id = text(&page["id"]);
-    let mut url = client.url(&["pages", "viewpage.action"]);
-    url.query_pairs_mut().append_pair("pageId", &id);
-    let (space, version) = (&page["space"], &page["version"]);
+    let url = page_link(client, &id);
+    let space = &page["space"];
 
     let mut out = format!("{}\n{url} (server {})\n\nId: {id}\n", text(&page["title"]), client.server);
     out += &format!("Space: {} ({})\n", text(&space["key"]), text(&space["name"]));
     if let Some(parent) = page["ancestors"].as_array().and_then(|all| all.last()) {
         out += &format!("Parent: {} {}\n", text(&parent["id"]), text(&parent["title"]));
     }
-    let by = &version["by"];
-    out += &format!(
-        "Version: {}, {}, {} ({})\n",
-        version["number"],
-        text(&version["when"]),
-        text(&by["displayName"]),
-        text(&by["username"])
-    );
-    out
+    out + &version(page)
+}
+
+fn version(content: &Value) -> String {
+    let version = &content["version"];
+    format!("Version: {}, {}, {}\n", version["number"], text(&version["when"]), user(&version["by"]))
+}
+
+fn user(user: &Value) -> String {
+    format!("{} ({})", text(&user["displayName"]), text(&user["username"]))
+}
+
+/// What a browser shows the page at.
+fn page_link(client: &Client<'_>, id: &str) -> Url {
+    let mut url = client.url(&["pages", "viewpage.action"]);
+    url.query_pairs_mut().append_pair("pageId", id);
+    url
 }
 
 /// The id for a request about `page`. Without a client, a text that says how `write` finds it.

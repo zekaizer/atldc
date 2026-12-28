@@ -20,25 +20,30 @@ Commands:
   atldc read issue show <ISSUE> [--fields <NAME,...>]
                                      Fields, and description and comments as Markdown. To copy or change the description,
                                      add --save <FILE.md>
+  atldc read issue comment <ISSUE> <COMMENT>
+                                     One comment, as Markdown. To copy or change it, add --save <FILE.md>
   atldc read issue search <JQL>
   atldc read issue fields --project <KEY> --type <TYPE>
                                      The fields that a new issue can have, and which it needs
   atldc read page show <PAGE>        Version, and body as Markdown. To copy or change a page, add --save <FILE.md>
+  atldc read page comments <PAGE>    All comments, as Markdown
+  atldc read page comment <PAGE> <COMMENT>
+                                     One comment, as Markdown. To copy or change it, add --save <FILE.md>
   atldc read page search <CQL>
   atldc <preview|write> issue create --project <KEY> --type <TYPE> --title <TEXT> [--body-file <FILE>] [--fields-file <FILE.json>]
   atldc <preview|write> issue comment <ISSUE> --body-file <FILE>
   atldc <preview|write> page create --space <KEY> --title <TEXT> [--parent <PAGE>] --body-file <FILE>
   atldc <preview|write> page comment <PAGE> --body-file <FILE>
 
-<ISSUE> is an issue key or its URL. <PAGE> is a page id or its URL.
+<ISSUE> is an issue key or its URL. <PAGE> is a page id or its URL. <COMMENT> is the id of a comment.
 The same id can exist on several servers, as a different issue or page.
 
 Options:
   --server <NAME>      The server to use. Needed with several servers unless you pass a URL; without it atldc
                        refuses and lists the servers
-  --part <N|all>       Which part of a long issue or page to print, 1 if not given; the output says how many there are
-  --save <FILE.md>     With show: write the whole body of the page or description of the issue, in Markdown, to a new
-                       file instead of printing it, with its attached SVG, PNG, JPEG, GIF, WebP and BMP images beside it.
+  --part <N|all>       Which part of a long text to print, 1 if not given; the output says how many there are
+  --save <FILE.md>     With show or comment: write the whole body of the page or comment, or description of the issue, in
+                       Markdown, to a new file instead of printing it, with its attached SVG, PNG, JPEG, GIF, WebP and BMP images beside it.
                        An image that is alone in its paragraph and was drawn from a code block becomes that code block
   --fields <NAME,...>  Of the fields, show only these, by name or id, also if they are empty. The description and the comments
                        are shown all the same
@@ -110,6 +115,18 @@ pub enum ReadIssue {
         #[command(flatten)]
         common: Common,
     },
+    /// One comment, as Markdown
+    Comment {
+        /// Issue key or URL
+        issue: String,
+        /// The id of the comment
+        #[arg(value_parser = id)]
+        comment: String,
+        #[command(flatten)]
+        cut: Cut,
+        #[command(flatten)]
+        common: Common,
+    },
     /// Issues that match a JQL query
     Search {
         #[arg(value_name = "JQL")]
@@ -136,6 +153,27 @@ pub enum ReadPage {
     Show {
         /// Page id or URL
         page: String,
+        #[command(flatten)]
+        cut: Cut,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// All comments, as Markdown
+    Comments {
+        /// Page id or URL
+        page: String,
+        #[command(flatten)]
+        parts: Paged,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// One comment, as Markdown
+    Comment {
+        /// Page id or URL
+        page: String,
+        /// The id of the comment
+        #[arg(value_parser = id)]
+        comment: String,
         #[command(flatten)]
         cut: Cut,
         #[command(flatten)]
@@ -230,10 +268,16 @@ pub struct Common {
 }
 
 #[derive(Args)]
-pub struct Cut {
+pub struct Paged {
     /// Which part to print if it is long, 1 if not given; the output says how many there are
     #[arg(long, value_name = "N|all", conflicts_with = "json")]
     pub part: Option<Part>,
+}
+
+#[derive(Args)]
+pub struct Cut {
+    #[command(flatten)]
+    pub parts: Paged,
     /// Write the whole body or description, in Markdown, to a new FILE instead of printing it, with its attached images beside it
     #[arg(long, value_name = "FILE.md", conflicts_with_all = ["json", "part"])]
     pub save: Option<PathBuf>,
@@ -253,6 +297,11 @@ pub struct Body {
     pub body_file: PathBuf,
 }
 
+fn id(text: &str) -> Result<String, &'static str> {
+    let is_id = !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    if is_id { Ok(text.to_owned()) } else { Err("give the id of a comment, which is a number") }
+}
+
 impl Cli {
     pub fn call(&self) -> Call {
         let (writes, (product, target, common)) = match &self.grade {
@@ -269,11 +318,17 @@ type Parts<'a> = (Product, Option<&'a String>, &'a Common);
 impl Read {
     fn parts(&self) -> Parts<'_> {
         match self {
-            Read::Issue(ReadIssue::Show { issue, common, .. }) => (Product::Jira, Some(issue), common),
+            Read::Issue(ReadIssue::Show { issue, common, .. } | ReadIssue::Comment { issue, common, .. }) => {
+                (Product::Jira, Some(issue), common)
+            }
             Read::Issue(ReadIssue::Search { common, .. } | ReadIssue::Fields { common, .. }) => {
                 (Product::Jira, None, common)
             }
-            Read::Page(ReadPage::Show { page, common, .. }) => (Product::Confluence, Some(page), common),
+            Read::Page(
+                ReadPage::Show { page, common, .. }
+                | ReadPage::Comments { page, common, .. }
+                | ReadPage::Comment { page, common, .. },
+            ) => (Product::Confluence, Some(page), common),
             Read::Page(ReadPage::Search { common, .. }) => (Product::Confluence, None, common),
         }
     }
@@ -308,7 +363,7 @@ mod tests {
     fn help_lists_every_command_with_its_options() {
         let mut all = Vec::new();
         leaves(&Cli::command(), "atldc", &mut all);
-        assert_eq!(all.len(), 13);
+        assert_eq!(all.len(), 16);
         for (path, command) in all {
             let shown = path
                 .replace("atldc preview ", "atldc <preview|write> ")
