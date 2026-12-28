@@ -76,6 +76,9 @@ fn issue() -> Value {
     let (mut names, schema) = (of_each("name"), of_each("schema"));
     names["status"] = json!("Status");
     names["project"] = json!("Project");
+    // Apps make fields with a name that is taken. These two are not on the screen.
+    names["customfield_11"] = json!("Priority");
+    names["customfield_12"] = json!("Team");
     json!({
         "id": "100", "key": "PROJ-1", "names": names, "schema": schema, "editmeta": {"fields": editable},
         "fields": {

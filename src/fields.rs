@@ -304,17 +304,24 @@ impl Form<'_> {
         Ok(shown(&values))
     }
 
-    /// The field with this name or id, in capitals or not.
+    /// The field with this id or name, in capitals or not. As in a search, `priority` is the field of Jira itself,
+    /// whatever other field has this name. Of those with one name, the one that is on the screen is meant.
     fn find(&self, wanted: &str) -> Result<(&str, &Value), Failure> {
         let known = self.fields.as_object().into_iter().flatten().map(|(id, field)| (id.as_str(), &field["name"]));
         let others = self.issue["names"].as_object().into_iter().flatten().map(|(id, name)| (id.as_str(), name));
         let mut all: Vec<_> = known.chain(others.filter(|(id, _)| self.fields[id].is_null())).collect();
         let is_same = |known: &str| known.to_lowercase() == wanted.to_lowercase();
-        let is_exact = |(id, name): &(&str, &Value)| *id == wanted || **name == wanted;
-        if all.iter().any(is_exact) {
-            all.retain(is_exact);
-        } else {
-            all.retain(|(id, name)| is_same(id) || name.as_str().is_some_and(is_same));
+        let distance = |(id, name): &(&str, &Value)| match name.as_str() {
+            _ if is_same(id) => 0,
+            Some(name) if name == wanted => 1,
+            Some(name) if is_same(name) => 2,
+            _ => 3,
+        };
+        let nearest = all.iter().map(distance).min();
+        all.retain(|field| distance(field) < 3 && Some(distance(field)) == nearest);
+        let is_there = |(id, _): &(&str, &Value)| !self.fields[id].is_null();
+        if all.iter().any(is_there) {
+            all.retain(is_there);
         }
         if !self.issue.is_null() {
             // Only a sub-task has the field `parent`.
