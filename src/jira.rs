@@ -119,7 +119,8 @@ pub fn show(client: &Client<'_>, key: &str) -> Result<Value, Failure> {
 }
 
 /// The issue `key` with its links to web pages. In Jira these are no field, but `read` shows them as one.
-pub fn show_with_web_links(client: &Client<'_>, key: &str) -> Result<Value, Failure> {
+/// If `only` names the watchers, it has them too, and not their number alone.
+pub fn show_with_web_links(client: &Client<'_>, key: &str, only: &[String]) -> Result<Value, Failure> {
     let mut issue = show(client, key)?;
     // An issue that was moved has another key than the one that was asked for.
     let links = web_links(client, &text(&issue["key"])).or_else(|failure| match failure.status {
@@ -129,7 +130,16 @@ pub fn show_with_web_links(client: &Client<'_>, key: &str) -> Result<Value, Fail
     })?;
     issue["names"][WEB_LINKS] = json!("Web Links");
     issue["fields"][WEB_LINKS] = links;
+    if only.iter().any(|wanted| fields::is_called(fields::WATCHERS, &issue["names"][fields::WATCHERS], wanted)) {
+        issue["fields"][fields::WATCHERS]["watchers"] = watchers(client, &text(&issue["key"]))?;
+    }
     Ok(issue)
+}
+
+/// The users who watch the issue `key`.
+pub fn watchers(client: &Client<'_>, key: &str) -> Result<Value, Failure> {
+    let mut found = client.get(&["rest", "api", "2", "issue", key, "watchers"], &[], "watchers")?;
+    Ok(found["watchers"].take())
 }
 
 /// The name that the REST API has for them.
@@ -283,7 +293,7 @@ pub fn head(client: &Client<'_>, issue: &Value) -> String {
 /// Fails if `issue` lacks one of the fields in `only`, which has names and ids.
 pub fn refuse_unknown(issue: &Value, only: &[String]) -> Result<(), Failure> {
     let known = |wanted: &str| {
-        issue["names"].as_object().into_iter().flatten().any(|(id, name)| id == wanted || name == wanted)
+        issue["names"].as_object().into_iter().flatten().any(|(id, name)| fields::is_called(id, name, wanted))
     };
     let unknown: Vec<_> = only.iter().map(|wanted| wanted.trim()).filter(|wanted| !known(wanted)).collect();
     if unknown.is_empty() {
@@ -303,7 +313,7 @@ fn fields_text<'a>(issue: &'a Value, only: &[String]) -> (String, Vec<(&'a str, 
     let is_chosen = |id: &str, name: &Value| {
         if !only.is_empty() {
             let is_apart = ["description", "comment"].contains(&id);
-            return !is_apart && only.iter().any(|wanted| wanted.trim() == id || name == wanted.trim());
+            return !is_apart && only.iter().any(|wanted| fields::is_called(id, name, wanted));
         }
         let kind = issue["schema"][id]["custom"].as_str();
         !APART.contains(&id) && !kind.is_some_and(|kind| INTERNAL.contains(&kind))
@@ -838,6 +848,9 @@ fn object(value: &Value) -> Option<String> {
         let title = value["object"]["title"].as_str().filter(|title| *title != url);
         let before: String = [text("relationship"), title].iter().flatten().map(|part| format!("{part} ")).collect();
         return Some(format!("{before}<{url}>"));
+    }
+    if value["watchers"].is_array() {
+        return Some(or_dash(&value["watchers"]));
     }
     if let Some(shown) = text("displayName") {
         return Some(text("name").map_or(shown.to_owned(), |name| format!("{shown} ({name})")));

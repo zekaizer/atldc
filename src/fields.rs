@@ -59,6 +59,9 @@ const ELSEWHERE: [(&str, &str); 5] = [
     ("attachment", "issue attach"),
 ];
 
+/// The field with the number of those who get a message about each change.
+pub const WATCHERS: &str = "watches";
+
 /// What JQL calls some fields, and the name that atldc has for the summary.
 const OTHER_NAMES: [(&str, &str); 6] = [
     ("type", "issuetype"),
@@ -68,6 +71,14 @@ const OTHER_NAMES: [(&str, &str); 6] = [
     ("component", "components"),
     ("title", "summary"),
 ];
+
+/// If `wanted`, in capitals or not, is the id of a field, its name, or what it is called elsewhere.
+pub fn is_called(id: &str, name: &Value, wanted: &str) -> bool {
+    let is_same = |known: &str| known.to_lowercase() == wanted.trim().to_lowercase();
+    is_same(id)
+        || name.as_str().is_some_and(is_same)
+        || OTHER_NAMES.iter().any(|(known, of)| is_same(known) && *of == id)
+}
 
 /// Kinds of custom field that Jira Software has.
 const SPRINT: &str = "com.pyxis.greenhopper.jira:gh-sprint";
@@ -118,7 +129,14 @@ pub fn edit(client: &Client<'_>, boards: &Boards, key: &str, entries: &Entries) 
     }
     let (project, place) = (project_of(&issue), format!("issue {key}"));
     let form = Form { client, boards, project: &project, place, issue: &issue, fields: &fields, options: &[] };
-    let mut filled = form.fill(&entries.set, &entries.add, &entries.remove)?;
+    let is_watchers = |entry: &&Entry| is_called(WATCHERS, &issue["names"][WATCHERS], &entry.field);
+    if entries.set.iter().any(|entry| is_watchers(&entry)) {
+        return Err(Failure::refused("Watchers takes --add and --remove only".to_owned()));
+    }
+    let (watch, add): (Vec<_>, Vec<_>) = entries.add.iter().cloned().partition(|entry| is_watchers(&entry));
+    let (unwatch, remove): (Vec<_>, Vec<_>) = entries.remove.iter().cloned().partition(|entry| is_watchers(&entry));
+    let mut filled = form.fill(&entries.set, &add, &remove)?;
+    let watchers = if watch.is_empty() && unwatch.is_empty() { Vec::new() } else { form.watchers(&watch, &unwatch)? };
     let sprint = filled.fields.remove(by_board).map(|sprint| {
         let request = jira::to_sprint(client.base, &text(&issue["key"]), &sprint);
         (filled.take_lines(|id| id == by_board), request)
@@ -129,7 +147,7 @@ pub fn edit(client: &Client<'_>, boards: &Boards, key: &str, entries: &Entries) 
     Ok(Steps {
         name: jira::name(&issue),
         url: client.url(&["browse", key]),
-        steps: put.into_iter().chain(sprint).collect(),
+        steps: put.into_iter().chain(sprint).chain(watchers).collect(),
     })
 }
 
@@ -473,6 +491,40 @@ impl Form<'_> {
                 Err(Failure::refused(format!("atldc cannot give a value to {name}, which is a {kind}{other}")))
             }
         }
+    }
+
+    /// Adds and removes watchers. An issue has only their number, and each takes a request of its own.
+    fn watchers(&self, add: &[Entry], remove: &[Entry]) -> Result<Vec<(String, Request)>, Failure> {
+        let key = text(&self.issue["key"]);
+        let old = jira::watchers(self.client, &key)?;
+        let mut now: Vec<_> = old.as_array().into_iter().flatten().filter_map(plain).collect();
+        let field = json!({"schema": {"type": "array", "items": "user"}});
+        let mut steps = Vec::new();
+        for (is_new, entry) in add.iter().map(|entry| (true, entry)).chain(remove.iter().map(|entry| (false, entry))) {
+            for (user, shown_user) in self.values(&field, "Watchers", &entry.value)? {
+                let before = shown(&now);
+                let mut url = below(&jira::issue_url(self.client.base, &key), &["watchers"]);
+                let request = match (now.iter().position(|known| *known == shown_user), is_new) {
+                    (Some(_), true) => continue,
+                    (None, true) => {
+                        now.push(shown_user);
+                        Request::act(url, user["name"].clone(), Value::is_null)
+                    }
+                    (Some(at), false) => {
+                        now.remove(at);
+                        url.query_pairs_mut().append_pair("username", &text(&user["name"]));
+                        Request::delete(url)
+                    }
+                    (None, false) => {
+                        let message =
+                            format!("Watchers of {} does not have {shown_user:?}; it has: {before}", self.place);
+                        return Err(Failure::refused(message));
+                    }
+                };
+                steps.push((format!("Watchers: {before} -> {}\n", shown(&now)), request));
+            }
+        }
+        Ok(steps)
     }
 
     /// The sprint with this number, or the active or future one with this name on a board of the project.

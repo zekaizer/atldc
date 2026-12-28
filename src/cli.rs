@@ -66,6 +66,7 @@ Commands:
   atldc <preview|write> issue edit <ISSUE>... [--set <FIELD=VALUE>]... [--add <FIELD=VALUE>]... [--remove <FIELD=VALUE>]...
                                      Change fields other than the description: Summary (its title), Assignee, Priority,
                                      Labels, Due Date, Sprint, Epic Link, Issue Type, Fix Version/s, Component/s, ...
+                                     --add and --remove also take Watchers
   atldc <preview|write> issue rank <ISSUE>... (--before <ISSUE> | --after <ISSUE>)
                                      Put issues before or after another one on the boards and in the backlog, in the
                                      order given. issue search shows the present order with 'ORDER BY Rank'

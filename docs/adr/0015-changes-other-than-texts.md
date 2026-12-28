@@ -80,6 +80,8 @@ Measured with Jira 9.12 and Confluence 7.19 and 9.2:
 2. **`issue edit` changes fields**: `--set FIELD=VALUE`, and `--add` and `--remove` for one value of a field with
    several. The field is given by the name or id that `read` shows, and the value as `read` shows it. atldc
    gives it the form that the REST API wants. `FIELD=` empties a field, and a call without the `=` is refused.
+   The names of JQL work too, such as `due`. The watchers count as a field with several values, although Jira has
+   them apart, so that they need no command.
    `issue create` takes `--set` too. It then asks the server for the fields of the new issue, also in a `preview`, and
    refuses if one is missing that has to be there. `--parent` makes a sub-task.
 3. **`issue transition --to` takes the name of the new status**, or of the transition. `read issue show` lists what is

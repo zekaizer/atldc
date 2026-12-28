@@ -76,6 +76,7 @@ fn issue() -> Value {
     let (mut names, schema) = (of_each("name"), of_each("schema"));
     names["status"] = json!("Status");
     names["project"] = json!("Project");
+    names["watches"] = json!("Watchers");
     // Apps make fields with a name that is taken. These two are not on the screen.
     names["customfield_11"] = json!("Priority");
     names["customfield_12"] = json!("Team");
@@ -85,7 +86,7 @@ fn issue() -> Value {
             "summary": "Login fails", "status": {"name": "Open"}, "issuetype": {"name": "Task", "subtask": false},
             "customfield_6": [sprint_text(3, "CLOSED", "Old"), sprint_text(1, "ACTIVE", "Sprint 1, a")],
             "assignee": {"name": "kim", "displayName": "Kim"}, "priority": {"id": "2", "name": "Low"},
-            "labels": ["old", "web"], "fixVersions": [{"id": "1", "name": "1.2"}], "customfield_2": null
+            "watches": {"watchCount": 1, "isWatching": true}, "labels": ["old", "web"], "fixVersions": [{"id": "1", "name": "1.2"}], "customfield_2": null
         }
     })
 }
@@ -174,7 +175,12 @@ fn answer(line: &str) -> Reply {
         line if line.starts_with("GET /rest/agile/") => agile(line),
         "GET /rest/api/2/issue/PROJ-1/transitions?expand=transitions.fields"
         | "GET /rest/api/2/issue/PROJ-5/transitions?expand=transitions.fields" => ok(transitions()),
-        "POST /rest/api/2/issue/PROJ-1/transitions"
+        "GET /rest/api/2/issue/PROJ-1/watchers" => {
+            ok(json!({"watchCount": 1, "watchers": [{"name": "kim", "displayName": "Kim"}]}))
+        }
+        "POST /rest/api/2/issue/PROJ-1/watchers"
+        | "DELETE /rest/api/2/issue/PROJ-1/watchers?username=kim"
+        | "POST /rest/api/2/issue/PROJ-1/transitions"
         | "POST /rest/api/2/issue/PROJ-5/transitions"
         | "PUT /rest/api/2/issue/PROJ-1"
         | "PUT /rest/api/2/issue/PROJ-5"
@@ -666,4 +672,34 @@ fn a_rank_that_is_open_or_wrong_is_refused() {
         );
         assert_eq!(changes_of(&server), []);
     }
+}
+
+/// Each of them is a request of its own, and no part of the PUT.
+#[test]
+fn watchers_are_added_and_removed() {
+    let of_server = server();
+    let options = ["--add", "watchers=lee", "--remove", "Watchers=currentUser()", "--set", "Priority=High"];
+    let out = edit("watchers", &of_server, "write", &options);
+    done(&out);
+    let changes = "Priority: Low -> High\nWatchers: Kim (kim) -> Kim (kim), Lee (lee)\n\
+                   Watchers: Kim (kim), Lee (lee) -> Lee (lee)\n";
+    assert!(out.stdout.ends_with(&format!("(server lab)\n{changes}")), "{}", out.stdout);
+    let requests = of_server.requests.lock().expect("requests");
+    let sent: Vec<_> = requests.iter().filter(|request| !request.line.starts_with("GET ")).collect();
+    let lines: Vec<_> = sent.iter().map(|request| request.line.as_str()).collect();
+    let watchers = "/rest/api/2/issue/PROJ-1/watchers";
+    let expected =
+        ["PUT /rest/api/2/issue/PROJ-1", &format!("POST {watchers}"), &format!("DELETE {watchers}?username=kim")];
+    assert_eq!(lines, expected);
+    assert_eq!(sent[1].body, br#""lee""#);
+
+    let of_server = server();
+    let out = edit("watches-already", &of_server, "write", &["--add", "Watchers=currentUser()"]);
+    done(&out);
+    assert!(out.stdout.starts_with("No change of issue PROJ-1 Login fails\n"), "{}", out.stdout);
+    assert_eq!(changes_of(&of_server), []);
+
+    refused("no-watcher", &["--remove", "Watchers=lee"], &["does not have \"Lee (lee)\"; it has: Kim (kim)"]);
+    refused("set-watchers", &["--set", "Watchers=lee"], &["Watchers", "--add", "--remove"]);
+    refused("unknown-watcher", &["--add", "Watchers=Lee Min"], &["there is no user \"Lee Min\"", "Lee Min (lee)"]);
 }

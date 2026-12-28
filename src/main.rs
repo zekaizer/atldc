@@ -65,7 +65,7 @@ fn read(command: &Read, client: &Client<'_>, macros: &Macros, json: bool) -> Res
         Read::Issue(ReadIssue::Show { issue, fields, with_comments, cut, .. }) => {
             let key = jira::key(issue)?;
             cut.save.as_deref().map_or(Ok(()), save::check)?;
-            let found = jira::show_with_web_links(client, &key)?;
+            let found = jira::show_with_web_links(client, &key, fields)?;
             jira::refuse_unknown(&found, fields)?;
             let shown = match &cut.save {
                 Some(file) => whole(jira::save(client, &found, fields, file, *with_comments)?),

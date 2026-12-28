@@ -329,7 +329,33 @@ fn only_the_named_fields_are_shown() {
     assert!(rest.contains("\nTest plan (Markdown):\n> - [Login]"), "{rest}");
     assert!(rest.contains("\nComments: 1, ") && !rest.contains("환경"), "{rest}");
 
+    // As in a search, capitals do not matter, and the names of JQL work.
+    let out = show("STATUS,team");
+    done(&out);
+    assert!(out.stdout.contains("\nStatus: Open\nTeam: Core\n"), "{}", out.stdout);
+
     failed(&show("Status,Taem,x"), 4, &["issue PROJ-1 has no field \"Taem\", \"x\""]);
+}
+
+/// An issue has only their number.
+#[test]
+fn the_watchers_are_shown_if_they_are_named() {
+    let server = Server::jira(|path| {
+        if path.ends_with("/watchers") {
+            return ok(json!({"watchCount": 2, "watchers": [{"name": "kim", "displayName": "Kim"}, {"name": "lee"}]}));
+        }
+        let fields = json!({"summary": "Login fails", "watches": {"watchCount": 2, "isWatching": false}});
+        ok(json!({"key": "PROJ-1", "names": {"watches": "Watchers"}, "schema": {}, "fields": fields}))
+    });
+    let show = |options: &[&str]| {
+        let out = run("watchers", &lab(&server), &[&["read", "issue", "show", "PROJ-1"], options].concat());
+        done(&out);
+        out.stdout
+    };
+    assert!(show(&["--fields", "watchers"]).contains("\nWatchers: Kim (kim), lee\n"));
+    assert_eq!(server.lines().len(), 3);
+    assert!(!show(&[]).contains("Watchers"));
+    assert_eq!(server.lines().len(), 5);
 }
 
 /// How many hours a day has is a setting of the server, so no time is shown in days.
