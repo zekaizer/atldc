@@ -91,8 +91,7 @@ pub fn outline(
         in_code: false,
         levels: 0,
         role: Role::Paragraph,
-        place: "",
-        alignment: None,
+        place: Place::Line,
         free_cells: MOST_CELLS,
         has_too_many_cells: false,
         lost: Lost::default(),
@@ -310,9 +309,6 @@ const DEEPEST_LIST: usize = 100;
 /// few enough for the memory.
 const MOST_CELLS: usize = 1_000_000;
 
-/// As in `Writer::place`.
-const IN_CELL: &str = "a table cell";
-
 fn parse(storage: &str) -> Result<Vec<Node>, String> {
     // The reader takes the mark of the byte order off and does not count it.
     let mark = if storage.starts_with('\u{feff}') { '\u{feff}'.len_utf8() } else { 0 };
@@ -505,6 +501,15 @@ fn property<'e>(element: &'e Element, name: &str) -> Option<&'e str> {
     properties.find(|(known, _)| known.trim().eq_ignore_ascii_case(name)).map(|(_, value)| value)
 }
 
+/// Where a block has only one line.
+#[derive(Clone, Copy, PartialEq)]
+enum Place {
+    /// Such as that of a title or a link.
+    Line,
+    /// With the alignment of the table cell.
+    Cell(Option<Align>),
+}
+
 struct Writer<'a, 'f> {
     base: &'a Url,
     space: &'a str,
@@ -540,10 +545,7 @@ struct Writer<'a, 'f> {
     levels: usize,
     /// What a paragraph is that comes first among its blocks.
     role: Role,
-    /// Where a block has only one line.
-    place: &'static str,
-    /// The alignment of the table cell.
-    alignment: Option<Align>,
+    place: Place,
     /// How many cells more the tables can have.
     free_cells: usize,
     /// If so, what was written is not complete.
@@ -984,7 +986,7 @@ impl Writer<'_, '_> {
         self.around.extend(is_bold.then_some(Style::Strong));
         self.around.extend(self.styles(cell));
         let mut line = self.new_line();
-        (self.place, self.alignment) = (IN_CELL, align);
+        self.place = Place::Cell(align);
         self.flat(&mut line, &cell.children);
         origin.lost = take(&mut self.lost);
         // The elements that have all of the text can stay without it.
@@ -998,7 +1000,7 @@ impl Writer<'_, '_> {
         let shell = take(&mut self.lost);
         origin.lost.remove(&shell);
         origin.shell.extend(shell);
-        (self.place, self.alignment) = ("", None);
+        self.place = Place::Line;
         self.around.truncate(around);
         (self.written(&finish(line), Role::Cell), align, origin)
     }
@@ -1019,7 +1021,10 @@ impl Writer<'_, '_> {
 
     /// `depth` is the number of lists around the block.
     fn flat_block(&mut self, line: &mut Line, element: &Element, depth: usize) {
-        let place = if self.place.is_empty() { "a line" } else { self.place };
+        let place = match self.place {
+            Place::Line => "a line",
+            Place::Cell(_) => "a table cell",
+        };
         let mut lost = |what: &str| self.lost.add(&format!("{what} in {place}"));
         let children = &element.children;
         if let Some(name) = element.macro_name() {
@@ -1544,7 +1549,7 @@ impl Writer<'_, '_> {
             _ => {
                 let has_body = element.elements().any(|child| child.name.ends_with("-text-body"));
                 // In a cell a bar has a backslash that is not of the value, and with another one before it, it ends the cell.
-                let is_whole = |shown: &Macro| self.place != IN_CELL || !shown.to_string().contains("\\|");
+                let is_whole = |shown: &Macro| self.place == Place::Line || !shown.to_string().contains("\\|");
                 let shown = element.notation(name).filter(is_whole).filter(|_| !self.in_code && !line.in_link());
                 if has_body || shown.is_none() {
                     self.lost.add(&format!("macro {name}"));
@@ -1622,7 +1627,7 @@ impl Writer<'_, '_> {
         match element.name.as_str() {
             "p" | "div" | "center" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
                 let align = alignment(element).filter(|align| *align != Align::Left);
-                if align.is_some() && align != self.alignment {
+                if align.is_some() && self.place != Place::Cell(align) {
                     self.lost.add("alignment");
                 }
             }
