@@ -92,12 +92,17 @@ pub fn link_url(client: &Client<'_>, key: &str, page: &Url, title: Option<&str>)
     let all = jira::web_links(client, &key)?;
     let known: Vec<_> = to_page(&all, page).collect();
     if let Some(known) = known.iter().find(|link| title.is_none_or(|title| link["object"]["title"] == title)) {
-        let name = format!("{name}, which has this link already: {}", or_dash(known));
+        let name = format!("{name}, which has this link already: {}", web_link(known));
         return Ok(Steps { name, url, steps: Vec::new() });
     }
-    if let Some(other) = known.first() {
-        let advice = "remove that with issue unlink-url to give it another title";
-        return Err(Failure::refused(format!("{name} has a link to it already: {}; {advice}", or_dash(other))));
+    if !known.is_empty() {
+        let advice = if known.iter().any(|link| is_of_app(link)) {
+            "without --title this is no change"
+        } else {
+            "to give it another title, remove it with issue unlink-url first"
+        };
+        let known = known.iter().map(|link| web_link(link)).collect::<Vec<_>>().join(" and ");
+        return Err(Failure::refused(format!("{name} has a link to it already: {known}; {advice}")));
     }
     let link = json!({"object": {"url": page.as_str(), "title": title.unwrap_or(page.as_str())}});
     let line = format!("Web link: - -> {}\n", or_dash(&link));
@@ -113,7 +118,7 @@ pub fn unlink_url(client: &Client<'_>, key: &str, page: &Url) -> Result<Steps, F
     let steps: Vec<_> = to_page(&all, page)
         .map(|link| {
             let url = below(&jira::web_links_url(client.base, &key), &[&or_dash(&link["id"])]);
-            (format!("Web link: {} -> -\n", or_dash(link)), Request::delete(url))
+            (format!("Web link: {} -> -\n", web_link(link)), Request::delete(url))
         })
         .collect();
     if steps.is_empty() {
@@ -127,6 +132,16 @@ fn to_page<'a>(links: &'a Value, page: &'a Url) -> impl Iterator<Item = &'a Valu
     let is_to =
         |link: &&Value| link["object"]["url"].as_str().and_then(|url| Url::parse(url).ok()).as_ref() == Some(page);
     links.as_array().into_iter().flatten().filter(is_to)
+}
+
+fn web_link(link: &Value) -> String {
+    or_dash(link) + if is_of_app(link) { ", made by another app" } else { "" }
+}
+
+/// Whether `link` to a web page has what only an app gives it, such as Confluence for a page that mentions the issue. A
+/// link that `link_url` makes in its place has none of that.
+fn is_of_app(link: &Value) -> bool {
+    ["globalId", "relationship"].iter().any(|name| link[name].as_str().is_some_and(|value| !value.is_empty()))
 }
 
 /// The issue `key` with its links, and what a link shows of it.

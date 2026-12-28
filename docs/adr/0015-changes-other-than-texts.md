@@ -103,7 +103,9 @@ Measured with Jira 9.12 and Confluence 7.19 and 9.2:
    type too, such as `"causes (Incident)"`, and both commands take those.
    `issue link-url` and `issue unlink-url` do the same for web pages, such as those of Confluence. Without `--title` the
    link shows the URL: to ask Confluence for the title of a page takes another token. `read issue show` gives these links
-   as a field, also with `--json`, where it is `remotelink`.
+   as a field, also with `--json`, where it is `remotelink`. Apps make such links too, as Confluence does for a page that
+   mentions the issue. These have an id and a relationship that `link-url` cannot give, so atldc says that an app made
+   them, and does not advise to remove one for another title.
 5. **A value that the server does not know is refused with those that it has**: fields, options, statuses, relations and
    users. There are no commands that only list them.
 6. **`page rename`, `page move` and `page label`** change the title, the parent and the labels, and never the body.
@@ -154,8 +156,9 @@ Measured with Jira 9.12 and Confluence 7.19 and 9.2:
       back. That is one of the page itself or of a page above it, if this page is not above the copy too. The refusal, also
       of a `preview`, names those who can view the page, and `--allow-loss` copies it all the same. A page of which the
       server does not say who can view it counts as restricted. A restriction of who can edit is no reason to refuse.
-18. **None of the others needs `allow_delete`.** Every one of these changes can be taken back by the same command, or
-    an attached file by the one that deletes it. Logged work is the exception.
+18. **None of the others needs `allow_delete`.** These changes can be taken back by the same command or its opposite, or an
+    attached file by the one that deletes it. The exceptions are logged work and a removed link to a web page that
+    another app had made.
 
 ## Consequences
 

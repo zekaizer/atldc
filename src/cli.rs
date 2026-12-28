@@ -81,6 +81,8 @@ Commands:
                                      Link it to a web page, such as one of Confluence. The link shows TEXT, or the URL if
                                      there is none
   atldc <preview|write> issue unlink-url <ISSUE> <URL>
+                                     link-url cannot make a link again that another app made, such as Confluence for a
+                                     page that mentions the issue
   atldc <preview|write> issue delete <ISSUE> --body-hash <HASH>
                                      With its comments and attachments, for good
   atldc <preview|write> issue delete-comment <ISSUE> <COMMENT> --body-hash <HASH>

@@ -354,8 +354,24 @@ fn a_web_page_is_linked_once() {
             assert_eq!(changes(&server), []);
         }
     }
-    let words = ["has a link to it already", "Build 77 <https://ci.example.com/job/77>", "issue unlink-url"];
+    let words = [&*format!("has a link to it already: Build 77 <{url}> and <{url}>; "), "issue unlink-url"];
     refused("other-title", &["link-url", "PROJ-1", url, "--title", "Build"], 2, &words);
+}
+
+/// Its app and relationship would be gone for good.
+#[test]
+fn a_link_of_another_app_is_not_to_be_removed_for_its_title() {
+    let url = "https://wiki.example.com/pages/viewpage.action?pageId=5";
+    let shown = format!("already: mentioned in Page <{url}>, made by another app");
+    for grade in ["preview", "write"] {
+        let server = server();
+        let out = call("app-link", &server, &[grade, "link-url", "PROJ-1", url, "--title", "Guide"]);
+        failed(&out, 2, &[&format!("{shown}; without --title this is no change\n")]);
+        let out = call("app-link", &server, &[grade, "link-url", "PROJ-1", url]);
+        done(&out);
+        assert!(out.stdout.contains(&format!("{shown}\n")), "{}", out.stdout);
+        assert_eq!(changes(&server), []);
+    }
 }
 
 #[test]
@@ -375,7 +391,7 @@ fn a_web_page_is_unlinked_without_allow_delete() {
     let expected: Vec<_> = expected.iter().map(|line| (line.as_str(), Value::Null)).collect();
     changed("unlink-page", &["unlink-url", "PROJ-1", url], &expected, &lines);
     let url = "https://wiki.example.com/pages/viewpage.action?pageId=5";
-    let line = format!("Web link: mentioned in Page <{url}> -> -\n");
+    let line = format!("Web link: mentioned in Page <{url}>, made by another app -> -\n");
     changed("unlink-mention", &["unlink-url", "PROJ-1", url], &[(&gone("603"), Value::Null)], &line);
 
     let words =
