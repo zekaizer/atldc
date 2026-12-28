@@ -18,6 +18,8 @@ Replacing a text can destroy what somebody else wrote. The servers help little a
 - Confluence refuses a page or comment whose version number is not the next one. An inline comment puts a
   marker into the page and does not raise the version, so a replaced body can lose it unseen.
 - A deleted page goes to the trash of its space. A deleted comment does not, and its replies move up.
+- The images of a text are attachments of its issue or page, and two texts can share one. When a text no longer
+  shows an image, or a comment is deleted, the attachment stays.
 - Markdown cannot hold everything that a body has. `read` lists it as `simplified`. A body that is read,
   changed and written again no longer has it.
 
@@ -47,6 +49,11 @@ All four misses were the right command under `preview` instead of `write`.
    and deletions as it does every `write`.
 6. **On Confluence the next version number is sent too.** If the server refuses it, somebody was faster, and
    that is a refusal as in point 2.
+7. **An update and the deletion of a comment name the images that nothing shows afterwards.** These are attachments
+   that the old text showed, that have a name as only atldc gives it (ADR 8), and that no present text of the
+   issue or page has in it. They stay.
+8. **`delete-unused-images` deletes all such attachments of an issue or page**, also those that were left before.
+   It is a deletion as in point 5, and `preview` lists what would go.
 
 ## Consequences
 
@@ -56,6 +63,10 @@ All four misses were the right command under `preview` instead of `write`.
 - The hash covers one body. An issue that gets a comment after it was read can still be deleted, with the
   comment. `preview` says how many comments and attachments go with it.
 - A page with a macro that Markdown does not know can be changed with `--allow-loss` only, and loses the macro.
+- An image can count as unused although somebody needs it. Jira does not say that there are comments which the
+  user may not see. On Confluence, old versions of the page, unpublished drafts and other pages can show an image too,
+  and a macro such as a gallery shows it without its name. There the attachment goes to the trash of the space.
+- An image that another call of atldc has just attached is unused until its text follows.
 - `allow_delete` is a guard against mistakes, as `read_only` is. An agent that can edit the config can set it.
 
 ## Alternatives rejected
@@ -66,5 +77,6 @@ All four misses were the right command under `preview` instead of `write`.
 - **Keeping the parts that Markdown cannot hold.** atldc would have to know where they belong in a text that
   may have changed anywhere.
 - **A warning instead of the refusal in point 3.** It would come after the loss.
+- **Deleting the unused images with each update.** Old versions of a page would lose their images unasked.
 - **No opt-in for deleting.** The permission rules of an agent match the start of a command line. They cannot
   allow every `write` but the deletions.

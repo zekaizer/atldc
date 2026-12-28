@@ -38,6 +38,8 @@ Commands:
   atldc <preview|write> issue delete <ISSUE> --body-hash <HASH>
                                      With its comments and attachments, for good
   atldc <preview|write> issue delete-comment <ISSUE> <COMMENT> --body-hash <HASH>
+  atldc <preview|write> issue delete-unused-images <ISSUE>
+                                     Attached by atldc and shown in no text of the issue, for good
   atldc <preview|write> page create --space <KEY> --title <TEXT> [--parent <PAGE>] --body-file <FILE>
   atldc <preview|write> page comment <PAGE> --body-file <FILE>
   atldc <preview|write> page update <PAGE> --body-file <FILE> --body-hash <HASH> [--allow-loss]
@@ -46,6 +48,9 @@ Commands:
   atldc <preview|write> page delete <PAGE> --body-hash <HASH>
                                      To the trash of its space
   atldc <preview|write> page delete-comment <PAGE> <COMMENT> --body-hash <HASH>
+  atldc <preview|write> page delete-unused-images <PAGE>
+                                     Attached by atldc and shown neither in the page nor in its comments. Old versions
+                                     and other pages lose them too
 
 <ISSUE> is an issue key or its URL. <PAGE> is a page id or its URL. <COMMENT> is the id of a comment.
 The same id can exist on several servers, as a different issue or page.
@@ -293,6 +298,13 @@ pub enum ChangeIssue {
         #[command(flatten)]
         common: Common,
     },
+    /// Delete the images that atldc attached and that no text shows
+    DeleteUnusedImages {
+        /// Issue key or URL
+        issue: String,
+        #[command(flatten)]
+        common: Common,
+    },
 }
 
 #[derive(Args)]
@@ -375,6 +387,13 @@ pub enum ChangePage {
         /// The hash that read prints with the body that is to be deleted
         #[arg(long, value_name = "HASH")]
         body_hash: String,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Delete the images that atldc attached and that no text shows
+    DeleteUnusedImages {
+        /// Page id or URL
+        page: String,
         #[command(flatten)]
         common: Common,
     },
@@ -461,8 +480,11 @@ impl Change {
     fn deletes(&self) -> bool {
         matches!(
             self,
-            Change::Issue(ChangeIssue::Delete { .. } | ChangeIssue::DeleteComment { .. })
-                | Change::Page(ChangePage::Delete { .. } | ChangePage::DeleteComment { .. })
+            Change::Issue(
+                ChangeIssue::Delete { .. } | ChangeIssue::DeleteComment { .. } | ChangeIssue::DeleteUnusedImages { .. }
+            ) | Change::Page(
+                ChangePage::Delete { .. } | ChangePage::DeleteComment { .. } | ChangePage::DeleteUnusedImages { .. }
+            )
         )
     }
 
@@ -474,7 +496,8 @@ impl Change {
                 | ChangeIssue::Update { issue, common, .. }
                 | ChangeIssue::UpdateComment { issue, common, .. }
                 | ChangeIssue::Delete { issue, common, .. }
-                | ChangeIssue::DeleteComment { issue, common, .. },
+                | ChangeIssue::DeleteComment { issue, common, .. }
+                | ChangeIssue::DeleteUnusedImages { issue, common },
             ) => (Product::Jira, Some(issue), common),
             Change::Page(ChangePage::Create { parent, common, .. }) => (Product::Confluence, parent.as_ref(), common),
             Change::Page(
@@ -482,7 +505,8 @@ impl Change {
                 | ChangePage::Update { page, common, .. }
                 | ChangePage::UpdateComment { page, common, .. }
                 | ChangePage::Delete { page, common, .. }
-                | ChangePage::DeleteComment { page, common, .. },
+                | ChangePage::DeleteComment { page, common, .. }
+                | ChangePage::DeleteUnusedImages { page, common },
             ) => (Product::Confluence, Some(page), common),
         }
     }
@@ -506,7 +530,7 @@ mod tests {
     fn help_lists_every_command_with_its_options() {
         let mut all = Vec::new();
         leaves(&Cli::command(), "atldc", &mut all);
-        assert_eq!(all.len(), 32);
+        assert_eq!(all.len(), 36);
         for (path, command) in all {
             let shown = path
                 .replace("atldc preview ", "atldc <preview|write> ")

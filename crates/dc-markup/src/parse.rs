@@ -14,7 +14,7 @@ use quick_xml::events::attributes::Attributes;
 
 use crate::model::{Align, Block, Cell, Inline, Kind, Source, Style, Target, Task, pixels, plain};
 use crate::raster::has_image_ending;
-use crate::svg::{Cut, Drawing, Start, cut, percent_decoded};
+use crate::svg::{Cut, Drawing, Start, cut, is_hash, is_in_stem, percent_decoded};
 use crate::{CodeBlock, Draw, Image, Lost};
 
 const LEVELS: usize = 200;
@@ -1262,18 +1262,14 @@ fn image_path(url: &str) -> Option<String> {
     (has_image_ending(&path) && !is_absolute).then_some(path)
 }
 
-/// The name of an image file without its extension, with only such characters as no server and no URL changes. Jira takes
-/// no others in the name of an image than digits of ASCII and letters that Java has in one `char`.
+/// The name of an image file without its extension, with only such characters as `is_in_stem` allows.
 ///
 /// Without the hash that `Drawing` has at the end of its name, so that a name does not grow each time a text is written.
 fn stem(path: &str) -> String {
     let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
     let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
-    let is_hash = |end: &str| end.len() == 16 && end.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
     let stem = stem.rsplit_once('-').filter(|(_, end)| is_hash(end)).map_or(stem, |(start, _)| start).chars();
-    let is_letter = |c: char| c.is_alphabetic() && !c.is_numeric() && c <= '\u{ffff}';
-    let stem = stem.map(|c| if c.is_ascii_digit() || is_letter(c) || "-_".contains(c) { c } else { '-' });
-    let stem: String = stem.collect();
+    let stem: String = stem.map(|c| if is_in_stem(c) { c } else { '-' }).collect();
     if stem.is_empty() { "image".to_owned() } else { stem }
 }
 

@@ -6,7 +6,7 @@ mod common;
 
 use std::time::Duration;
 
-use dc_markup::{markdown_to_wiki, wiki_to_markdown};
+use dc_markup::{Macros, markdown_to_storage, markdown_to_wiki, own_images, wiki_to_markdown};
 use serde::Deserialize;
 
 use common::time;
@@ -51,6 +51,44 @@ fn a_checkbox_that_is_not_lost_comes_back() {
     // A sign without a text is no checkbox, so its list has none.
     let wiki = markdown_to_wiki("- [ ] a\n- [x]\n  ```\n  b\n  ```", &|_| None, &|_| None).expect("wiki markup");
     assert_eq!(wiki.lost.to_string(), "checkbox (2)", "{}", wiki.text);
+}
+
+#[test]
+fn the_names_of_images_are_found_in_the_text_that_shows_them() {
+    let file = |path: &str| {
+        Some(match path.rsplit_once('.').expect("ending").1 {
+            "svg" => format!("<svg><title>{path}</title></svg>").into_bytes(),
+            "png" => [b"\x89PNG\r\n\x1a\n", path.as_bytes()].concat(),
+            "jpeg" => b"\xff\xd8\xff\xe0".to_vec(),
+            "gif" => b"GIF89a".to_vec(),
+            "webp" => b"RIFF\0\0\0\0WEBP".to_vec(),
+            _ => b"BM\0\0\0\0\0\0\0\0".to_vec(),
+        })
+    };
+    let markdown = "a_![](그림_1-b.svg)_ ![](x.drawio.svg) ![](x.drawio.png) ![](e.jpeg) ![](f.gif) ![](g.webp) ![](h.bmp)\n\n\
+                    | ![](c.png) | [![](d.svg)](https://a.b) |\n|-|-|";
+    let wiki = markdown_to_wiki(markdown, &file, &|_| None).expect("wiki markup");
+    let storage = markdown_to_storage(markdown, &file, &|_| None, &Macros::new()).expect("storage format");
+    for body in [wiki, storage] {
+        let names: Vec<_> = body.images.iter().map(|image| image.name.clone()).collect();
+        assert_eq!(names.len(), 9, "{names:?}");
+        assert_eq!(own_images(&body.text), names.into_iter().collect(), "{}", body.text);
+    }
+    for other in [
+        "a.svg",
+        "a-0123456789abcde.svg",
+        "a-0123456789ABCDEF.svg",
+        "-0123456789abcdef.svg",
+        "a-0123456789abcdef.svgz",
+        "a-0123456789abcdef.txt",
+        "a-0123456789abcdef.jpeg",
+        "a-0123456789abcdef.drawio.gif",
+        "a-0123456789abcdef",
+        "a0123456789abcdef.svg",
+        "a-0123456789abcde가.svg",
+    ] {
+        assert_eq!(own_images(&format!("!{other}!")).len(), 0, "{other}");
+    }
 }
 
 #[test]

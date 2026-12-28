@@ -114,6 +114,8 @@ const WRITES: &[&[&str]] = &[
     &["issue", "delete-comment", "PROJ-123", "10100", "--body-hash", "x"],
     &["page", "delete", "123456", "--body-hash", "x"],
     &["page", "delete-comment", "123456", "778", "--body-hash", "x"],
+    &["issue", "delete-unused-images", "PROJ-123"],
+    &["page", "delete-unused-images", "123456"],
 ];
 
 #[test]
@@ -280,9 +282,12 @@ fn a_server_deletes_only_if_its_config_allows_it() {
         &["issue", "delete-comment", "PROJ-1", "5"],
         &["page", "delete", "1"],
         &["page", "delete-comment", "1", "5"],
+        &["issue", "delete-unused-images", "PROJ-1"],
+        &["page", "delete-unused-images", "1"],
     ] {
         let call = |config: &str, grade: &str, server: &str| {
-            let args = [&[grade], command, &["--body-hash", "x", "--server", server]].concat();
+            let hash: &[&str] = if command[1] == "delete-unused-images" { &[] } else { &["--body-hash", "x"] };
+            let args = [&[grade], command, hash, &["--server", server]].concat();
             atldc("allow-delete", Some(config), &args)
         };
         refused(&call(&corp, "write", "lab"), &["server lab", "allow_delete", "allow-delete/atldc/config.toml"]);

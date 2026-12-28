@@ -4,7 +4,7 @@ use dc_markup::{Image, wiki_to_markdown};
 use serde_json::{Map, Value, json};
 use url::Url;
 
-use crate::change::Old;
+use crate::change::{self, Attachment, Contents, Old};
 use crate::http::{Client, Failure, Request, below};
 use crate::parts::Long;
 use crate::save;
@@ -374,6 +374,7 @@ pub fn old_issue(client: &Client<'_>, key: &str) -> Result<(Value, Old), Failure
         name: format!("issue {key} {}", text(&issue["fields"]["summary"])),
         url: client.url(&["browse", key]),
         body: description(&issue).to_owned(),
+        format: change::WIKI,
         loss: loss(&issue, description(&issue)),
     };
     Ok((issue, old))
@@ -384,6 +385,39 @@ pub fn goes_with(issue: &Value) -> String {
     format!("Comments that go with it: {}, attachments: {}", comments(issue).1, attachments(issue).len())
 }
 
+/// The attachments of the issue and all its texts, but the description or the comment `without` that is about to change.
+pub fn contents(base: &Url, issue: &Value, without: Option<Without<'_>>) -> Result<Contents, Failure> {
+    let (shown, total) = comments(issue);
+    if (shown.len() as u64) < total {
+        let problem = format!("the server gave {} of {total} comments of the issue", shown.len());
+        let message = format!("{problem}, so it is not known which images are unused; nothing was changed");
+        return Err(Failure::new(Failure::OTHER, message));
+    }
+    let attachment = |attachment: &Value| {
+        let id = attachment["id"].as_str()?;
+        let url = below(base, &["rest", "api", "2", "attachment", id]);
+        Some(Attachment { url, name: attachment["filename"].as_str()?.to_owned() })
+    };
+    // Any field can have a text that shows an image.
+    let mut fields = issue["fields"].clone();
+    fields["attachment"].take();
+    match without {
+        Some(Without::Description) => drop(fields["description"].take()),
+        Some(Without::Comment(id)) => {
+            if let Some(comments) = fields["comment"]["comments"].as_array_mut() {
+                comments.retain(|comment| comment["id"] != id);
+            }
+        }
+        None => {}
+    }
+    Ok(Contents { attachments: attachments(issue).iter().filter_map(attachment).collect(), texts: fields.to_string() })
+}
+
+pub enum Without<'a> {
+    Description,
+    Comment(&'a str),
+}
+
 pub fn issue_url(base: &Url, key: &str) -> Url {
     below(base, &["rest", "api", "2", "issue", key])
 }
@@ -392,16 +426,18 @@ pub fn comment_url(base: &Url, key: &str, id: &str) -> Url {
     below(base, &["rest", "api", "2", "issue", key, "comment", id])
 }
 
-/// A comment as it is, for a change of it.
-pub fn old_comment(client: &Client<'_>, key: &str, id: &str) -> Result<Old, Failure> {
+/// The issue, and a comment on it as it is, for a change of that.
+pub fn old_comment(client: &Client<'_>, key: &str, id: &str) -> Result<(Value, Old), Failure> {
     let (comment, issue) = (show_comment(client, key, id)?, show(client, key)?);
     let body = comment["body"].as_str().unwrap_or_default();
-    Ok(Old {
+    let old = Old {
         name: format!("comment {id} on {key}"),
         url: comment_link(client.base, key, id),
         body: body.to_owned(),
+        format: change::WIKI,
         loss: loss(&issue, body),
-    })
+    };
+    Ok((issue, old))
 }
 
 /// What Markdown cannot hold of `wiki`, a text of the issue.

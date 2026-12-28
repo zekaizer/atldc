@@ -30,6 +30,8 @@ struct Bodies {
     page_comment: &'static str,
     issue: Value,
     issue_comment: &'static str,
+    /// What is attached to the page and to the issue, by id.
+    attached: &'static [(&'static str, &'static str)],
 }
 
 fn plain() -> Bodies {
@@ -38,6 +40,7 @@ fn plain() -> Bodies {
         page_comment: "<p>Old note</p>",
         issue: json!("Old issue"),
         issue_comment: "Old remark",
+        attached: &[],
     }
 }
 
@@ -67,18 +70,27 @@ impl Bodies {
         let space = json!({"key": "DEV", "name": "Development"});
         let comment = json!({"id": "10100", "author": by, "created": "2026-12-25", "updated": "2026-12-25",
                              "body": self.issue_comment});
+        let page_comment = json!({"id": "778", "type": "comment", "title": "Re: Notes", "space": space, "version": version,
+                                  "container": {"id": "123", "type": "page"}, "body": storage(self.page_comment)});
+        let attached = self.attached.iter().map(|(id, name)| json!({"id": id, "filename": name}));
+        let attached: Vec<_> = attached.collect();
         match line.split('?').next().expect("line") {
             "GET /rest/api/user/current" => ok(json!({"type": "known", "username": "kim"})),
             "GET /rest/api/2/myself" => ok(json!({"name": "kim"})),
             "GET /rest/api/content/123" => ok(json!({"id": "123", "type": "page", "title": "Notes", "space": space,
                 "version": version, "body": storage(self.page)})),
-            "GET /rest/api/content/778" => ok(json!({"id": "778", "type": "comment", "title": "Re: Notes",
-                "space": space, "version": version, "container": {"id": "123", "type": "page"},
-                "body": storage(self.page_comment)})),
-            "GET /rest/api/content/123/child/attachment" => ok(json!({"results": [], "_links": {}})),
+            "GET /rest/api/content/778" => ok(page_comment),
+            "GET /rest/api/content/123/child/comment" => ok(json!({"results": [page_comment], "_links": {}})),
+            "GET /rest/api/content/123/child/attachment" if line.contains("filename=") => {
+                ok(json!({"results": [], "_links": {}}))
+            }
+            "GET /rest/api/content/123/child/attachment" => {
+                let all = self.attached.iter().map(|(id, name)| json!({"id": format!("att{id}"), "title": name}));
+                ok(json!({"results": all.collect::<Vec<_>>(), "_links": {}}))
+            }
             "GET /rest/api/2/issue/PROJ-1/comment/10100" => ok(comment),
             "GET /rest/api/2/issue/PROJ-1" => ok(json!({"key": "PROJ-1", "names": {}, "fields": {
-                "summary": "Login fails", "description": self.issue, "attachment": [],
+                "summary": "Login fails", "description": self.issue, "attachment": attached,
                 "comment": {"total": 1, "comments": [comment]}}})),
             "PUT /rest/api/content/123" => ok(json!({"id": "123", "type": "page"})),
             "PUT /rest/api/content/778" => ok(json!({"id": "778", "type": "comment"})),
@@ -88,6 +100,11 @@ impl Bodies {
             | "DELETE /rest/api/content/778"
             | "DELETE /rest/api/2/issue/PROJ-1"
             | "DELETE /rest/api/2/issue/PROJ-1/comment/10100" => Reply { body: vec![], ..status(204, json!(0)) },
+            line if line.starts_with("DELETE /rest/api/content/att")
+                || line.starts_with("DELETE /rest/api/2/attachment/") =>
+            {
+                Reply { body: vec![], ..status(204, json!(0)) }
+            }
             line if line.starts_with("POST ") && line.contains("/attachment") => ok(json!({"results": []})),
             _ => status(404, json!({"message": "No content found", "errorMessages": []})),
         }
@@ -203,6 +220,7 @@ fn a_body_with_what_markdown_cannot_hold_is_replaced_only_on_demand() {
         page_comment: "<p>Not XML",
         issue: json!("{color:red}a{color}"),
         issue_comment: "{panel:bgColor=red}\na\n{panel}",
+        attached: &[],
     };
     for (command, loss) in UPDATES.into_iter().zip(["emoticon", "not converted", "colour", "colour"]) {
         for grade in GRADES {
@@ -402,6 +420,159 @@ fn a_preview_of_a_deletion_shows_what_goes() {
         done(&delete("goes", &server, "write", command, &bodies.hash(command), &[]));
         let url = changes(&server)[0].replace("DELETE ", &server.url);
         assert_eq!(preview["request"], json!({"method": "DELETE", "url": url}));
+    }
+}
+
+/// Each text shows an image of its own and one that the others show too.
+fn drawn() -> Bodies {
+    Bodies {
+        page: "<ac:image><ri:attachment ri:filename=\"page-0000000000000001.svg\" /></ac:image>\
+               <ac:image><ri:attachment ri:filename=\"both-0000000000000003.png\" /></ac:image>",
+        page_comment: "<ac:image><ri:attachment ri:filename=\"note-0000000000000002.svg\" /></ac:image>\
+                       <ac:image><ri:attachment ri:filename=\"both-0000000000000003.png\" /></ac:image>",
+        issue: json!("!page-0000000000000001.svg|width=30! !both-0000000000000003.png! !own.svg!"),
+        issue_comment: "!note-0000000000000002.svg! !both-0000000000000003.png!",
+        attached: &[
+            ("1", "page-0000000000000001.svg"),
+            ("2", "note-0000000000000002.svg"),
+            ("3", "both-0000000000000003.png"),
+            ("4", "그림-0000000000000004.png"),
+            ("5", "own.svg"),
+            ("6", "old-0000000000000006.drawio.svg"),
+        ],
+    }
+}
+
+#[test]
+fn the_images_that_nothing_shows_any_more_are_named() {
+    let (page, note) = ("page-0000000000000001.svg", "note-0000000000000002.svg");
+    let commands = [
+        (UPDATES[0], page),
+        (UPDATES[1], note),
+        (UPDATES[2], page),
+        (UPDATES[3], note),
+        (DELETES[1], note),
+        (DELETES[3], note),
+    ];
+    for (command, name) in commands {
+        for grade in GRADES {
+            let server = drawn().serve();
+            let call = |more: &[&str]| {
+                let run = if command[1].starts_with("update") { update } else { delete };
+                let more =
+                    if command[1].starts_with("update") { [&["--allow-loss"], more].concat() } else { more.to_vec() };
+                run("unshown", &server, grade, command, &drawn().hash(command), &more)
+            };
+            let out = call(&[]);
+            done(&out);
+            let line =
+                format!("\nno longer shown, but still attached: {name}; delete-unused-images deletes such images\n");
+            assert_eq!(out.stdout.matches(&line).count(), 1, "{}", out.stdout);
+            let out = call(&["--json"]);
+            done(&out);
+            assert_eq!(serde_json::from_str::<Value>(&out.stdout).expect("JSON")["unshown"], json!([name]));
+        }
+    }
+    // What is refused asks for no more than the text.
+    let server = drawn().serve();
+    failed(&update("unshown", &server, "write", UPDATES[0], &hash("Older"), &[]), 2, &["read it again"]);
+    failed(&delete("unshown", &server, "write", DELETES[1], &hash("Older"), &[]), 2, &["read it again"]);
+    assert_eq!(server.lines().len(), 2, "{:?}", server.lines());
+    // Without an image in the old text there is nothing to ask for.
+    let server = Bodies { attached: drawn().attached, ..plain() }.serve();
+    let out = update("unshown", &server, "write", UPDATES[0], &plain().hash(UPDATES[0]), &[]);
+    done(&out);
+    assert!(!out.stdout.contains("no longer shown"), "{}", out.stdout);
+    let lines = ["GET /rest/api/content/123?expand=body.storage%2Cversion%2Cspace", "GET /rest/api/user/current"];
+    assert_eq!(server.lines()[..2], lines);
+    assert_eq!(server.lines().len(), 3);
+}
+
+const UNUSED: [(&[&str], &str, &str); 2] = [
+    (&["page", "delete-unused-images", "123"], "page 123 Notes", "/rest/api/content/att"),
+    (&["issue", "delete-unused-images", "PROJ-1"], "issue PROJ-1 Login fails", "/rest/api/2/attachment/"),
+];
+
+/// Runs a command that takes no hash on a server that allows it to delete.
+fn clean(name: &str, server: &Server, grade: &str, command: &[&str], more: &[&str]) -> Out {
+    let config = lab(server).replace("[servers.lab]\n", "[servers.lab]\nallow_delete = true\n");
+    run(name, &config, &[&[grade], command, more].concat())
+}
+
+#[test]
+fn unused_images_are_deleted() {
+    let names = "그림-0000000000000004.png\nold-0000000000000006.drawio.svg\n";
+    for (command, named, path) in UNUSED {
+        let server = drawn().serve();
+        let out = clean("unused", &server, "preview", command, &[]);
+        done(&out);
+        let head = "Preview: nothing was changed. The same command with write sends this to server lab at";
+        let effect = match command[0] {
+            "page" => "They go to the trash of space DEV. Old versions of the page and other pages lose them too.",
+            _ => "Nothing can bring them back.",
+        };
+        let expected = format!("{head} {}/\n\nDeletion of 2 unused images of {named}\n{effect}\n\n{names}", server.url);
+        assert_eq!(out.stdout, expected);
+        let out = clean("unused", &server, "preview", command, &["--json"]);
+        done(&out);
+        let preview: Value = serde_json::from_str(&out.stdout).expect("JSON");
+        assert_eq!(changes(&server), [""; 0]);
+
+        let out = clean("unused", &server, "write", command, &[]);
+        done(&out);
+        assert_eq!(out.stdout, format!("Deleted 2 unused images of {named} (server lab)\n{names}"));
+        assert_eq!(changes(&server), ["4", "6"].map(|id| format!("DELETE {path}{id}")));
+        let requests = ["4", "6"].map(|id| json!({"method": "DELETE", "url": format!("{}{path}{id}", server.url)}));
+        let list: Vec<_> = names.lines().collect();
+        assert_eq!(preview, json!({"server": "lab", "requests": requests, "images": list}));
+        let out = clean("unused", &server, "write", command, &["--json"]);
+        done(&out);
+        let written: Value = serde_json::from_str(&out.stdout).expect("JSON");
+        assert_eq!(written, json!({"server": "lab", "deleted": list}));
+    }
+}
+
+#[test]
+fn an_image_is_unused_only_if_no_text_has_it() {
+    for (command, named, _) in UNUSED {
+        let shown = "그림-0000000000000004.png old-0000000000000006.drawio.svg";
+        let server = Server::by_line(move |line, _| {
+            let reply = drawn().answer(line);
+            // Another field of the issue, and the text of a comment on the page.
+            let body = String::from_utf8(reply.body).expect("UTF-8");
+            let body = body.replace("\"summary\":", &format!("\"environment\":\"{shown}\",\"summary\":"));
+            Reply { body: body.replace("\"value\":\"", &format!("\"value\":\"{shown} ")).into(), ..reply }
+        });
+        for grade in GRADES {
+            let out = clean("used", &server, grade, command, &[]);
+            done(&out);
+            assert_eq!(out.stdout, format!("No unused images of {named} (server lab)\n"));
+        }
+        assert_eq!(changes(&server), [""; 0]);
+    }
+    // Some of the comments are missing in the answer.
+    let server = Server::by_line(|line, _| {
+        let reply = drawn().answer(line);
+        let body = String::from_utf8(reply.body).expect("UTF-8").replace("\"total\":1", "\"total\":2");
+        Reply { body: body.into(), ..reply }
+    });
+    failed(&clean("used", &server, "write", UNUSED[1].0, &[]), 1, &["1 of 2 comments", "nothing was changed"]);
+    assert_eq!(changes(&server), [""; 0]);
+}
+
+#[test]
+fn a_failure_names_the_images_that_are_left() {
+    for (command, _, _) in UNUSED {
+        for (reply, code, words) in [
+            ((|| status(403, json!({}))) as fn() -> Reply, 4, "not deleted: old-0000000000000006.drawio.svg"),
+            (|| status(0, json!(0)), 1, "old-0000000000000006.drawio.svg may have been deleted all the same"),
+        ] {
+            let server = Server::by_line(move |line, _| {
+                if line.starts_with("DELETE ") && line.ends_with('6') { reply() } else { drawn().answer(line) }
+            });
+            let out = clean("left", &server, "write", command, &[]);
+            failed(&out, code, &["deleted: 그림-0000000000000004.png", words]);
+        }
     }
 }
 

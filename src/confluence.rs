@@ -6,7 +6,7 @@ use percent_encoding::percent_decode_str;
 use serde_json::{Value, json};
 use url::Url;
 
-use crate::change::Old;
+use crate::change::{self, Attachment, Contents, Old};
 use crate::http::{Client, Failure, Request, below};
 use crate::jira::{one_line, quote};
 use crate::parts::Long;
@@ -318,6 +318,7 @@ pub fn old_page(client: &Client<'_>, page: &Page, macros: &Macros) -> Result<(Va
         name: format!("{kind} {id} {}", text(&found["title"])),
         url: page_link(client, &id),
         body: stored(&found).to_owned(),
+        format: change::STORAGE,
         loss: loss(client, &found, macros),
     };
     Ok((found, old))
@@ -331,6 +332,7 @@ pub fn old_comment(client: &Client<'_>, page: &Page, id: &str, macros: &Macros) 
         name: format!("comment {id} on page {page}"),
         url: comment_link(client, &page, id),
         body: stored(&found).to_owned(),
+        format: change::STORAGE,
         loss: loss(client, &found, macros),
     };
     Ok((found, old))
@@ -351,6 +353,28 @@ pub fn update(base: &Url, old: &Value, body: &str) -> Request {
         "type": old["type"], "title": old["title"], "version": {"number": next}, "body": storage(body)
     });
     Request::put(url_of(base, old), new)
+}
+
+/// What is attached to the page, and its body and those of its comments, but the one of `without` that is about to change.
+pub fn contents(client: &Client<'_>, page: &str, without: Option<&str>) -> Result<Contents, Failure> {
+    let body = ("expand", "body.storage");
+    let mut all = client.all(
+        &["rest", "api", "content", page, "child", "comment"],
+        &[("depth", "all"), ("limit", "100"), body],
+        "results",
+    )?;
+    if without != Some(page) {
+        all.push(client.get(&["rest", "api", "content", page], &[body], "id")?);
+    }
+    let texts = all.iter().filter(|content| content["id"].as_str() != without).map(stored);
+    let texts = texts.collect::<Vec<_>>().join("\n");
+    let path = ["rest", "api", "content", page, "child", "attachment"];
+    let attached = client.all(&path, &[("limit", "100")], "results")?;
+    let attachment = |attachment: &Value| {
+        let name = attachment["title"].as_str()?.to_owned();
+        Some(Attachment { url: page_url(client.base, attachment["id"].as_str()?), name })
+    };
+    Ok(Contents { attachments: attached.iter().filter_map(attachment).collect(), texts })
 }
 
 /// Where a change of the page or comment goes.

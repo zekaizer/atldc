@@ -116,6 +116,13 @@ If somebody has changed the page since, or if it has something that Markdown can
 refuses and says so. The same goes for the description of an issue and for comments. `delete` and `delete-comment`
 need the hash too.
 
+The images of a text are attached to its issue or page and stay there when the text changes. Such a change names
+those that nothing shows any more. This lists all of them, and with `write` it deletes them:
+
+```bash
+atldc preview page delete-unused-images 123456
+```
+
 A project can need fields that `issue create` has no option for. This lists them, and `--fields-file` takes
 their values as a JSON object:
 
