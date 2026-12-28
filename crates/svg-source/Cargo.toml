@@ -3,6 +3,7 @@ name = "svg-source"
 version = "0.8.0"
 edition = "2024"
 description = "Keeps the code block that an SVG is drawn from in the SVG"
+license = "MIT"
 publish = false
 
 [dependencies]

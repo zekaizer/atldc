@@ -3,6 +3,7 @@ name = "atldc"
 version = "0.8.0"
 edition = "2024"
 description = "Jira and Confluence Data Center for coding agents"
+license = "MIT"
 publish = false
 
 [dependencies]
