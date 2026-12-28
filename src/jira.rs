@@ -1,15 +1,16 @@
 use std::path::Path;
 
 use dc_markup::{Image, wiki_to_markdown};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use url::Url;
 
-use crate::http::{Client, Failure, Post, below};
+use crate::change::{self, Attachment, Contents, Old};
+use crate::http::{Client, Failure, Request, below};
 use crate::parts::Long;
 use crate::save;
 
 /// The key in `target`, which is a key or the URL of an issue.
-pub fn key(target: &str) -> Result<String, String> {
+pub fn key(target: &str) -> Result<String, Failure> {
     let found = match Url::parse(target) {
         Ok(url) => {
             let selected = url.query_pairs().find(|(name, _)| name == "selectedIssue").map(|(_, key)| key.into_owned());
@@ -24,7 +25,7 @@ pub fn key(target: &str) -> Result<String, String> {
     };
     found
         .filter(|key| is_key(key))
-        .ok_or_else(|| format!("{target:?} is not an issue key such as PROJ-123, or its URL"))
+        .ok_or_else(|| Failure::refused(format!("{target:?} is not an issue key such as PROJ-123, or its URL")))
 }
 
 fn is_key(text: &str) -> bool {
@@ -49,9 +50,8 @@ pub fn search_text(client: &Client<'_>, found: &Value, limit: u32) -> String {
     }
     for issue in issues {
         let fields = &issue["fields"];
-        let cell = |value| plain(value).unwrap_or_else(|| "-".to_owned());
         let [key, status, assignee, summary] =
-            [&issue["key"], &fields["status"], &fields["assignee"], &fields["summary"]].map(cell);
+            [&issue["key"], &fields["status"], &fields["assignee"], &fields["summary"]].map(or_dash);
         out += &format!("{key} | {status} | {assignee} | {summary}\n");
     }
     out
@@ -98,6 +98,66 @@ const FIRST: [&str; 11] = [
     "labels",
 ];
 
+/// The fields that a new issue of the type `kind` can have.
+pub fn new_fields(client: &Client<'_>, project: &str, kind: &str) -> Result<Value, Failure> {
+    let path = ["rest", "api", "2", "issue", "createmeta", project, "issuetypes"];
+    let kinds = client.all(&path, &[], "values")?;
+    let Some(found) = kinds.iter().find(|known| known["name"] == kind) else {
+        let names: Vec<_> = kinds.iter().map(|known| text(&known["name"])).collect();
+        let message = format!("project {project} has no issue type {kind:?} for you; it has: {}", names.join(", "));
+        return Err(Failure::new(Failure::NOT_FOUND, message));
+    };
+    client.all(&[&path[..], &[&text(&found["id"])]].concat(), &[], "values").map(Value::Array)
+}
+
+/// Fields of a new issue that `issue create` has an option for.
+pub const WITH_OPTION: [(&str, &str); 4] =
+    [("project", "--project"), ("issuetype", "--type"), ("summary", "--title"), ("description", "--body-file")];
+/// More values of a field than this are only counted.
+const MOST_VALUES: usize = 20;
+
+pub fn new_fields_text(client: &Client<'_>, project: &str, kind: &str, found: &Value) -> String {
+    let fields = found.as_array().map_or(&[][..], Vec::as_slice);
+    let mut rows: Vec<_> = fields
+        .iter()
+        .map(|field| {
+            // Jira does not say that it takes the user for the reporter.
+            let has_default = field["hasDefaultValue"] == true || field["fieldId"] == "reporter";
+            let needed = match (field["required"] == true, has_default) {
+                (true, false) => (0, "yes"),
+                (true, true) => (1, "has default"),
+                (false, _) => (2, "no"),
+            };
+            (needed, text(&field["fieldId"]), field)
+        })
+        .collect();
+    rows.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+    let mut out = format!("{} fields of a new {kind} in project {project} on server {}\n", rows.len(), client.server);
+    out += "NEEDED | ID | TYPE | NAME | VALUES\n";
+    for ((_, needed), id, field) in rows {
+        let schema = &field["schema"];
+        let items = schema["items"].as_str().map_or(String::new(), |items| format!(" of {}", one_line(items)));
+        let values = match WITH_OPTION.iter().find(|(known, _)| *known == id) {
+            Some((_, option)) => format!("given with {option}"),
+            None => values(&field["allowedValues"]).unwrap_or_else(|| "-".to_owned()),
+        };
+        out += &format!("{needed} | {id} | {}{items} | {} | {values}\n", text(&schema["type"]), text(&field["name"]));
+    }
+    out
+}
+
+/// The values that a field allows. `None` if it does not say.
+fn values(allowed: &Value) -> Option<String> {
+    let all = allowed.as_array().filter(|all| !all.is_empty())?;
+    let shown = all.iter().take(MOST_VALUES).map(|value| {
+        let shown = plain(value).unwrap_or_default();
+        values(&value["children"]).map_or(shown.clone(), |children| format!("{shown} ({children})"))
+    });
+    let shown = shown.collect::<Vec<_>>().join(", ");
+    let more = all.len().saturating_sub(MOST_VALUES);
+    Some(if more == 0 { shown } else { format!("{shown}, and {more} more in --json") })
+}
+
 fn text(value: &Value) -> String {
     one_line(value.as_str().unwrap_or_default())
 }
@@ -110,21 +170,59 @@ pub fn one_line(text: &str) -> String {
 /// The ends of a line and of a paragraph in Unicode. Markdown has them as text, but a reader can take them for a line break.
 const LINE_ENDS: [char; 2] = ['\u{2028}', '\u{2029}'];
 
+/// `plain`, or a dash if there is nothing.
+fn or_dash(value: &Value) -> String {
+    plain(value).unwrap_or_else(|| "-".to_owned())
+}
+
+/// The wiki markup of a comment.
+fn wiki_of(comment: &Value) -> &str {
+    comment["body"].as_str().unwrap_or_default()
+}
+
+fn description(issue: &Value) -> &str {
+    issue["fields"]["description"].as_str().unwrap_or_default()
+}
+
 fn head(client: &Client<'_>, issue: &Value) -> String {
     let (key, summary) = (text(&issue["key"]), text(&issue["fields"]["summary"]));
     format!("{key} {summary}\n{} (server {})\n\n", client.url(&["browse", &key]), client.server)
 }
 
-/// The fields with a short value, a line each, and the names and values of those that hold wiki markup.
-fn fields_text(issue: &Value) -> (String, Vec<(&str, &str)>) {
+/// Fails if `issue` lacks one of the fields in `only`, which has names and ids.
+pub fn refuse_unknown(issue: &Value, only: &[String]) -> Result<(), Failure> {
+    let known = |wanted: &str| {
+        issue["names"].as_object().into_iter().flatten().any(|(id, name)| id == wanted || name == wanted)
+    };
+    let unknown: Vec<_> = only.iter().map(|wanted| wanted.trim()).filter(|wanted| !known(wanted)).collect();
+    if unknown.is_empty() {
+        return Ok(());
+    }
+    let unknown = unknown.iter().map(|wanted| format!("{wanted:?}")).collect::<Vec<_>>().join(", ");
+    Err(Failure::new(Failure::NOT_FOUND, format!("issue {} has no field {unknown}", text(&issue["key"]))))
+}
+
+/// The hash of the description and the fields with a short value, a line each, and the names and values of those that hold
+/// wiki markup.
+///
+/// `only` has the names and ids of the fields to show, also if they are empty. Without any, all are shown that are not
+/// empty.
+fn fields_text<'a>(issue: &'a Value, only: &[String]) -> (String, Vec<(&'a str, &'a str)>) {
     let fields = &issue["fields"];
-    let mut out = String::new();
+    let is_chosen = |id: &str, name: &Value| {
+        if !only.is_empty() {
+            let is_apart = ["description", "comment"].contains(&id);
+            return !is_apart && only.iter().any(|wanted| wanted.trim() == id || name == wanted.trim());
+        }
+        let kind = issue["schema"][id]["custom"].as_str();
+        !APART.contains(&id) && !kind.is_some_and(|kind| INTERNAL.contains(&kind))
+    };
+    let mut out = format!("Body hash: {}\n", crate::body_hash(description(issue)));
     let mut names: Vec<(usize, &str, &str)> = issue["names"]
         .as_object()
         .into_iter()
         .flatten()
-        .filter(|(id, _)| !APART.contains(&id.as_str()))
-        .filter(|(id, _)| !issue["schema"][id]["custom"].as_str().is_some_and(|kind| INTERNAL.contains(&kind)))
+        .filter(|(id, name)| is_chosen(id, name))
         .map(|(id, name)| {
             let place = FIRST.iter().position(|first| first == id).unwrap_or(FIRST.len());
             (place, name.as_str().unwrap_or(id), id.as_str())
@@ -133,10 +231,13 @@ fn fields_text(issue: &Value) -> (String, Vec<(&str, &str)>) {
     names.sort_unstable();
     let mut bodies: Vec<_> = wiki(&fields["description"]).map(|wiki| ("Description", wiki)).into_iter().collect();
     for (_, name, id) in names {
-        if id == "environment" || issue["schema"][id]["custom"] == TEXT {
-            bodies.extend(wiki(&fields[id]).map(|wiki| (name, wiki)));
-        } else if let Some(value) = plain(&fields[id]) {
+        let is_wiki = id == "environment" || issue["schema"][id]["custom"] == TEXT;
+        if let Some(wiki) = wiki(&fields[id]).filter(|_| is_wiki) {
+            bodies.push((name, wiki));
+        } else if let Some(value) = plain(&fields[id]).filter(|_| !is_wiki) {
             out += &format!("{name}: {value}\n");
+        } else if !only.is_empty() {
+            out += &format!("{name}: -\n");
         }
     }
     (out, bodies)
@@ -148,8 +249,8 @@ fn comments(issue: &Value) -> (&[Value], u64) {
     (shown, comments["total"].as_u64().unwrap_or(shown.len() as u64))
 }
 
-pub fn show_text(client: &Client<'_>, issue: &Value) -> Long {
-    let (mut out, bodies) = fields_text(issue);
+pub fn show_text(client: &Client<'_>, issue: &Value, only: &[String]) -> Long {
+    let (mut out, bodies) = fields_text(issue, only);
     let names = attachment_names(issue);
     let markdown = |wiki: &str| {
         let markdown = wiki_to_markdown(wiki, &names, &|_| None);
@@ -162,26 +263,61 @@ pub fn show_text(client: &Client<'_>, issue: &Value) -> Long {
     let (comments, total) = comments(issue);
     out += &format!("\nComments: {total}, every line of a body starts with >\n");
     for comment in comments {
-        let author = plain(&comment["author"]).unwrap_or_else(|| "-".to_owned());
+        let author = or_dash(&comment["author"]);
         let [id, created] = [&comment["id"], &comment["created"]].map(text);
-        let (format, body) = markdown(comment["body"].as_str().unwrap_or_default());
-        out += &format!("\n[{id}] {author}, {created} ({format})\n{body}\n");
+        let wiki = wiki_of(comment);
+        let ((format, body), hash) = (markdown(wiki), crate::body_hash(wiki));
+        out += &format!("\n[{id}] {author}, {created}, body hash {hash} ({format})\n{body}\n");
     }
     Long { what: "issue", head: head(client, issue), body: out, markdown: true }
 }
 
 /// Without a `>` before its lines, a text could go on with a comment of someone else.
-fn quote(text: &str) -> String {
+pub fn quote(text: &str) -> String {
     let line = |line: &str| if line.is_empty() { ">".to_owned() } else { format!("> {line}") };
     text.replace(LINE_ENDS, " ").split('\n').map(line).collect::<Vec<_>>().join("\n")
 }
 
-/// Writes the description to `file` and says what the other fields are.
-pub fn save(client: &Client<'_>, issue: &Value, file: &Path) -> Result<String, Failure> {
+pub fn show_comment(client: &Client<'_>, key: &str, id: &str) -> Result<Value, Failure> {
+    client.get(&["rest", "api", "2", "issue", key, "comment", id], &[], "id")
+}
+
+/// The issue `key` with its attachments only.
+pub fn with_attachments(client: &Client<'_>, key: &str) -> Result<Value, Failure> {
+    client.get(&["rest", "api", "2", "issue", key], &[("fields", "attachment")], "key")
+}
+
+fn comment_head(client: &Client<'_>, key: &str, comment: &Value) -> String {
+    let [id, created, updated] = [&comment["id"], &comment["created"], &comment["updated"]].map(text);
+    let mut out =
+        format!("Comment {id} on {key}\n{} (server {})\n\n", comment_link(client.base, key, &id), client.server);
+    out += &format!("Author: {}, {created}\n", or_dash(&comment["author"]));
+    if updated != created {
+        out += &format!("Updated: {updated}, {}\n", or_dash(&comment["updateAuthor"]));
+    }
+    let visibility = &comment["visibility"];
+    if visibility.is_object() {
+        out += &format!("Visible to: {} {}\n", text(&visibility["type"]), text(&visibility["value"]));
+    }
+    out + &format!("Body hash: {}\n", crate::body_hash(wiki_of(comment)))
+}
+
+pub fn comment_text(client: &Client<'_>, key: &str, comment: &Value) -> Result<Long, Failure> {
+    let issue = with_attachments(client, key)?;
+    let markdown = wiki_to_markdown(wiki_of(comment), &attachment_names(&issue), &|_| None);
+    let head = format!("{}\nBody ({}):\n", comment_head(client, key, comment), save::format(&markdown));
+    Ok(Long { what: "comment", head, body: markdown.text + "\n", markdown: true })
+}
+
+pub fn save_comment(client: &Client<'_>, key: &str, comment: &Value, file: &Path) -> Result<String, Failure> {
+    let issue = with_attachments(client, key)?;
+    let saved = save_body(client, &issue, "Body", wiki_of(comment), file)?;
+    Ok(comment_head(client, key, comment) + &saved)
+}
+
+/// Writes `wiki`, which is a text of the issue, to `file`.
+fn save_body(client: &Client<'_>, issue: &Value, what: &str, wiki: &str, file: &Path) -> Result<String, Failure> {
     let key = text(&issue["key"]);
-    let Some(wiki) = wiki(&issue["fields"]["description"]) else {
-        return Err(Failure::new(Failure::OTHER, format!("issue {key} has no description, so nothing was saved")));
-    };
     let download = |name: &str| {
         // Jira shows the last of the attachments with one name.
         let named = attachments(issue).iter().filter(|attachment| attachment["filename"] == name);
@@ -190,9 +326,18 @@ pub fn save(client: &Client<'_>, issue: &Value, file: &Path) -> Result<String, F
         client.download(&client.url(&["secure", "attachment", &id.ok_or_else(none)?.to_string(), name]))
     };
     let names = attachment_names(issue);
-    let saved = save::save("Description", file, download, |image| Ok(wiki_to_markdown(wiki, &names, image)))?;
+    save::save(what, file, download, |image| Ok(wiki_to_markdown(wiki, &names, image)))
+}
 
-    let (mut out, bodies) = fields_text(issue);
+/// Writes the description to `file` and says what the other fields are.
+pub fn save(client: &Client<'_>, issue: &Value, only: &[String], file: &Path) -> Result<String, Failure> {
+    let key = text(&issue["key"]);
+    let Some(wiki) = wiki(&issue["fields"]["description"]) else {
+        return Err(Failure::new(Failure::OTHER, format!("issue {key} has no description, so nothing was saved")));
+    };
+    let saved = save_body(client, issue, "Description", wiki, file)?;
+
+    let (mut out, bodies) = fields_text(issue, only);
     for (name, _) in &bodies[1..] {
         out += &format!("{name}: not shown with --save\n");
     }
@@ -208,30 +353,121 @@ fn attachment_names(issue: &Value) -> Vec<&str> {
     attachments(issue).iter().filter_map(|attachment| attachment["filename"].as_str()).collect()
 }
 
-pub fn create(base: &Url, project: &str, kind: &str, title: &str, description: Option<&str>) -> Post {
-    let mut fields = json!({"project": {"key": project}, "issuetype": {"name": kind}, "summary": title});
+/// `fields` are those that no other parameter has.
+pub fn create(
+    base: &Url,
+    project: &str,
+    kind: &str,
+    title: &str,
+    description: Option<&str>,
+    mut fields: Map<String, Value>,
+) -> Request {
+    fields.extend([
+        ("project".to_owned(), json!({"key": project})),
+        ("issuetype".to_owned(), json!({"name": kind})),
+        ("summary".to_owned(), json!(title)),
+    ]);
     if let Some(description) = description {
-        fields["description"] = json!(description);
+        fields.insert("description".to_owned(), json!(description));
     }
-    Post { url: below(base, &["rest", "api", "2", "issue"]), body: json!({"fields": fields}) }
+    Request::post(below(base, &["rest", "api", "2", "issue"]), json!({"fields": fields}))
 }
 
-pub fn comment(base: &Url, key: &str, body: &str) -> Post {
-    Post { url: below(base, &["rest", "api", "2", "issue", key, "comment"]), body: json!({"body": body}) }
+pub fn comment(base: &Url, key: &str, body: &str) -> Request {
+    Request::post(below(&issue_url(base, key), &["comment"]), json!({"body": body}))
+}
+
+/// The issue, and its description as it is, for a change of it.
+pub fn old_issue(client: &Client<'_>, key: &str) -> Result<(Value, Old), Failure> {
+    let issue = show(client, key)?;
+    let old = Old {
+        name: format!("issue {key} {}", text(&issue["fields"]["summary"])),
+        url: client.url(&["browse", key]),
+        body: description(&issue).to_owned(),
+        format: change::WIKI,
+        loss: loss(&issue, description(&issue)),
+    };
+    Ok((issue, old))
+}
+
+/// What goes with an issue that is deleted.
+pub fn goes_with(issue: &Value) -> String {
+    format!("Comments that go with it: {}, attachments: {}", comments(issue).1, attachments(issue).len())
+}
+
+/// The attachments of the issue and all its texts.
+pub fn contents(base: &Url, issue: &Value) -> Result<Contents, Failure> {
+    let (shown, total) = comments(issue);
+    if (shown.len() as u64) < total {
+        let problem = format!("the server gave {} of {total} comments of the issue", shown.len());
+        let message = format!("{problem}, so it is not known which images are unused; nothing was changed");
+        return Err(Failure::new(Failure::OTHER, message));
+    }
+    let attachment = |attachment: &Value| {
+        let id = attachment["id"].as_str()?;
+        let url = below(base, &["rest", "api", "2", "attachment", id]);
+        Some(Attachment { url, name: attachment["filename"].as_str()?.to_owned() })
+    };
+    let mut texts: Vec<_> = shown.iter().map(|comment| wiki_of(comment).to_owned()).collect();
+    texts.push(description(issue).to_owned());
+    // Any other field can have a text that shows an image too.
+    let mut others = issue["fields"].clone();
+    for id in ["attachment", "comment", "description"] {
+        others[id].take();
+    }
+    texts.push(others.to_string());
+    Ok(Contents { attachments: attachments(issue).iter().filter_map(attachment).collect(), texts })
+}
+
+pub fn issue_url(base: &Url, key: &str) -> Url {
+    below(base, &["rest", "api", "2", "issue", key])
+}
+
+pub fn comment_url(base: &Url, key: &str, id: &str) -> Url {
+    below(&issue_url(base, key), &["comment", id])
+}
+
+/// The issue, and a comment on it as it is, for a change of that.
+pub fn old_comment(client: &Client<'_>, key: &str, id: &str) -> Result<(Value, Old), Failure> {
+    let issue = show(client, key)?;
+    let body = match comments(&issue).0.iter().find(|comment| comment["id"] == id) {
+        Some(comment) => wiki_of(comment).to_owned(),
+        // The issue has all that the user can see, so this answer says what is wrong.
+        None => wiki_of(&show_comment(client, key, id)?).to_owned(),
+    };
+    let old = Old {
+        name: format!("comment {id} on {key}"),
+        url: comment_link(client.base, key, id),
+        loss: loss(&issue, &body),
+        body,
+        format: change::WIKI,
+    };
+    Ok((issue, old))
+}
+
+/// What Markdown cannot hold of `wiki`, a text of the issue.
+fn loss(issue: &Value, wiki: &str) -> Option<String> {
+    let lost = wiki_to_markdown(wiki, &attachment_names(issue), &|_| None).lost;
+    (!lost.is_empty()).then(|| lost.to_string())
+}
+
+pub fn update(base: &Url, key: &str, description: &str) -> Request {
+    Request::put(issue_url(base, key), json!({"fields": {"description": description}}))
+}
+
+/// Without a visibility here, the comment keeps the one that it has.
+pub fn update_comment(base: &Url, key: &str, id: &str, body: &str) -> Request {
+    Request::put(comment_url(base, key, id), json!({"body": body}))
 }
 
 pub fn attachments_url(base: &Url, key: &str) -> Url {
-    below(base, &["rest", "api", "2", "issue", key, "attachments"])
+    below(&issue_url(base, key), &["attachments"])
 }
 
 /// The images that the issue does not have. What has the same name has the same content.
-pub fn missing<'a>(client: &Client<'_>, key: &str, images: &'a [Image]) -> Result<Vec<&'a Image>, Failure> {
-    if images.is_empty() {
-        return Ok(Vec::new());
-    }
-    let issue = client.get(&["rest", "api", "2", "issue", key], &[("fields", "attachment")], "key")?;
-    let has = |image: &Image| attachments(&issue).iter().any(|known| known["filename"] == image.name.as_str());
-    Ok(images.iter().filter(|image| !has(image)).collect())
+pub fn missing<'a>(issue: &Value, images: &'a [Image]) -> Vec<&'a Image> {
+    let has = |image: &Image| attachments(issue).iter().any(|known| known["filename"] == image.name.as_str());
+    images.iter().filter(|image| !has(image)).collect()
 }
 
 /// The new issue and its URL. The answer does not have the title.
@@ -243,9 +479,14 @@ pub fn made_issue_text(base: &Url, title: &str, made: &Value) -> String {
 /// The new comment on the issue `key` and its URL.
 pub fn made_comment_text(base: &Url, key: &str, made: &Value) -> String {
     let id = made["id"].as_str().unwrap_or("-");
+    format!("comment {id} on {key}\n{}", comment_link(base, key, id))
+}
+
+/// What a browser shows the comment at.
+fn comment_link(base: &Url, key: &str, id: &str) -> Url {
     let mut url = below(base, &["browse", key]);
     url.query_pairs_mut().append_pair("focusedCommentId", id);
-    format!("comment {id} on {key}\n{url}")
+    url
 }
 
 /// A text in wiki markup. `None` if the field is empty.

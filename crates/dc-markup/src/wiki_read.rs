@@ -8,7 +8,7 @@ use std::mem::take;
 
 use crate::blocks;
 use crate::markdown::one_line;
-use crate::model::{Block, Cell, Inline, Kind, Source, Style, Target, Task, pixels, plain};
+use crate::model::{self, Block, Cell, Inline, Kind, Source, Style, Target, Task, pixels, plain};
 use crate::parse::decode;
 use crate::svg::percent_decoded;
 use crate::wiki::{COLOURS, IMAGES};
@@ -23,6 +23,18 @@ use crate::{Converted, Files, Lost};
 /// shows it, but a macro of another server if it has a line of its own or a parameter. An icon becomes a character, and
 /// the one in `f(x)` stays text, although the server shows it.
 pub fn wiki_to_markdown(wiki: &str, attachments: &[&str], file: Files<'_>) -> Converted {
+    let (mut blocks, mut lost) = read(wiki, attachments);
+    footnotes(&mut blocks);
+    targets(&mut blocks, &mut lost);
+    blocks::write(&blocks, file, lost)
+}
+
+/// How many checkboxes the Markdown of `wiki` has.
+pub fn tasks(wiki: &str) -> usize {
+    model::tasks(&read(wiki, &[]).0)
+}
+
+fn read(wiki: &str, attachments: &[&str]) -> (Vec<Block>, Lost) {
     let mut lost = Lost::default();
     let is_bad = |c: char| (c.is_control() && !matches!(c, '\t' | '\n')) || matches!(c, '\u{fffe}' | '\u{ffff}');
     let wiki = wiki.replace("\r\n", "\n").replace('\r', "\n");
@@ -30,10 +42,7 @@ pub fn wiki_to_markdown(wiki: &str, attachments: &[&str], file: Files<'_>) -> Co
     let text: Vec<char> = wiki.chars().filter(|c| !is_bad(*c)).collect();
     let curls = curls(&text);
     let mut reader = Reader { ends: ends(&text, &curls), curls, text: &text, attachments, level: 0, lost };
-    let mut blocks = reader.body(0, text.len());
-    footnotes(&mut blocks);
-    targets(&mut blocks, &mut reader.lost);
-    blocks::write(&blocks, file, reader.lost)
+    (reader.body(0, text.len()), reader.lost)
 }
 
 /// How deep the macros and, in each of them, the lists can be in each other. `parse` accepts what comes out.

@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use dc_markup::Image;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
+use serde::Serialize;
 use serde_json::Value;
 use ureq::tls::{PemItem, RootCerts, TlsConfig, parse_pem};
 use ureq::typestate::WithBody;
@@ -27,18 +28,20 @@ pub struct Failure {
     pub message: String,
     /// The request was a change, and the server may have carried it out.
     pub unsure: bool,
+    /// What the server answered with, if that is the failure.
+    pub status: Option<u16>,
 }
 
 impl Failure {
     pub const OTHER: u8 = 1;
     /// As clap uses for a call it rejects: nothing was changed.
-    const REFUSED: u8 = 2;
+    pub const REFUSED: u8 = 2;
     pub const LOGIN: u8 = 3;
     pub const NOT_FOUND: u8 = 4;
     pub const RATE_LIMIT: u8 = 5;
 
     pub fn new(code: u8, message: String) -> Self {
-        Self { code, message, unsure: false }
+        Self { code, message, unsure: false, status: None }
     }
 
     pub fn refused(message: String) -> Self {
@@ -55,10 +58,36 @@ impl Failure {
     }
 }
 
-/// A POST with a JSON body, as `write` sends it and `preview` shows it.
-pub struct Post {
+#[derive(Serialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum Method {
+    Post,
+    Put,
+    Delete,
+}
+
+/// A change, as `write` sends it and `preview` shows it.
+#[derive(Serialize)]
+pub struct Request {
+    pub method: Method,
     pub url: Url,
+    /// Null for a DELETE, which has none.
+    #[serde(skip_serializing_if = "Value::is_null")]
     pub body: Value,
+}
+
+impl Request {
+    pub fn post(url: Url, body: Value) -> Self {
+        Self { method: Method::Post, url, body }
+    }
+
+    pub fn put(url: Url, body: Value) -> Self {
+        Self { method: Method::Put, url, body }
+    }
+
+    pub fn delete(url: Url) -> Self {
+        Self { method: Method::Delete, url, body: Value::Null }
+    }
 }
 
 /// Talks to one product on one server, with the token of that pair.
@@ -106,8 +135,34 @@ impl<'a> Client<'a> {
     /// The answer of the API, which always has `name`.
     pub fn get(&self, path: &[&str], query: &[(&str, &str)], name: &str) -> Result<Value, Failure> {
         let mut url = self.url(path);
-        url.query_pairs_mut().extend_pairs(query);
-        self.named(self.ask(|| self.send(&url))?, name)
+        if !query.is_empty() {
+            url.query_pairs_mut().extend_pairs(query);
+        }
+        self.named(self.ask(|| self.fetch(&url))?, name)
+    }
+
+    /// All of a list that the server gives in parts, each with some of it in `name`.
+    pub fn all(&self, path: &[&str], query: &[(&str, &str)], name: &str) -> Result<Vec<Value>, Failure> {
+        let (start, size) = match self.product {
+            Product::Jira => ("startAt", "maxResults"),
+            Product::Confluence => ("start", "limit"),
+        };
+        let mut all = Vec::new();
+        let mut next = 0;
+        loop {
+            let mut part = self.get(path, &[query, &[(start, &next.to_string())]].concat(), name)?;
+            if let Value::Array(found) = part[name].take() {
+                all.extend(found);
+            }
+            let is_last = match self.product {
+                Product::Jira => part["isLast"] != false,
+                Product::Confluence => part["_links"]["next"].is_null(),
+            };
+            if is_last {
+                return Ok(all);
+            }
+            next += part[size].as_u64().unwrap_or(1).max(1);
+        }
     }
 
     /// As `get`, for a question that is a POST with `body`. It must be one that changes nothing on the server.
@@ -155,21 +210,17 @@ impl<'a> Client<'a> {
         self.answer(response)
     }
 
-    /// Creates what `post` has.
-    pub fn post(&self, post: &Post) -> Result<Value, Failure> {
-        self.change(
-            || self.agent.post(post.url.as_str()).content_type("application/json"),
-            post.body.to_string().as_bytes(),
-            has_id,
-        )
-    }
-
-    pub fn put(&self, url: &Url, body: &Value) -> Result<Value, Failure> {
-        self.change(
-            || self.agent.put(url.as_str()).content_type("application/json"),
-            body.to_string().as_bytes(),
-            has_id,
-        )
+    /// Makes the change. The answer is null if the server has nothing to say about it.
+    pub fn send(&self, request: &Request) -> Result<Value, Failure> {
+        let (url, body) = (request.url.as_str(), request.body.to_string());
+        let with_body = |request: RequestBuilder<WithBody>| {
+            self.signed(request.content_type("application/json")).send(body.as_bytes())
+        };
+        match request.method {
+            Method::Post => self.change(|| with_body(self.agent.post(url)), has_id),
+            Method::Put => self.change(|| with_body(self.agent.put(url)), |made| made.is_null() || has_id(made)),
+            Method::Delete => self.change(|| self.signed(self.agent.delete(url)).call(), Value::is_null),
+        }
     }
 
     /// Attaches `image` to what has its attachments at `url`.
@@ -182,26 +233,26 @@ impl<'a> Client<'a> {
         let request = || {
             // Without this header the servers take the request for one that a web page forged.
             let request = while_it_moves(self.agent.post(url.as_str())).header("X-Atlassian-Token", "no-check");
-            request.content_type(format!("multipart/form-data; boundary={boundary}"))
+            self.signed(request.content_type(format!("multipart/form-data; boundary={boundary}"))).send(&body)
         };
         // Jira gives a list, and Confluence one in `results`.
-        self.change(request, &body, |made| made.is_array() || made["results"].is_array())
+        self.change(request, |made| made.is_array() || made["results"].is_array())
     }
 
     /// Asks who the user is before the first change: a server that ignores the token could let anyone write. Nothing is
-    /// asked after a change, as a failure would then hide that it worked. `names` says if an answer names what was made.
+    /// asked after a change, as a failure would then hide that it worked. `names` says if an answer, which is null if it is
+    /// empty, names what was changed.
     fn change(
         &self,
-        request: impl Fn() -> RequestBuilder<WithBody>,
-        body: &[u8],
+        send: impl Fn() -> Result<Response<Body>, ureq::Error>,
         names: fn(&Value) -> bool,
     ) -> Result<Value, Failure> {
         if !self.known.get() {
-            self.ask(|| self.send(&self.me()))?;
+            self.ask(|| self.fetch(&self.me()))?;
             self.known.set(true);
         }
         let response = self.patiently(|| {
-            self.signed(request()).send(body).map_err(|e| {
+            send().map_err(|e| {
                 if unconnected(&e) {
                     return self.unreachable(&e);
                 }
@@ -209,17 +260,20 @@ impl<'a> Client<'a> {
                 Failure { unsure: true, ..Failure::new(Failure::OTHER, message) }
             })
         })?;
+        let status = response.status().as_u16();
         // A 5xx can come from a proxy that did not wait for the server, or from a step after the change.
-        let unsure = matches!(response.status().as_u16(), 200..300 | 500..);
-        let made = self.answer(response).map_err(|failure| Failure { unsure, ..failure })?;
+        let unsure = matches!(status, 200..300 | 500..);
+        let made = if status == 204 { Ok(Value::Null) } else { self.answer(response) };
+        let made = made.map_err(|failure| Failure { unsure, ..failure })?;
         if !names(&made) {
-            let message = format!("the answer of server {} does not name what was created", self.server);
+            let message = format!("the answer of server {} does not name what was changed", self.server);
             return Err(Failure { unsure: true, ..Failure::new(Failure::OTHER, message) });
         }
         Ok(made)
     }
 
-    /// Repeats a request that is answered with 429, which says that the server did not process it.
+    /// Repeats a request that is answered with 429, which says that the server did not process it. If the answer does not
+    /// say how long to wait, each wait is twice the one before.
     fn patiently(&self, send: impl Fn() -> Result<Response<Body>, Failure>) -> Result<Response<Body>, Failure> {
         let mut attempt = 1;
         loop {
@@ -227,7 +281,8 @@ impl<'a> Client<'a> {
             if response.status() != 429 {
                 return Ok(response);
             }
-            let wait = header(&response, "Retry-After").and_then(|value| value.parse().ok()).unwrap_or(1);
+            let wait =
+                header(&response, "Retry-After").and_then(|value| value.parse().ok()).unwrap_or(1 << (attempt - 1));
             if attempt == ATTEMPTS || wait > LONGEST_WAIT {
                 let message = format!("rate limit of server {}; try again in {wait} seconds", self.server);
                 return Err(Failure::new(Failure::RATE_LIMIT, message));
@@ -237,7 +292,7 @@ impl<'a> Client<'a> {
         }
     }
 
-    fn send(&self, url: &Url) -> Result<Response<Body>, Failure> {
+    fn fetch(&self, url: &Url) -> Result<Response<Body>, Failure> {
         self.signed(self.agent.get(url.as_str())).call().map_err(|e| self.unreachable(&e))
     }
 
@@ -264,7 +319,7 @@ impl<'a> Client<'a> {
         if header(response, "X-AUSERNAME").is_some_and(|user| user != "anonymous") {
             return Ok(true);
         }
-        let me = self.patiently(|| self.send(&self.me()))?;
+        let me = self.patiently(|| self.fetch(&self.me()))?;
         let user = match me.status().as_u16() {
             401 | 403 => return Ok(false),
             404 => Value::Null,
@@ -322,7 +377,8 @@ impl<'a> Client<'a> {
             Err(_) if status == 404 => format!("; is {} the right URL?", self.base),
             Err(_) => String::new(),
         };
-        Err(Failure::new(code, format!("server {server} answered {status}{reasons}")))
+        let message = format!("server {server} answered {status}{reasons}");
+        Err(Failure { status: Some(status), ..Failure::new(code, message) })
     }
 }
 

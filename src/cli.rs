@@ -17,38 +17,74 @@ Usage: atldc <read|preview|write> <issue|page> <COMMAND> [OPTIONS]
   write    Send the change to the server.
 
 Commands:
-  atldc read issue show <ISSUE>      Fields, and description and comments as Markdown. To copy or change the description,
+  atldc read issue show <ISSUE> [--fields <NAME,...>]
+                                     Fields, and description and comments as Markdown. To copy or change the description,
                                      add --save <FILE.md>
+  atldc read issue comment <ISSUE> <COMMENT>
+                                     One comment, as Markdown. To copy or change it, add --save <FILE.md>
   atldc read issue search <JQL>
+  atldc read issue fields --project <KEY> --type <TYPE>
+                                     The fields that a new issue can have, and which it needs
   atldc read page show <PAGE>        Version, and body as Markdown. To copy or change a page, add --save <FILE.md>
+  atldc read page comments <PAGE>    All comments, as Markdown
+  atldc read page comment <PAGE> <COMMENT>
+                                     One comment, as Markdown. To copy or change it, add --save <FILE.md>
   atldc read page search <CQL>
-  atldc <preview|write> issue create --project <KEY> --type <TYPE> --title <TEXT> [--body-file <FILE>]
+  atldc <preview|write> issue create --project <KEY> --type <TYPE> --title <TEXT> [--body-file <FILE>] [--fields-file <FILE.json>]
   atldc <preview|write> issue comment <ISSUE> --body-file <FILE>
+  atldc <preview|write> issue update <ISSUE> --body-file <FILE> --body-hash <HASH> [--allow-loss]
+                                     Replace the description
+  atldc <preview|write> issue update-comment <ISSUE> <COMMENT> --body-file <FILE> --body-hash <HASH> [--allow-loss]
+  atldc <preview|write> issue delete <ISSUE> --body-hash <HASH>
+                                     With its comments and attachments, for good
+  atldc <preview|write> issue delete-comment <ISSUE> <COMMENT> --body-hash <HASH>
+  atldc <preview|write> issue delete-unused-images <ISSUE>
+                                     Attached by atldc and shown in no text of the issue, for good
   atldc <preview|write> page create --space <KEY> --title <TEXT> [--parent <PAGE>] --body-file <FILE>
   atldc <preview|write> page comment <PAGE> --body-file <FILE>
+  atldc <preview|write> page update <PAGE> --body-file <FILE> --body-hash <HASH> [--allow-loss]
+                                     Replace the body
+  atldc <preview|write> page update-comment <PAGE> <COMMENT> --body-file <FILE> --body-hash <HASH> [--allow-loss]
+  atldc <preview|write> page delete <PAGE> --body-hash <HASH>
+                                     To the trash of its space
+  atldc <preview|write> page delete-comment <PAGE> <COMMENT> --body-hash <HASH>
+  atldc <preview|write> page delete-unused-images <PAGE>
+                                     Attached by atldc and shown neither in the page nor in its comments. Old versions
+                                     and other pages lose them too
 
-<ISSUE> is an issue key or its URL. <PAGE> is a page id or its URL.
+<ISSUE> is an issue key or its URL. <PAGE> is a page id or its URL. <COMMENT> is the id of a comment.
 The same id can exist on several servers, as a different issue or page.
 
 Options:
   --server <NAME>      The server to use. Needed with several servers unless you pass a URL; without it atldc
                        refuses and lists the servers
-  --part <N|all>       Which part of a long issue or page to print, 1 if not given; the output says how many there are
-  --save <FILE.md>     With show: write the whole body of the page or description of the issue, in Markdown, to a new
-                       file instead of printing it, with its attached SVG, PNG, JPEG, GIF, WebP and BMP images beside it.
+  --part <N|all>       Which part of a long text to print, 1 if not given; the output says how many there are
+  --save <FILE.md>     With show or comment: write the whole body of the page or comment, or description of the issue,
+                       in Markdown, to a new file instead of printing it, with its attached SVG, PNG, JPEG, GIF, WebP
+                       and BMP images beside it.
                        An image that is alone in its paragraph and was drawn from a code block becomes that code block
+  --fields <NAME,...>  Of the fields, show only these, by name or id, also if they are empty. The description and the
+                       comments are shown all the same
   --limit <N>          Most results a search returns, 20 if not given
   --json               Print JSON instead of text, always in full
   --body-file <FILE>   Read the body from FILE, or from stdin with -. It is always Markdown: storage format and wiki markup
                        would show as plain text. SVG, PNG, JPEG, GIF, WebP and BMP files that it shows by a relative path
                        are attached. A ```mermaid block is attached as an image of the diagram.
                        On a page, a block in a language of confluence_macros in config.toml is sent as that macro instead
+  --body-hash <HASH>   The hash that read prints with the body that is to be replaced or deleted. If the body on the
+                       server has another hash by now, nothing is changed
+  --allow-loss         Replace a body although it has something that Markdown cannot hold, which is then gone. Without
+                       this it is refused, with a list of what that is
+  --fields-file <FILE.json>
+                       More fields of the new issue, by id, as a JSON object in the form of the REST API:
+                       {\"customfield_10001\": {\"value\": \"Core\"}, \"labels\": [\"a\"]}
   -h, --help           Print help
   -V, --version        Print version
 
 Exit codes: 0 done, 1 failed, 2 refused and nothing changed, 3 token not accepted, 4 not found or not visible to you,
 5 rate limit
-Servers are in ~/.config/atldc/config.toml, their tokens in .env beside it.
+Servers are in ~/.config/atldc/config.toml, their tokens in .env beside it. write deletes only on a server that has
+allow_delete = true there.
 ";
 
 /// Options exist only on the last word: a permission rule matches the start of the command line, so nothing may come
@@ -94,6 +130,21 @@ pub enum ReadIssue {
     Show {
         /// Issue key or URL
         issue: String,
+        /// Of the fields, show only these, by name or id, also if they are empty
+        #[arg(long, value_name = "NAME,...", value_delimiter = ',', conflicts_with = "json")]
+        fields: Vec<String>,
+        #[command(flatten)]
+        cut: Cut,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// One comment, as Markdown
+    Comment {
+        /// Issue key or URL
+        issue: String,
+        /// The id of the comment
+        #[arg(value_parser = id)]
+        comment: String,
         #[command(flatten)]
         cut: Cut,
         #[command(flatten)]
@@ -108,6 +159,15 @@ pub enum ReadIssue {
         #[command(flatten)]
         common: Common,
     },
+    /// The fields that a new issue can have, and which it needs
+    Fields {
+        #[arg(long, value_name = "KEY")]
+        project: String,
+        #[arg(long = "type", value_name = "TYPE")]
+        kind: String,
+        #[command(flatten)]
+        common: Common,
+    },
 }
 
 #[derive(Subcommand)]
@@ -116,6 +176,27 @@ pub enum ReadPage {
     Show {
         /// Page id or URL
         page: String,
+        #[command(flatten)]
+        cut: Cut,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// All comments, as Markdown
+    Comments {
+        /// Page id or URL
+        page: String,
+        #[command(flatten)]
+        parts: Paged,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// One comment, as Markdown
+    Comment {
+        /// Page id or URL
+        page: String,
+        /// The id of the comment
+        #[arg(value_parser = id)]
+        comment: String,
         #[command(flatten)]
         cut: Cut,
         #[command(flatten)]
@@ -155,6 +236,9 @@ pub enum ChangeIssue {
         /// Description from FILE, or from stdin with -
         #[arg(long, value_name = "FILE")]
         body_file: Option<PathBuf>,
+        /// More fields, by id, as a JSON object in the form of the REST API
+        #[arg(long, value_name = "FILE.json")]
+        fields_file: Option<PathBuf>,
         #[command(flatten)]
         common: Common,
     },
@@ -167,6 +251,69 @@ pub enum ChangeIssue {
         #[command(flatten)]
         common: Common,
     },
+    /// Replace the description of an issue
+    Update {
+        /// Issue key or URL
+        issue: String,
+        #[command(flatten)]
+        replace: Replace,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Replace a comment
+    UpdateComment {
+        /// Issue key or URL
+        issue: String,
+        /// The id of the comment
+        #[arg(value_parser = id)]
+        comment: String,
+        #[command(flatten)]
+        replace: Replace,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Delete an issue with its comments and attachments, for good
+    Delete {
+        /// Issue key or URL
+        issue: String,
+        /// The hash that read prints with the body that is to be deleted
+        #[arg(long, value_name = "HASH")]
+        body_hash: String,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Delete a comment, for good
+    DeleteComment {
+        /// Issue key or URL
+        issue: String,
+        /// The id of the comment
+        #[arg(value_parser = id)]
+        comment: String,
+        /// The hash that read prints with the body that is to be deleted
+        #[arg(long, value_name = "HASH")]
+        body_hash: String,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Delete the images that atldc attached and that no text shows
+    DeleteUnusedImages {
+        /// Issue key or URL
+        issue: String,
+        #[command(flatten)]
+        common: Common,
+    },
+}
+
+#[derive(Args)]
+pub struct Replace {
+    #[command(flatten)]
+    pub body: Body,
+    /// The hash that read prints with the body that is to be replaced
+    #[arg(long, value_name = "HASH")]
+    pub body_hash: String,
+    /// Replace the body although it has something that Markdown cannot hold
+    #[arg(long)]
+    pub allow_loss: bool,
 }
 
 #[derive(Subcommand)]
@@ -194,6 +341,57 @@ pub enum ChangePage {
         #[command(flatten)]
         common: Common,
     },
+    /// Replace the body of a page
+    Update {
+        /// Page id or URL
+        page: String,
+        #[command(flatten)]
+        replace: Replace,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Replace a comment
+    UpdateComment {
+        /// Page id or URL
+        page: String,
+        /// The id of the comment
+        #[arg(value_parser = id)]
+        comment: String,
+        #[command(flatten)]
+        replace: Replace,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Move a page to the trash of its space
+    Delete {
+        /// Page id or URL
+        page: String,
+        /// The hash that read prints with the body that is to be deleted
+        #[arg(long, value_name = "HASH")]
+        body_hash: String,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Delete a comment, for good
+    DeleteComment {
+        /// Page id or URL
+        page: String,
+        /// The id of the comment
+        #[arg(value_parser = id)]
+        comment: String,
+        /// The hash that read prints with the body that is to be deleted
+        #[arg(long, value_name = "HASH")]
+        body_hash: String,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Delete the images that atldc attached and that no text shows
+    DeleteUnusedImages {
+        /// Page id or URL
+        page: String,
+        #[command(flatten)]
+        common: Common,
+    },
 }
 
 #[derive(Args)]
@@ -207,10 +405,16 @@ pub struct Common {
 }
 
 #[derive(Args)]
-pub struct Cut {
+pub struct Paged {
     /// Which part to print if it is long, 1 if not given; the output says how many there are
     #[arg(long, value_name = "N|all", conflicts_with = "json")]
     pub part: Option<Part>,
+}
+
+#[derive(Args)]
+pub struct Cut {
+    #[command(flatten)]
+    pub parts: Paged,
     /// Write the whole body or description, in Markdown, to a new FILE instead of printing it, with its attached images beside it
     #[arg(long, value_name = "FILE.md", conflicts_with_all = ["json", "part"])]
     pub save: Option<PathBuf>,
@@ -230,14 +434,19 @@ pub struct Body {
     pub body_file: PathBuf,
 }
 
+fn id(text: &str) -> Result<String, &'static str> {
+    let is_id = !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    if is_id { Ok(text.to_owned()) } else { Err("give the id of a comment, which is a number") }
+}
+
 impl Cli {
     pub fn call(&self) -> Call {
-        let (writes, (product, target, common)) = match &self.grade {
-            Grade::Read(read) => (false, read.parts()),
-            Grade::Preview(change) => (false, change.parts()),
+        let (writes, (deletes, (product, target, common))) = match &self.grade {
+            Grade::Read(read) => (false, (false, read.parts())),
+            Grade::Preview(change) => (false, (false, change.parts().1)),
             Grade::Write(change) => (true, change.parts()),
         };
-        Call { product, target: target.cloned(), server: common.server.clone(), writes, json: common.json }
+        Call { product, target: target.cloned(), server: common.server.clone(), writes, deletes, json: common.json }
     }
 }
 
@@ -246,21 +455,50 @@ type Parts<'a> = (Product, Option<&'a String>, &'a Common);
 impl Read {
     fn parts(&self) -> Parts<'_> {
         match self {
-            Read::Issue(ReadIssue::Show { issue, common, .. }) => (Product::Jira, Some(issue), common),
-            Read::Issue(ReadIssue::Search { common, .. }) => (Product::Jira, None, common),
-            Read::Page(ReadPage::Show { page, common, .. }) => (Product::Confluence, Some(page), common),
+            Read::Issue(ReadIssue::Show { issue, common, .. } | ReadIssue::Comment { issue, common, .. }) => {
+                (Product::Jira, Some(issue), common)
+            }
+            Read::Issue(ReadIssue::Search { common, .. } | ReadIssue::Fields { common, .. }) => {
+                (Product::Jira, None, common)
+            }
+            Read::Page(
+                ReadPage::Show { page, common, .. }
+                | ReadPage::Comments { page, common, .. }
+                | ReadPage::Comment { page, common, .. },
+            ) => (Product::Confluence, Some(page), common),
             Read::Page(ReadPage::Search { common, .. }) => (Product::Confluence, None, common),
         }
     }
 }
 
 impl Change {
-    fn parts(&self) -> Parts<'_> {
+    /// If the command deletes, and its parts.
+    fn parts(&self) -> (bool, Parts<'_>) {
         match self {
-            Change::Issue(ChangeIssue::Create { common, .. }) => (Product::Jira, None, common),
-            Change::Issue(ChangeIssue::Comment { issue, common, .. }) => (Product::Jira, Some(issue), common),
-            Change::Page(ChangePage::Create { parent, common, .. }) => (Product::Confluence, parent.as_ref(), common),
-            Change::Page(ChangePage::Comment { page, common, .. }) => (Product::Confluence, Some(page), common),
+            Change::Issue(ChangeIssue::Create { common, .. }) => (false, (Product::Jira, None, common)),
+            Change::Issue(
+                ChangeIssue::Comment { issue, common, .. }
+                | ChangeIssue::Update { issue, common, .. }
+                | ChangeIssue::UpdateComment { issue, common, .. },
+            ) => (false, (Product::Jira, Some(issue), common)),
+            Change::Issue(
+                ChangeIssue::Delete { issue, common, .. }
+                | ChangeIssue::DeleteComment { issue, common, .. }
+                | ChangeIssue::DeleteUnusedImages { issue, common },
+            ) => (true, (Product::Jira, Some(issue), common)),
+            Change::Page(ChangePage::Create { parent, common, .. }) => {
+                (false, (Product::Confluence, parent.as_ref(), common))
+            }
+            Change::Page(
+                ChangePage::Comment { page, common, .. }
+                | ChangePage::Update { page, common, .. }
+                | ChangePage::UpdateComment { page, common, .. },
+            ) => (false, (Product::Confluence, Some(page), common)),
+            Change::Page(
+                ChangePage::Delete { page, common, .. }
+                | ChangePage::DeleteComment { page, common, .. }
+                | ChangePage::DeleteUnusedImages { page, common },
+            ) => (true, (Product::Confluence, Some(page), common)),
         }
     }
 }
@@ -283,7 +521,7 @@ mod tests {
     fn help_lists_every_command_with_its_options() {
         let mut all = Vec::new();
         leaves(&Cli::command(), "atldc", &mut all);
-        assert_eq!(all.len(), 12);
+        assert_eq!(all.len(), 36);
         for (path, command) in all {
             let shown = path
                 .replace("atldc preview ", "atldc <preview|write> ")
@@ -291,9 +529,12 @@ mod tests {
             let line = HELP.lines().find(|line| line.trim_start().starts_with(&format!("{shown} ")));
             let line = line.unwrap_or_else(|| panic!("{path} is not in the help"));
             for arg in command.get_arguments() {
-                let name = arg
-                    .get_long()
-                    .map_or_else(|| format!("<{}>", arg.get_id().as_str().to_uppercase()), |l| format!("--{l} "));
+                let name = match arg.get_long() {
+                    None => format!("<{}>", arg.get_id().as_str().to_uppercase()),
+                    Some("json") => "--json ".to_owned(),
+                    Some(flag) if !arg.get_action().takes_values() => format!("[--{flag}]"),
+                    Some(option) => format!("--{option} "),
+                };
                 let common = ["--server ", "--json ", "--limit ", "--part ", "--save "].contains(&name.as_str());
                 let query = name == "<QUERY>" && (line.contains("<JQL>") || line.contains("<CQL>"));
                 assert!(

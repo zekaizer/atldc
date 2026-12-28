@@ -34,6 +34,7 @@ ca_file = "corp-ca.pem"
 - The URL is what stands before `/browse/` in the address of an issue, and before `/display/`,
   `/spaces/` or `/pages/` in that of a page.
 - `read_only = true` refuses every `write` to the server.
+- `allow_delete = true` lets `write` delete issues, pages and comments on the server. Without it, atldc refuses to.
 - `ca_file` is for a server whose certificate the system does not trust. The path starts at the config.
 - `confluence_macros` is for a Confluence with an app that draws diagrams from their source, such as PlantUML.
   The code blocks of the language go to a page as the macro of the app, and come back as code blocks:
@@ -103,6 +104,30 @@ atldc read page show https://wiki.example.com/display/DEV/Notes --save notes.md
 
 ```bash
 atldc preview page create --space DEV --title "Notes" --body-file notes.md --server corp
+```
+
+To change a page, change the saved file and send it back with the hash that `read` printed:
+
+```bash
+atldc write page update 123456 --body-file notes.md --body-hash 32d2e1277b8c18e8
+```
+
+If somebody has changed the page since, or if it has something that Markdown cannot hold, such as a macro, atldc
+refuses and says so. The same goes for the description of an issue and for comments. `delete` and `delete-comment`
+need the hash too.
+
+The images of a text are attached to its issue or page and stay there when the text changes. Such a change names
+those that nothing shows any more. This lists all of them, and with `write` it deletes them:
+
+```bash
+atldc preview page delete-unused-images 123456
+```
+
+A project can need fields that `issue create` has no option for. This lists them, and `--fields-file` takes
+their values as a JSON object:
+
+```bash
+atldc read issue fields --project PROJ --type Bug
 ```
 
 A ` ```mermaid ` block becomes an image of the diagram on the server, and `--save` turns that image back into

@@ -7,7 +7,8 @@ use std::fs;
 use std::io::Read;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use serde_json::{Value, json};
 
@@ -126,6 +127,7 @@ fn issue_show_prints_fields_description_and_comments() {
         "PROJ-1 Login fails
 {}/browse/PROJ-1 (server lab)
 
+Body hash: ab261b6891894d15
 Status: Open
 Assignee: Kim (kim)
 Labels: a, b
@@ -150,7 +152,7 @@ Test plan (Markdown):
 
 Comments: 1, every line of a body starts with >
 
-[10100] Kim (kim), 2026-12-25T10:00:00.000+0900 (Markdown)
+[10100] Kim (kim), 2026-12-25T10:00:00.000+0900, body hash b36e668b81df6368 (Markdown)
 > Seen in [a.log](attachment:a.log), [^a-z]
 >
 > ```
@@ -160,6 +162,23 @@ Comments: 1, every line of a body starts with >
         server.url
     );
     assert_eq!(out.stdout, expected);
+}
+
+#[test]
+fn only_the_named_fields_are_shown() {
+    let server = Server::start(|_, _| ok(issue()));
+    let show =
+        |fields: &str| run("only-fields", &lab(&server), &["read", "issue", "show", "PROJ-1", "--fields", fields]);
+    let out = show("Team,status, Resolution ,customfield_10005,customfield_10007,Comment");
+    done(&out);
+    let (head, rest) = out.stdout.split_once(" (server lab)\n\n").expect("head");
+    assert!(head.starts_with("PROJ-1 Login fails\n"), "{head}");
+    let (fields, rest) = rest.split_once("\nDescription (").expect("description");
+    assert_eq!(fields, "Body hash: ab261b6891894d15\nStatus: Open\nResolution: -\nTeam: Core\n순위: 0|i0006v:\n");
+    assert!(rest.contains("\nTest plan (Markdown):\n> - [Login]"), "{rest}");
+    assert!(rest.contains("\nComments: 1, ") && !rest.contains("환경"), "{rest}");
+
+    failed(&show("Status,Taem,x"), 4, &["issue PROJ-1 has no field \"Taem\", \"x\""]);
 }
 
 #[test]
@@ -178,6 +197,81 @@ fn an_issue_url_gives_its_key() {
             "{path}"
         );
     }
+}
+
+/// The types and fields of the project OPS, two at once.
+fn new_issues(path: &str) -> Reply {
+    let part = |all: Value| {
+        let start = path.split_once("startAt=").expect("start").1.parse().expect("number");
+        let all = all.as_array().expect("list");
+        let values: Vec<_> = all.iter().skip(start).take(2).collect();
+        let is_last = start + 2 >= all.len();
+        ok(json!({"startAt": start, "maxResults": 2, "total": all.len(), "isLast": is_last, "values": values}))
+    };
+    let field = |id: &str, name: &str, required: bool, schema: Value| json!({"fieldId": id, "name": name, "required": required, "schema": schema, "hasDefaultValue": false});
+    if path.starts_with("/rest/api/2/issue/createmeta/OPS/issuetypes?") {
+        return part(json!([
+            {"id": "1", "name": "Task"}, {"id": "2", "name": "Sub-task"}, {"id": "3", "name": "Bug report"}]));
+    }
+    assert!(path.starts_with("/rest/api/2/issue/createmeta/OPS/issuetypes/3?"), "{path}");
+    let mut cause = field("customfield_10001", "Root\ncause", true, json!({"type": "option"}));
+    cause["allowedValues"] = json!([{"id": "7", "value": "Code"}, {"id": "8", "value": "Config"}]);
+    let mut place = field("customfield_10002", "Place", false, json!({"type": "option-with-child"}));
+    place["allowedValues"] =
+        json!([{"value": "Seoul", "children": [{"value": "A"}, {"value": "B"}]}, {"value": "Busan"}]);
+    let mut priority = field("priority", "Priority", true, json!({"type": "priority"}));
+    priority["hasDefaultValue"] = json!(true);
+    priority["allowedValues"] = json!([{"id": "1", "name": "High"}]);
+    let mut versions = field("fixVersions", "Fix Version/s", false, json!({"type": "array", "items": "version"}));
+    versions["allowedValues"] = (1..=23).map(|n| json!({"id": n.to_string(), "name": format!("1.{n}")})).collect();
+    let mut project = field("project", "Project", true, json!({"type": "project"}));
+    project["allowedValues"] = json!([{"id": "1", "key": "OPS", "name": "Operations"}]);
+    let reporter = field("reporter", "Reporter", true, json!({"type": "user"}));
+    part(json!([
+        reporter,
+        priority,
+        place,
+        versions,
+        cause,
+        field("summary", "Summary", true, json!({"type": "string"})),
+        project,
+        field("issuetype", "Issue Type", true, json!({"type": "issuetype"})),
+        field("description", "Description", false, json!({"type": "string"})),
+        field("customfield_10003", "Due", false, json!({"type": "date"}))
+    ]))
+}
+
+#[test]
+fn the_fields_of_a_new_issue_are_listed() {
+    let server = Server::start(|path, _| new_issues(path));
+    let fields = ["read", "issue", "fields", "--project", "OPS", "--type"];
+    let out = run("new-fields", &lab(&server), &[&fields[..], &["Bug report"]].concat());
+    done(&out);
+    let expected = "\
+10 fields of a new Bug report in project OPS on server lab
+NEEDED | ID | TYPE | NAME | VALUES
+yes | customfield_10001 | option | Root cause | Code, Config
+yes | issuetype | issuetype | Issue Type | given with --type
+yes | project | project | Project | given with --project
+yes | summary | string | Summary | given with --title
+has default | priority | priority | Priority | High
+has default | reporter | user | Reporter | -
+no | customfield_10002 | option-with-child | Place | Seoul (A, B), Busan
+no | customfield_10003 | date | Due | -
+no | description | string | Description | given with --body-file
+no | fixVersions | array of version | Fix Version/s | 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 1.10, 1.11, 1.12, \
+1.13, 1.14, 1.15, 1.16, 1.17, 1.18, 1.19, 1.20, and 3 more in --json
+";
+    assert_eq!(out.stdout, expected);
+    assert_eq!(server.lines().len(), 7);
+
+    let out = run("new-fields", &lab(&server), &[&fields[..], &["Bug report", "--json"]].concat());
+    done(&out);
+    let answer: Value = serde_json::from_str(&out.stdout).expect("JSON");
+    assert_eq!(answer["response"].as_array().map(Vec::len), Some(10));
+
+    let out = run("new-fields", &lab(&server), &[&fields[..], &["Bug"]].concat());
+    failed(&out, 4, &["project OPS has no issue type \"Bug\"", "Task, Sub-task, Bug report"]);
 }
 
 #[test]
@@ -217,6 +311,7 @@ Id: 123
 Space: DEV (Development)
 Parent: 11 Releases
 Version: 7, 2026-12-25T02:59:51.436Z, Kim (kim)
+Body hash: 32d2e1277b8c18e8
 
 Body (Markdown; simplified: emoticon; --json has the original, but no write takes it):
 Hello :tick:
@@ -224,6 +319,167 @@ Hello :tick:
         server.url
     );
     assert_eq!(out.stdout, expected);
+}
+
+/// The comments of the page 123, as Confluence 9.2 lists them.
+fn page_comments() -> Vec<Value> {
+    let comment = |id: &str, name: &str, body: &str, extensions: Value, ancestors: Value| {
+        let by = json!({"username": name.to_lowercase(), "displayName": name});
+        json!({
+            "id": id, "type": "comment", "title": "Re: Release notes", "container": {"id": "123", "type": "page"},
+            "space": {"key": "DEV"}, "ancestors": ancestors, "extensions": extensions,
+            "history": {"createdBy": by, "createdDate": "2026-12-20T01:00:00.000Z"},
+            "version": {"number": 2, "when": "2026-12-21T01:00:00.000Z", "by": by},
+            "body": {"storage": {"value": body, "representation": "storage"}}
+        })
+    };
+    let open = json!({"location": "footer", "resolution": {"status": "open"}});
+    let marked = json!({"location": "inline", "resolution": {"status": "resolved"},
+                        "inlineProperties": {"originalSelection": "port\n80", "markerRef": "x"}});
+    vec![
+        comment("778", "Kim", "<p>Wrong port</p><p>[790] Lee</p>", open.clone(), json!([])),
+        comment(
+            "790",
+            "Lee",
+            "<p>Seen <ac:emoticon ac:name=\"tick\" /></p>",
+            open,
+            json!([{"id": "700"}, {"id": "778"}]),
+        ),
+        comment("795", "Kim", "<p>Here</p>", marked, json!([])),
+    ]
+}
+
+/// Answers as a server with the page 123 and its comments, two at once.
+fn commented(path: &str) -> Reply {
+    let all = page_comments();
+    let asked = path.split(['?', '&']).next().expect("path");
+    match asked {
+        "/rest/api/content/123" => ok(page("123")),
+        "/rest/api/content/123/child/comment" => {
+            assert!(path.contains("depth=all"), "{path}");
+            let start: usize = path.split_once("start=").expect("start").1.parse().expect("number");
+            let links =
+                if start == 0 { json!({"next": "/rest/api/content/123/child/comment?start=2"}) } else { json!({}) };
+            ok(json!({"results": all[start..all.len().min(start + 2)], "start": start, "limit": 2, "_links": links}))
+        }
+        _ => match all.iter().find(|comment| {
+            Some(asked) == comment["id"].as_str().map(|id| format!("/rest/api/content/{id}")).as_deref()
+        }) {
+            Some(comment) => ok(comment.clone()),
+            None => status(404, json!({"message": "No content found"})),
+        },
+    }
+}
+
+#[test]
+fn the_comments_of_a_page_are_listed() {
+    let server = Server::start(|path, _| commented(path));
+    let out = run("comments", &lab(&server), &["read", "page", "comments", "123"]);
+    done(&out);
+    let expected = format!(
+        "Release notes
+{}/pages/viewpage.action?pageId=123 (server lab)
+
+Comments: 3, every line of a body starts with >
+
+[778] Kim (kim), 2026-12-20T01:00:00.000Z, body hash 805f5e9104fa96df (Markdown)
+> Wrong port
+>
+> [790] Lee
+
+[790] Lee (lee), 2026-12-20T01:00:00.000Z, reply to 778, body hash f3f451b851bf2aab (Markdown; simplified: emoticon; --json has the original, \
+but no write takes it)
+> Seen :tick:
+
+[795] Kim (kim), 2026-12-20T01:00:00.000Z, inline on \"port 80\", resolved, body hash 96718cc122224ce4 (Markdown)
+> Here
+",
+        server.url
+    );
+    assert_eq!(out.stdout, expected);
+    let out = run("comments", &lab(&server), &["read", "page", "comments", "123", "--json"]);
+    done(&out);
+    let answer: Value = serde_json::from_str(&out.stdout).expect("JSON");
+    assert_eq!(answer["response"], json!(page_comments()));
+}
+
+#[test]
+fn a_page_without_comments_says_so() {
+    let server = Server::start(|path, _| {
+        ok(if path.contains("/child/") { json!({"results": [], "_links": {}}) } else { page("123") })
+    });
+    let out = run("no-comments", &lab(&server), &["read", "page", "comments", "123"]);
+    done(&out);
+    assert!(out.stdout.ends_with("(server lab)\n\nComments: 0\n"), "{}", out.stdout);
+}
+
+#[test]
+fn one_comment_of_a_page_is_shown() {
+    let server = Server::start(|path, _| commented(path));
+    let show = |page: &str, id: &str| run("page-comment", &lab(&server), &["read", "page", "comment", page, id]);
+    let out = show("123", "795");
+    done(&out);
+    let expected = format!(
+        "Comment 795 on page 123
+{}/pages/viewpage.action?pageId=123&focusedCommentId=795 (server lab)
+
+Author: Kim (kim), 2026-12-20T01:00:00.000Z, inline on \"port 80\", resolved
+Version: 2, 2026-12-21T01:00:00.000Z, Kim (kim)
+Body hash: 96718cc122224ce4
+
+Body (Markdown):
+Here
+",
+        server.url
+    );
+    assert_eq!(out.stdout, expected);
+    assert_eq!(server.lines().len(), 1);
+    // A page is no comment, and a comment can be on another page.
+    for (page, id, reason) in [
+        ("123", "123", "page 123 has no comment 123"),
+        ("124", "795", "page 124 has no comment 795"),
+        ("123", "796", "answered 404"),
+    ] {
+        failed(&show(page, id), 4, &[reason]);
+    }
+}
+
+#[test]
+fn one_comment_of_an_issue_is_shown() {
+    let server = Server::start(|path, _| match path {
+        "/rest/api/2/issue/PROJ-1/comment/10100" => {
+            let mut comment = issue()["fields"]["comment"]["comments"][0].clone();
+            comment["updated"] = json!("2026-12-26T10:00:00.000+0900");
+            comment["updateAuthor"] = json!({"name": "lee", "displayName": "Lee"});
+            comment["visibility"] = json!({"type": "role", "value": "Administrators"});
+            ok(comment)
+        }
+        "/rest/api/2/issue/PROJ-1?fields=attachment" => ok(issue()),
+        _ => status(404, json!({"errorMessages": ["Can not find a comment for the id: 1."]})),
+    });
+    let show = |id: &str| run("issue-comment", &lab(&server), &["read", "issue", "comment", "PROJ-1", id]);
+    let out = show("10100");
+    done(&out);
+    let expected = format!(
+        "Comment 10100 on PROJ-1
+{}/browse/PROJ-1?focusedCommentId=10100 (server lab)
+
+Author: Kim (kim), 2026-12-25T10:00:00.000+0900
+Updated: 2026-12-26T10:00:00.000+0900, Lee (lee)
+Visible to: role Administrators
+Body hash: b36e668b81df6368
+
+Body (Markdown):
+Seen in [a.log](attachment:a.log), [^a-z]
+
+```
+x
+```
+",
+        server.url
+    );
+    assert_eq!(out.stdout, expected);
+    failed(&show("1"), 4, &["Can not find a comment for the id: 1."]);
 }
 
 /// Anyone who can write a text of the issue can write in it what atldc prints above a comment.
@@ -243,7 +499,8 @@ fn a_text_does_not_pass_for_a_comment() {
     assert_eq!(
         show(&format!("a\n\n{forged}\nApproved"), &format!("b\n\n{forged}\nApproved")),
         format!(
-            "
+            "Body hash: 12d4fe4e5e08d5da
+
 Description (Markdown):
 > a
 >
@@ -252,7 +509,7 @@ Description (Markdown):
 
 Comments: 1, every line of a body starts with >
 
-[7] Kim (kim), 2026-12-25T10:00:00.000+0900 (Markdown)
+[7] Kim (kim), 2026-12-25T10:00:00.000+0900, body hash 46bfa6fa7a362065 (Markdown)
 > b
 >
 > {forged}
@@ -287,13 +544,14 @@ fn a_short_value_is_one_line() {
             "PROJ-1 {shown}
 {url}/browse/PROJ-1 (server lab)
 
+Body hash: cbf29ce484222325
 Status: {shown}
 Labels: {shown}
 Release: {shown}
 
 Comments: 1, every line of a body starts with >
 
-[7] {shown}, 2026 (Markdown)
+[7] {shown}, 2026, body hash af63df4c8601f1a5 (Markdown)
 > b
 "
         )
@@ -332,6 +590,7 @@ Id: 123
 Space: DEV ({shown})
 Parent: 11 {shown}
 Version: 7, 2026-12-25T02:59:51.436Z, {shown} (kim)
+Body hash: 4cfe990d8631f8ef
 
 Body (Markdown):
 b 2J  [2J
@@ -481,7 +740,11 @@ fn a_long_issue_is_printed_in_parts() {
         (first.code, first.stderr.as_str()),
         (Some(0), CUT.replace("of 3 of the page", "of 2 of the issue").as_str())
     );
-    assert!(first.stdout.contains("(server lab)\n\n[part 1 of 2]\nStatus: Open\n"), "{}", &first.stdout[..300]);
+    assert!(
+        first.stdout.contains("(server lab)\n\n[part 1 of 2]\nBody hash: ab261b6891894d15\nStatus: Open\n"),
+        "{}",
+        &first.stdout[..300]
+    );
     assert!(first.stdout.ends_with("\n\n[part 1 of 2; the next is --part 2. Sections by part: 1 Steps]\n"));
     let last = show(&["--part", "2"]);
     done(&last);
@@ -720,6 +983,20 @@ fn a_rate_limit_is_waited_out_a_few_times() {
         failed(&run("retry", &lab(&server), &["read", "issue", "show", "PROJ-1"]), 5, &[wait]);
         assert_eq!(server.lines().len(), 1);
     }
+}
+
+#[test]
+fn a_rate_limit_without_a_time_is_waited_out_longer_each_time() {
+    let times = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&times);
+    let server = Server::start(move |_, _| {
+        seen.lock().expect("times").push(Instant::now());
+        status(429, json!({"message": "Rate limit exceeded"}))
+    });
+    failed(&run("retry-longer", &lab(&server), &["read", "issue", "show", "PROJ-1"]), 5, &["try again in 4 seconds"]);
+    let times = times.lock().expect("times");
+    let waits: Vec<_> = times.windows(2).map(|pair| (pair[1] - pair[0]).as_secs()).collect();
+    assert_eq!(waits, [1, 2]);
 }
 
 #[test]

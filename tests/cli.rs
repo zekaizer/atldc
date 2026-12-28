@@ -41,7 +41,7 @@ struct Out {
 }
 
 /// `name` must be unique per call: it is the directory that holds the config. atldc runs in it and finds a body in
-/// `note.md` and in stdin.
+/// `note.md` and in stdin, and fields in `f.json`.
 fn atldc(name: &str, config: Option<&str>, args: &[&str]) -> Out {
     let home = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
     let dir = home.join("atldc");
@@ -52,6 +52,7 @@ fn atldc(name: &str, config: Option<&str>, args: &[&str]) -> Out {
     }
     let note = home.join("note.md");
     fs::write(&note, "Done in build 7").expect("body file");
+    fs::write(home.join("f.json"), "{}").expect("fields file");
     let out = Command::new(env!("CARGO_BIN_EXE_atldc"))
         .args(args)
         .env("XDG_CONFIG_HOME", &home)
@@ -92,13 +93,29 @@ const READS: &[&[&str]] = &[
     &["read", "page", "show", "123456", "--part", "2"],
     &["read", "issue", "show", "PROJ-123", "--part", "all"],
     &["read", "page", "search", "space = DEV"],
+    &["read", "issue", "fields", "--project", "OPS", "--type", "Bug"],
+    &["read", "issue", "show", "PROJ-123", "--fields", "Status,Assignee"],
+    &["read", "issue", "comment", "PROJ-123", "10100", "--save", "c.md"],
+    &["read", "page", "comments", "123456", "--part", "2"],
+    &["read", "page", "comment", "123456", "778", "--part", "all"],
 ];
 const WRITES: &[&[&str]] = &[
     &["issue", "create", "--project", "OPS", "--type", "Bug", "--title", "Login fails", "--body-file", "note.md"],
     &["issue", "create", "--project", "OPS", "--type", "Bug", "--title", "Login fails"],
+    &["issue", "create", "--project", "OPS", "--type", "Bug", "--title", "Login fails", "--fields-file", "f.json"],
     &["issue", "comment", "PROJ-123", "--body-file", "-"],
     &["page", "create", "--space", "DEV", "--title", "Notes", "--parent", "123456", "--body-file", "note.md"],
     &["page", "comment", "123456", "--body-file", "note.md"],
+    &["issue", "update", "PROJ-123", "--body-file", "note.md", "--body-hash", "x"],
+    &["issue", "update-comment", "PROJ-123", "10100", "--body-file", "note.md", "--body-hash", "x", "--allow-loss"],
+    &["page", "update", "123456", "--body-file", "note.md", "--body-hash", "x"],
+    &["page", "update-comment", "123456", "778", "--body-file", "note.md", "--body-hash", "x"],
+    &["issue", "delete", "PROJ-123", "--body-hash", "x"],
+    &["issue", "delete-comment", "PROJ-123", "10100", "--body-hash", "x"],
+    &["page", "delete", "123456", "--body-hash", "x"],
+    &["page", "delete-comment", "123456", "778", "--body-hash", "x"],
+    &["issue", "delete-unused-images", "PROJ-123"],
+    &["page", "delete-unused-images", "123456"],
 ];
 
 #[test]
@@ -108,7 +125,8 @@ fn accepts_every_command_under_its_grade() {
     }
     for args in WRITES {
         for grade in ["preview", "write"] {
-            reaches(&atldc("writes", Some(ONE), &[&[grade], *args].concat()), "lab");
+            let config = format!("{ONE}allow_delete = true\n");
+            reaches(&atldc("writes", Some(&config), &[&[grade], *args].concat()), "lab");
         }
     }
 }
@@ -124,13 +142,26 @@ fn refuses_other_shapes() {
         &["preview", "write", "page", "comment", "123456", "--body-file", "note.md"],
         &["write", "page", "comment", "123456", "--body-file", "note.md", "--dry-run"],
         &["write", "page", "comment", "123456"],
+        &["write", "page", "update", "123456", "--body-file", "note.md"],
+        &["write", "page", "delete", "123456"],
+        &["write", "page", "delete", "123456", "778", "--body-hash", "x"],
         &["r", "issue", "show", "PROJ-123"],
         &["read", "issue", "show", "PROJ-123", "--serv", "lab"],
         &["read", "page", "show", "1", "--part", "2", "--json"],
         &["read", "page", "search", "x", "--part", "2"],
+        &["read", "issue", "show", "PROJ-123", "--fields", "Status", "--json"],
+        &["read", "page", "comments", "123456", "--save", "c.md"],
+        &["read", "issue", "comment", "PROJ-123"],
     ];
     for args in cases {
         refused(&atldc("shapes", Some(ONE), args), &["Usage: atldc"]);
+    }
+}
+
+#[test]
+fn a_comment_is_named_by_its_id() {
+    for comment in ["https://wiki.lab.example.com/x", "", "1/../2"] {
+        refused(&atldc("comment-id", Some(ONE), &["read", "page", "comment", "123456", comment]), &["id of a comment"]);
     }
 }
 
@@ -241,6 +272,32 @@ fn a_read_only_server_takes_reads_and_previews_but_no_write() {
         &atldc("ro", Some(TWO), &["write", "page", "comment", url, "--body-file", "note.md"]),
         &["corp", "read_only"],
     );
+}
+
+#[test]
+fn a_server_deletes_only_if_its_config_allows_it() {
+    let corp = TWO.replace("read_only = true", "allow_delete = true");
+    for command in [
+        &["issue", "delete", "PROJ-1"][..],
+        &["issue", "delete-comment", "PROJ-1", "5"],
+        &["page", "delete", "1"],
+        &["page", "delete-comment", "1", "5"],
+        &["issue", "delete-unused-images", "PROJ-1"],
+        &["page", "delete-unused-images", "1"],
+    ] {
+        let call = |config: &str, grade: &str, server: &str| {
+            let hash: &[&str] = if command[1] == "delete-unused-images" { &[] } else { &["--body-hash", "x"] };
+            let args = [&[grade], command, hash, &["--server", server]].concat();
+            atldc("allow-delete", Some(config), &args)
+        };
+        refused(&call(&corp, "write", "lab"), &["server lab", "allow_delete", "allow-delete/atldc/config.toml"]);
+        reaches(&call(&corp, "preview", "lab"), "lab");
+        reaches(&call(&corp, "write", "corp"), "corp");
+        refused(
+            &call(&TWO.replace("read_only = true", "read_only = true\nallow_delete = true"), "write", "corp"),
+            &["read_only"],
+        );
+    }
 }
 
 #[test]

@@ -52,11 +52,18 @@ pub struct Server {
 }
 
 impl Server {
+    /// `answer` gets the path with its query, and how many requests came before.
     pub fn start(answer: impl Fn(&str, usize) -> Reply + Send + 'static) -> Self {
+        let path = |line: &str| line.split_once(' ').expect("path").1.to_owned();
+        Self::by_line(move |line, before| answer(&path(line), before))
+    }
+
+    /// As `start`, but `answer` gets the method too, as in `GET /path`.
+    pub fn by_line(answer: impl Fn(&str, usize) -> Reply + Send + 'static) -> Self {
         Self::accept("http", answer, |stream, handle| handle(&mut { stream }))
     }
 
-    /// `answer` gets the path with its query, and how many requests came before.
+    /// `answer` gets the method and the path with its query, and how many requests came before.
     pub fn accept(
         scheme: &str,
         answer: impl Fn(&str, usize) -> Reply + Send + 'static,
@@ -92,12 +99,11 @@ fn serve(stream: &mut dyn Stream, answer: &impl Fn(&str, usize) -> Reply, seen: 
         }
     }
     let line = head.lines().next().expect("request line").trim_end_matches(" HTTP/1.1").to_owned();
-    let path = line.split_once(' ').expect("path").1.to_owned();
     let length = head.lines().find_map(|line| line.to_ascii_lowercase().strip_prefix("content-length: ")?.parse().ok());
     let mut body = vec![0; length.unwrap_or(0)];
     reader.read_exact(&mut body).expect("request body");
     let mut seen = seen.lock().expect("requests");
-    let reply = answer(&path, seen.len());
+    let reply = answer(&line, seen.len());
     seen.push(Request { line, head, body });
     if reply.status == 0 {
         return;
@@ -177,6 +183,20 @@ pub fn lab(server: &Server) -> String {
 /// As `lab`, with a macro for the code blocks in the languages `puml` and `dot`.
 pub fn lab_with_macros(server: &Server) -> String {
     format!("{}[servers.lab.confluence_macros]\npuml = \"plantuml\"\ndot = \"a&<\\\"b\"\n", lab(server))
+}
+
+/// A file for --body-file. `name` must be unique per test.
+pub fn file(name: &str, content: impl AsRef<[u8]>) -> String {
+    let path = home(name).with_extension("md");
+    fs::write(&path, content).expect("body file");
+    path.to_str().expect("path").to_owned()
+}
+
+/// What a call with --json printed.
+#[track_caller]
+pub fn json_of(out: &Out) -> Value {
+    done(out);
+    serde_json::from_str(&out.stdout).expect("JSON")
 }
 
 #[track_caller]

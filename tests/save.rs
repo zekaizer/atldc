@@ -92,6 +92,7 @@ fn a_page_is_saved_with_its_images() {
 Id: 123
 Space: DEV (Development)
 Version: 7, 2026-12-25, Kim (kim)
+Body hash: 4fddec4c6f3716b5
 
 Body (Markdown; simplified: macro toc; --json has the original, but no write takes it): saved to docs/new/notes.md
 Images: docs/new/a.png, docs/new/구조 도.svg
@@ -267,7 +268,7 @@ fn the_server_does_not_choose_where_an_image_goes() {
         out.stdout
     );
     assert_eq!(server.lines(), [PAGE]);
-    assert_eq!(out.stdout.lines().count(), 9, "a name makes no line: {}", out.stdout);
+    assert_eq!(out.stdout.lines().count(), 10, "a name makes no line: {}", out.stdout);
     assert_eq!(files(&home.join("docs")), ["notes.md"]);
     assert_eq!(files(&home), ["docs"]);
 }
@@ -397,6 +398,7 @@ fn the_description_of_an_issue_is_saved() {
         "PROJ-1 Build fails
 {}/browse/PROJ-1 (server lab)
 
+Body hash: 53d752fa247b8378
 Status: Open
 Environment: not shown with --save
 Comments: 2, not shown with --save
@@ -419,6 +421,38 @@ Images not saved, as only attached SVG, PNG, JPEG, GIF, WebP and BMP files up to
     let sent = run("issue", &lab(&server), &[&args[..], &["--body-file", "docs/PROJ-1.md"]].concat());
     done(&sent);
     assert!(sent.stdout.contains("|width=300!"), "{}", sent.stdout);
+}
+
+#[test]
+fn a_comment_is_saved_with_its_images() {
+    let home = clean("comment");
+    let server = Server::start(|path, _| match path.split('?').next().expect("path") {
+        "/rest/api/content/778" => ok(json!({
+            "id": "778", "type": "comment", "container": {"id": "123"}, "space": {"key": "DEV"}, "version": {"number": 1},
+            "body": {"storage": {"value": "<p>One</p><p><ac:image><ri:attachment ri:filename=\"b.png\" /></ac:image></p>"}}
+        })),
+        "/rest/api/content/123/child/attachment" => ok(json!({"results": [{"id": "att1"}]})),
+        "/rest/api/2/issue/PROJ-1/comment/5" => ok(json!({"id": "5", "body": "Two\r\n\r\n!b.png!"})),
+        "/rest/api/2/issue/PROJ-1" => {
+            ok(json!({"key": "PROJ-1", "fields": {"attachment": [{"id": "7", "filename": "b.png"}]}}))
+        }
+        "/download/attachments/123/b.png" | "/secure/attachment/7/b.png" => {
+            Reply { body: PNG.into(), ..ok(Value::Null) }
+        }
+        other => panic!("{other}"),
+    });
+    for (args, markdown) in [
+        (["read", "page", "comment", "123", "778", "--save", "page/c.md"], "One\n\n![](b.png)\n"),
+        (["read", "issue", "comment", "PROJ-1", "5", "--save", "issue/c.md"], "Two\n\n![](b.png)\n"),
+    ] {
+        let out = run("comment", &lab(&server), &args);
+        done(&out);
+        let folder = args[6].split('/').next().expect("folder");
+        let saved = format!("\nBody (Markdown): saved to {}\nImages: {folder}/b.png\n", args[6]);
+        assert!(out.stdout.ends_with(&saved), "{}", out.stdout);
+        assert_eq!(fs::read_to_string(home.join(args[6])).expect("Markdown"), markdown);
+        assert_eq!(fs::read(home.join(folder).join("b.png")).expect("image"), PNG);
+    }
 }
 
 #[test]

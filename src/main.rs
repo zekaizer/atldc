@@ -46,21 +46,33 @@ fn run(cli: Cli) -> Result<Output, Failure> {
         Grade::Read(command) => {
             read(command, &connect().map_err(Failure::refused)?, server.confluence_macros, call.json)
         }
-        Grade::Preview(command) => change::run(command, &server, None, call.json),
-        Grade::Write(command) => change::run(command, &server, Some(&connect().map_err(Failure::refused)?), call.json),
+        Grade::Preview(command) | Grade::Write(command) => {
+            change::run(command, &server, connect, call.writes, call.json)
+        }
     }
 }
 
 fn read(command: &Read, client: &Client<'_>, macros: &Macros, json: bool) -> Result<Output, Failure> {
     let whole = |text| Ok(Output { text, note: None });
     let (response, shown) = match command {
-        Read::Issue(ReadIssue::Show { issue, cut, .. }) => {
-            let key = jira::key(issue).map_err(Failure::refused)?;
+        Read::Issue(ReadIssue::Show { issue, fields, cut, .. }) => {
+            let key = jira::key(issue)?;
             cut.save.as_deref().map_or(Ok(()), save::check)?;
             let found = jira::show(client, &key)?;
+            jira::refuse_unknown(&found, fields)?;
             let shown = match &cut.save {
-                Some(file) => whole(jira::save(client, &found, file)?),
-                None => parts::choose(&jira::show_text(client, &found), cut.part.as_ref()),
+                Some(file) => whole(jira::save(client, &found, fields, file)?),
+                None => parts::choose(&jira::show_text(client, &found, fields), cut.parts.part.as_ref()),
+            };
+            (found, shown)
+        }
+        Read::Issue(ReadIssue::Comment { issue, comment, cut, .. }) => {
+            let key = jira::key(issue)?;
+            cut.save.as_deref().map_or(Ok(()), save::check)?;
+            let found = jira::show_comment(client, &key, comment)?;
+            let shown = match &cut.save {
+                Some(file) => whole(jira::save_comment(client, &key, &found, file)?),
+                None => parts::choose(&jira::comment_text(client, &key, &found)?, cut.parts.part.as_ref()),
             };
             (found, shown)
         }
@@ -69,13 +81,34 @@ fn read(command: &Read, client: &Client<'_>, macros: &Macros, json: bool) -> Res
             let shown = whole(jira::search_text(client, &found, paging.limit));
             (found, shown)
         }
+        Read::Issue(ReadIssue::Fields { project, kind, .. }) => {
+            let found = jira::new_fields(client, project, kind)?;
+            let shown = whole(jira::new_fields_text(client, project, kind, &found));
+            (found, shown)
+        }
         Read::Page(ReadPage::Show { page, cut, .. }) => {
-            let page = confluence::page(page, client.base).map_err(Failure::refused)?;
+            let page = confluence::page(page, client.base)?;
             cut.save.as_deref().map_or(Ok(()), save::check)?;
             let found = confluence::show(client, &page)?;
             let shown = match &cut.save {
                 Some(file) => whole(confluence::save(client, &found, file, macros)?),
-                None => parts::choose(&confluence::show_text(client, &found, macros), cut.part.as_ref()),
+                None => parts::choose(&confluence::show_text(client, &found, macros), cut.parts.part.as_ref()),
+            };
+            (found, shown)
+        }
+        Read::Page(ReadPage::Comments { page, parts, .. }) => {
+            let page = confluence::page(page, client.base)?;
+            let (page, found) = confluence::comments(client, &page)?;
+            let shown = parts::choose(&confluence::comments_text(client, &page, &found, macros), parts.part.as_ref());
+            (Value::Array(found), shown)
+        }
+        Read::Page(ReadPage::Comment { page, comment, cut, .. }) => {
+            let page = confluence::page(page, client.base)?;
+            cut.save.as_deref().map_or(Ok(()), save::check)?;
+            let found = confluence::show_comment(client, &page, comment)?;
+            let shown = match &cut.save {
+                Some(file) => whole(confluence::save_comment(client, &found, file, macros)?),
+                None => parts::choose(&confluence::comment_text(client, &found, macros), cut.parts.part.as_ref()),
             };
             (found, shown)
         }
@@ -105,6 +138,11 @@ fn count(shown: usize, total: &Value, limit: u32, most: &Value, what: &str, serv
         _ => "raise --limit or narrow the query",
     };
     format!("{shown} of {total} {what}{plural} on server {server}; {advice} for the rest\n")
+}
+
+/// Names a body that was read, so that a change can ask for this one and no other.
+fn body_hash(body: &str) -> String {
+    format!("{:016x}", dc_markup::hash(body.as_bytes()))
 }
 
 /// `text` without the control characters that command a terminal. Other users wrote much of it.

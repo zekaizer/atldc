@@ -3,11 +3,10 @@
 
 mod common;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::PathBuf;
 use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -15,7 +14,8 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use common::{
-    Reply, Request, Server, TOKEN, configure, done, failed, home, lab, lab_with_macros, ok, run, run_with, status,
+    Reply, Request, Server, TOKEN, configure, done, failed, file, home, json_of, lab, lab_with_macros, ok, run,
+    run_with, status,
 };
 
 const UNSURE: &str = "may have been created";
@@ -24,13 +24,6 @@ const PAGE_COMMENT: [&str; 4] = ["page", "comment", "123", "--body-file"];
 const ISSUE: [&str; 9] =
     ["issue", "create", "--project", "OPS", "--type", "Bug", "--title", "Login fails", "--body-file"];
 const ISSUE_COMMENT: [&str; 4] = ["issue", "comment", "PROJ-1", "--body-file"];
-
-/// A file for --body-file. `name` must be unique per test.
-fn file(name: &str, content: impl AsRef<[u8]>) -> String {
-    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("write-{name}.md"));
-    fs::write(&path, content).expect("body file");
-    path.to_str().expect("path").to_owned()
-}
 
 /// What the server says about the page or comment that it made.
 fn made(kind: &str) -> Value {
@@ -77,11 +70,6 @@ fn sent(server: &Server) -> Value {
     assert!(post.line.starts_with("POST ") && head.contains("\r\ncontent-type: application/json\r\n"), "{}", post.head);
     assert!(post.head.contains(&format!("uthorization: Bearer {TOKEN}\r\n")), "{}", post.head);
     serde_json::from_slice(&post.body).expect("JSON")
-}
-
-fn json_of(out: &common::Out) -> Value {
-    done(out);
-    serde_json::from_str(&out.stdout).expect("JSON")
 }
 
 #[test]
@@ -161,6 +149,41 @@ fn a_new_issue_is_sent_and_named() {
         let expected = format!("Created issue OPS-24 Login fails\n{}/browse/OPS-24 (server lab)\n", server.url);
         assert_eq!(out.stdout, expected);
     }
+}
+
+#[test]
+fn a_new_issue_gets_the_fields_of_a_file() {
+    let more = file("fields", r#"{"customfield_10001": {"value": "Core"}, "labels": ["a", "b"]}"#);
+    let args = [&ISSUE[..8], &["--fields-file", &more]].concat();
+    let server = answering(made_issue);
+    let out = run("fields", &lab(&server), &[&["preview"], &args[..]].concat());
+    done(&out);
+    let shown = "Title: Login fails\ncustomfield_10001: {\"value\":\"Core\"}\nlabels: [\"a\",\"b\"]\n";
+    assert!(out.stdout.ends_with(shown), "{}", out.stdout);
+    assert_eq!(server.lines(), [""; 0]);
+
+    done(&run("fields", &lab(&server), &[&["write"], &args[..]].concat()));
+    let fields = json!({"project": {"key": "OPS"}, "issuetype": {"name": "Bug"}, "summary": "Login fails",
+                        "customfield_10001": {"value": "Core"}, "labels": ["a", "b"]});
+    assert_eq!(sent(&server), json!({"fields": fields}));
+}
+
+#[test]
+fn a_file_of_fields_that_cannot_be_used_is_refused_unsent() {
+    let server = answering(made_issue);
+    for (more, words) in [
+        ("/nonexistent/fields.json".to_owned(), ["/nonexistent/fields.json", "No such file"]),
+        (file("fields-list", "[1]"), ["write-fields-list.md", "JSON object"]),
+        (file("fields-broken", "{\"a\": }"), ["write-fields-broken.md", "line 1"]),
+        (file("fields-summary", "{\"summary\": \"x\"}"), ["write-fields-summary.md", "--title"]),
+        (file("fields-description", "{\"description\": \"x\"}"), ["write-fields-description.md", "--body-file"]),
+    ] {
+        for grade in ["preview", "write"] {
+            let args = [&[grade], &ISSUE[..8], &["--fields-file", &more]].concat();
+            failed(&run("bad-fields", &lab(&server), &args), 2, &words);
+        }
+    }
+    assert_eq!(server.lines(), [""; 0]);
 }
 
 #[test]
@@ -481,7 +504,8 @@ fn a_refusal_of_the_server_has_its_code_and_reason() {
     let errors = json!({"errorMessages": [], "errors": {"issuetype": "The issue type selected is invalid."}});
     let server = answering(move || status(400, errors.clone()));
     let out = run("refusal", &lab(&server), &[&["write"], &ISSUE[..8]].concat());
-    failed(&out, 1, &["server lab answered 400: issuetype: The issue type selected is invalid."]);
+    let words = ["server lab answered 400: issuetype: The issue type selected is invalid.", "atldc read issue fields"];
+    failed(&out, 1, &words);
 }
 
 #[test]
@@ -645,6 +669,62 @@ fn a_page_is_a_draft_until_it_has_its_images() {
 
     let url = "https://wiki.lab.example.com/spaces/DEV/pages/456/Notes";
     assert_eq!(out.stdout, format!("Created page 456 Notes\n{url} (server lab)\nattached: {first}, {second}\n"));
+}
+
+/// A request by its path and its number among those to this path, with the answer to it.
+type Failing = (&'static str, usize, fn() -> Reply);
+
+/// As `attaching`, for a Confluence with collaborative editing off: it takes a draft and images for it, but publishes none.
+fn without_shared_drafts(failing: Option<Failing>) -> Server {
+    let seen = RefCell::new(Vec::new());
+    attaching(move |path| {
+        seen.borrow_mut().push(path.to_owned());
+        let nth = seen.borrow().iter().filter(|known| *known == path).count();
+        match (path, nth) {
+            _ if failing.is_some_and(|(step, number, _)| (step, number) == (path, nth)) => failing.map(|(.., f)| f()),
+            (PUBLISH, 1) => Some(status(404, json!({"message": "Could not find draft content with id of 456."}))),
+            (PUBLISH, _) => Some(Reply { status: 204, body: vec![], ..ok(json!(null)) }),
+            (DRAFT, 2) => {
+                let mut page = made("page");
+                page["id"] = json!("789");
+                Some(ok(page))
+            }
+            _ => None,
+        }
+    })
+}
+
+#[test]
+fn a_page_comes_before_its_images_where_no_draft_can_be_published() {
+    let server = without_shared_drafts(None);
+    let body = drawn("no-drafts", TWO);
+    let out = run("no-drafts", &lab(&server), &[&["write"], &PAGE[..], &[&body, "--parent", "11"]].concat());
+    done(&out);
+    let lines = [
+        "GET /rest/api/content/11?expand=space",
+        "GET /rest/api/content?spaceKey=DEV&title=Notes",
+        "GET /rest/api/user/current",
+        "POST /rest/api/content",
+        "POST /rest/api/content/456/child/attachment?status=draft",
+        "POST /rest/api/content/456/child/attachment?status=draft",
+        "PUT /rest/api/content/456?status=draft",
+        "DELETE /rest/api/content/456?status=draft",
+        "POST /rest/api/content",
+        "POST /rest/api/content/789/child/attachment",
+        "POST /rest/api/content/789/child/attachment",
+    ];
+    assert_eq!(server.lines(), lines);
+
+    let files = files(&server);
+    assert_eq!(files[..2], files[2..]);
+    let requests = server.requests.lock().expect("requests");
+    let [draft, page] = [3, 8].map(|i| serde_json::from_slice::<Value>(&requests[i].body).expect("JSON"));
+    let mut expected = draft;
+    expected.as_object_mut().expect("page").remove("status");
+    assert_eq!(page, expected);
+    let (first, second) = (&files[0].0, &files[1].0);
+    let url = "https://wiki.lab.example.com/spaces/DEV/pages/456/Notes";
+    assert_eq!(out.stdout, format!("Created page 789 Notes\n{url} (server lab)\nattached: {first}, {second}\n"));
 }
 
 #[test]
@@ -962,6 +1042,7 @@ fn changes(server: &Server) -> Vec<String> {
 const DRAFT: &str = "/rest/api/content";
 const DRAFT_IMAGE: &str = "/rest/api/content/456/child/attachment?status=draft";
 const PUBLISH: &str = "/rest/api/content/456?status=draft";
+const NEW_PAGE_IMAGE: &str = "/rest/api/content/789/child/attachment";
 const PAGE_IMAGE: &str = "/rest/api/content/123/child/attachment";
 const NEW_ISSUE: &str = "/rest/api/2/issue";
 const NEW_ISSUE_IMAGE: &str = "/rest/api/2/issue/OPS-24/attachments";
@@ -1054,6 +1135,39 @@ fn a_change_that_may_have_worked_is_not_sent_again() {
             says(&unsure(args, path), &[UNSURE, "images are attached"], &["was not created"]);
         }
         says(&unsure(&ISSUE, NEW_ISSUE), &[UNSURE, "images are not attached"], &[]);
+    }
+}
+
+#[test]
+fn a_failure_where_no_draft_can_be_published_says_what_is_there() {
+    let failed_at = |path, nth, code, answer| {
+        let server = without_shared_drafts(Some((path, nth, answer)));
+        let body = drawn("no-drafts-failed", TWO);
+        let out = run("no-drafts-failed", &lab(&server), &[&["write"], &PAGE[..], &[&body]].concat());
+        failed(&out, code, &["server lab"]);
+        let lines = server.lines();
+        let last = lines.last().and_then(|line| line.split_once(' ')).expect("request");
+        assert_eq!((last.1, lines.iter().filter(|line| line.ends_with(&format!(" {path}"))).count()), (path, nth));
+        out.stderr
+    };
+    let error = failed_at(PUBLISH, 2, 4, refusal);
+    says(&error, &["403: No permission", "the page is not published", "draft 456"], &["may have", "was created"]);
+    let error = failed_at(DRAFT, 2, 4, refusal);
+    says(&error, &["403: No permission"], &["draft", "may have", "was created"]);
+    for nth in [1, 2] {
+        let error = failed_at(NEW_PAGE_IMAGE, nth, 4, refusal);
+        says(
+            &error,
+            &["not attached: ", "표-", "page 789 was created", "do not create it again"],
+            &["draft", "may have"],
+        );
+        assert_eq!(error.contains("그림-"), nth == 1, "{error}");
+    }
+    for answer in [|| status(0, json!(0)), || status(502, json!(0))] {
+        says(&failed_at(PUBLISH, 2, 1, answer), &["the page is not published", "draft 456"], &["was created"]);
+        says(&failed_at(DRAFT, 2, 1, answer), &[UNSURE, "images are not attached"], &["draft"]);
+        let error = failed_at(NEW_PAGE_IMAGE, 1, 1, answer);
+        says(&error, &["may have been attached", "not attached: 표-", "page 789 was created"], &[UNSURE, "draft"]);
     }
 }
 

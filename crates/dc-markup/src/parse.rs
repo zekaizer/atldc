@@ -14,7 +14,7 @@ use quick_xml::events::attributes::Attributes;
 
 use crate::model::{Align, Block, Cell, Inline, Kind, Source, Style, Target, Task, pixels, plain};
 use crate::raster::has_image_ending;
-use crate::svg::{Cut, Drawing, Start, cut, percent_decoded};
+use crate::svg::{Cut, Drawing, Start, cut, is_hash, is_in_stem, percent_decoded};
 use crate::{CodeBlock, Draw, Image, Lost};
 
 const LEVELS: usize = 200;
@@ -740,7 +740,7 @@ impl Parser<'_> {
             },
             NodeValue::BlockQuote => Block::Quote(self.blocks(node, Place::Loose)),
             NodeValue::Callout(callout) => self.callout(node, callout),
-            NodeValue::List(list) => self.list(node, list),
+            NodeValue::List(list) => return content.blocks.extend(self.list(node, list)),
             NodeValue::Table(table) => self.table(node, table),
             NodeValue::ThematicBreak(_) => Block::Rule,
             NodeValue::LinkReferenceDefinition(definition) => {
@@ -862,26 +862,25 @@ impl Parser<'_> {
         Block::Callout { kind, title, body }
     }
 
-    fn list(&mut self, node: Node<'_>, list: &NodeList) -> Block {
+    /// The servers have lists of tasks and lists of other items, but none of both. Each run of one kind is a list of its own.
+    fn list(&mut self, node: Node<'_>, list: &NodeList) -> Vec<Block> {
         let ordered = list.list_type == ListType::Ordered;
         if ordered && list.start != 1 {
             self.lost.add("list start number");
         }
-        let mut done = Vec::new();
-        let mut items = Vec::new();
+        let done_of = |item: Node<'_>| match &item.data().value {
+            NodeValue::TaskItem(task) => Some(task.symbol.is_some()),
+            _ => None,
+        };
+        let mut lists = Vec::new();
         for item in node.children() {
-            done.push(match &item.data().value {
-                NodeValue::TaskItem(task) => Some(task.symbol.is_some()),
-                _ => None,
-            });
-            items.push(self.blocks(item, if list.tight { Place::Tight } else { Place::Loose }));
-        }
-        if !ordered && done.iter().all(Option::is_some) {
-            let task = |(body, done): (_, Option<bool>)| Task { done: done == Some(true), body };
-            return Block::Tasks(items.into_iter().zip(done).map(task).collect());
-        }
-        for (body, done) in items.iter_mut().zip(done) {
-            if let Some(done) = done {
+            let mut done = done_of(item);
+            // A list with one paragraph has no place for the blank line that makes it loose.
+            let mut around = item.previous_sibling().into_iter().chain(item.next_sibling());
+            let is_alone = !ordered && around.all(|other| done_of(other).is_some() != done.is_some());
+            let tight = list.tight || is_alone && item.children().count() == 1;
+            let mut body = self.blocks(item, if tight { Place::Tight } else { Place::Loose });
+            if let Some(done) = done.take_if(|_| ordered) {
                 self.lost.add("checkbox");
                 let sign = Inline::Text(if done { "☑ " } else { "☐ " }.to_owned());
                 match body.first_mut() {
@@ -889,8 +888,14 @@ impl Parser<'_> {
                     _ => body.insert(0, Block::Plain(vec![sign])),
                 }
             }
+            match (done, lists.last_mut()) {
+                (Some(done), Some(Block::Tasks(tasks))) => tasks.push(Task { done, body }),
+                (Some(done), _) => lists.push(Block::Tasks(vec![Task { done, body }])),
+                (None, Some(Block::List { items, .. })) => items.push(body),
+                (None, _) => lists.push(Block::List { ordered, items: vec![body] }),
+            }
         }
-        Block::List { ordered, items }
+        lists
     }
 
     fn table(&mut self, node: Node<'_>, table: &NodeTable) -> Block {
@@ -1257,18 +1262,14 @@ fn image_path(url: &str) -> Option<String> {
     (has_image_ending(&path) && !is_absolute).then_some(path)
 }
 
-/// The name of an image file without its extension, with only such characters as no server and no URL changes. Jira takes
-/// no others in the name of an image than digits of ASCII and letters that Java has in one `char`.
+/// The name of an image file without its extension, with only such characters as `is_in_stem` allows.
 ///
 /// Without the hash that `Drawing` has at the end of its name, so that a name does not grow each time a text is written.
 fn stem(path: &str) -> String {
     let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
     let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
-    let is_hash = |end: &str| end.len() == 16 && end.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
     let stem = stem.rsplit_once('-').filter(|(_, end)| is_hash(end)).map_or(stem, |(start, _)| start).chars();
-    let is_letter = |c: char| c.is_alphabetic() && !c.is_numeric() && c <= '\u{ffff}';
-    let stem = stem.map(|c| if c.is_ascii_digit() || is_letter(c) || "-_".contains(c) { c } else { '-' });
-    let stem: String = stem.collect();
+    let stem: String = stem.map(|c| if is_in_stem(c) { c } else { '-' }).collect();
     if stem.is_empty() { "image".to_owned() } else { stem }
 }
 

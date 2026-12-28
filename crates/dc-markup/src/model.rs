@@ -156,3 +156,14 @@ pub fn plain(line: &[Inline]) -> String {
     });
     text.collect()
 }
+
+/// How many tasks are in the blocks.
+pub fn tasks(blocks: &[Block]) -> usize {
+    let inside = |block: &Block| match block {
+        Block::Tasks(items) => items.iter().map(|task| 1 + tasks(&task.body)).sum(),
+        Block::List { items, .. } | Block::Footnotes(items) => items.iter().map(|item| tasks(item)).sum(),
+        Block::Quote(body) | Block::Callout { body, .. } => tasks(body),
+        _ => 0,
+    };
+    blocks.iter().map(inside).sum()
+}

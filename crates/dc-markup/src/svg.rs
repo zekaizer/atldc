@@ -1,7 +1,7 @@
 //! Turns SVG into files that a browser shows as images.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::iter::once;
 use std::rc::Rc;
 
@@ -20,6 +20,40 @@ const XLINK: &str = "http://www.w3.org/1999/xlink";
 const FILE: (&str, &str) = ("svg", "image/svg+xml");
 
 const SPACE: [char; 4] = [' ', '\t', '\r', '\n'];
+
+/// FNV-1a. The same content has the same hash in every version.
+pub fn hash(content: &[u8]) -> u64 {
+    content
+        .iter()
+        .fold(0xcbf2_9ce4_8422_2325, |hash: u64, byte| (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3))
+}
+
+/// What stands after the hash in the names that `Body` gives to its images.
+const ENDS: [&str; 8] = ["svg", "png", "jpg", "gif", "webp", "bmp", "drawio.svg", "drawio.png"];
+
+/// The names in `text` that have the form of those that `Body` gives to its images.
+pub fn own_images(text: &str) -> BTreeSet<String> {
+    let name = |(at, _): (usize, &str)| {
+        let (_, rest) = text[at + 1..].split_at_checked(16).filter(|(hash, _)| is_hash(hash))?;
+        let rest = rest.strip_prefix('.')?;
+        let mut ends = ENDS.iter().filter_map(|known| rest.strip_prefix(known));
+        let after = ends.find(|after| !after.starts_with(char::is_alphanumeric))?;
+        let start = text[..at].trim_end_matches(is_in_stem).len();
+        (start < at).then(|| text[start..text.len() - after.len()].to_owned())
+    };
+    text.match_indices('-').filter_map(name).collect()
+}
+
+/// Whether `text` is what `Drawing` puts at the end of the stem of a name.
+pub fn is_hash(text: &str) -> bool {
+    text.len() == 16 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Whether the stem of a name can have `c`: no server and no URL changes it. Jira takes no others in the name of an image
+/// than digits of ASCII and letters that Java has in one `char`.
+pub fn is_in_stem(c: char) -> bool {
+    c.is_ascii_digit() || "-_".contains(c) || c.is_alphabetic() && !c.is_numeric() && c <= '\u{ffff}'
+}
 
 /// An image as a file of its own.
 pub struct Drawing {
@@ -119,10 +153,7 @@ impl Drawing {
     }
 
     fn file(content: Vec<u8>, stem: &str, (ending, media_type): (&str, &'static str)) -> Drawing {
-        // FNV-1a
-        let hash = content
-            .iter()
-            .fold(0xcbf2_9ce4_8422_2325, |hash: u64, byte| (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3));
+        let hash = hash(&content);
         let name = format!("{stem}-{hash:016x}.{ending}");
         Drawing { name, media_type, content, hash, width: None, title: String::new(), lost: Vec::new() }
     }

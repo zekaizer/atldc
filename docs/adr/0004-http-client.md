@@ -35,7 +35,9 @@ request carries a token that must reach no other host.
    check to the caller, as a second POST would make a duplicate.
 8. **A write with images takes several requests, and what a failure leaves is named, not removed.**
    A page is a draft until its images are attached, so nobody sees it without them. A comment comes
-   after its images. An issue comes before them, as it has no key until then.
+   after its images. An issue comes before them, as it has no key until then. With collaborative
+   editing off, Confluence 9.2 takes a draft but answers 404 when it is to be published. atldc then
+   deletes this draft and creates the page before its images, as with an issue.
 
 ## Consequences
 
@@ -43,6 +45,8 @@ request carries a token that must reach no other host.
 - A base URL that only redirects, such as `http` to `https`, has to be corrected in the config.
 - Behind a proxy that drops `X-AUSERNAME`, every read takes one more request.
 - Every write takes one request more than the POST, and one or two more for each image.
+- With collaborative editing off, a new page is seen without its images until they are attached, and
+  each image is sent twice.
 
 ## Alternatives rejected
 
