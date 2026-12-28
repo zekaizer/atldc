@@ -185,6 +185,22 @@ fn only_the_named_fields_are_shown() {
     failed(&show("Status,Taem,x"), 4, &["issue PROJ-1 has no field \"Taem\", \"x\""]);
 }
 
+/// How many hours a day has is a setting of the server, so no time is shown in days.
+#[test]
+fn times_are_shown_in_hours_and_minutes() {
+    let names = json!({"timespent": "Time Spent", "timeestimate": "Remaining Estimate", "timeoriginalestimate": "Original Estimate",
+                       "aggregatetimespent": "Σ Time Spent", "customfield_1": "Points"});
+    let fields = json!({"timespent": 5400, "timeestimate": 0, "timeoriginalestimate": 172_800, "aggregatetimespent": 6,
+                        "customfield_1": 5400});
+    let server =
+        Server::start(move |_, _| ok(json!({"key": "PROJ-1", "names": names, "schema": {}, "fields": fields})));
+    let out = run("times", &lab(&server), &["read", "issue", "show", "PROJ-1"]);
+    done(&out);
+    let expected =
+        "\nOriginal Estimate: 48h\nPoints: 5400\nRemaining Estimate: 0m\nTime Spent: 1h 30m\nΣ Time Spent: 6s\n";
+    assert!(out.stdout.contains(expected), "{}", out.stdout);
+}
+
 #[test]
 fn an_issue_url_gives_its_key() {
     let server = Server::start(|_, _| ok(issue()));

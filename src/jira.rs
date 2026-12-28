@@ -237,7 +237,7 @@ fn fields_text<'a>(issue: &'a Value, only: &[String]) -> (String, Vec<(&'a str, 
         let is_wiki = id == "environment" || issue["schema"][id]["custom"] == TEXT;
         if let Some(wiki) = wiki(&fields[id]).filter(|_| is_wiki) {
             bodies.push((name, wiki));
-        } else if let Some(value) = plain(&fields[id]).filter(|_| !is_wiki) {
+        } else if let Some(value) = field_text(id, &fields[id]).filter(|_| !is_wiki) {
             out += &format!("{name}: {value}\n");
         } else if !only.is_empty() {
             out += &format!("{name}: -\n");
@@ -637,6 +637,24 @@ fn comment_link(base: &Url, key: &str, id: &str) -> Url {
 /// A text in wiki markup. `None` if the field is empty.
 fn wiki(value: &Value) -> Option<&str> {
     value.as_str().filter(|text| !text.trim().is_empty())
+}
+
+/// Fields with a time in seconds.
+const TIMES: [&str; 6] = [
+    "timeoriginalestimate",
+    "timeestimate",
+    "timespent",
+    "aggregatetimeoriginalestimate",
+    "aggregatetimeestimate",
+    "aggregatetimespent",
+];
+
+/// `plain` for the field `id`. A time has no days, as the server decides how many hours one has.
+fn field_text(id: &str, value: &Value) -> Option<String> {
+    let Some(seconds) = value.as_u64().filter(|_| TIMES.contains(&id)) else { return plain(value) };
+    let parts = [(seconds / 3600, "h"), (seconds / 60 % 60, "m"), (seconds % 60, "s")];
+    let parts: Vec<_> = parts.iter().filter(|(n, _)| *n > 0).map(|(n, unit)| format!("{n}{unit}")).collect();
+    Some(if parts.is_empty() { "0m".to_owned() } else { parts.join(" ") })
 }
 
 /// A field value as one would read it, in one line. `None` if the field is empty.
