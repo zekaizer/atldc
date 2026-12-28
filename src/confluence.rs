@@ -9,7 +9,7 @@ use url::Url;
 
 use crate::change::{self, Attachment, Contents, Old};
 use crate::http::{Client, Failure, Request, below};
-use crate::jira::{no_mention, one_line, quote};
+use crate::jira::{MOST_USERS, no_mention, one_line, quote};
 use crate::parts::Long;
 use crate::save::{self, Text};
 use crate::servers::Selected;
@@ -713,12 +713,19 @@ pub fn refuse_unknown_users<'a>(
 ) -> Result<(), Failure> {
     for name in users.into_iter().filter(|name| !name.starts_with(USER_KEY)) {
         client.get(&["rest", "api", "user"], &[("username", name)], "username").map_err(|failure| {
-            let failure = if failure.status == Some(404) {
-                Failure::refused(format!("server {} has no user {name:?}; {}", client.server, no_mention(name)))
-            } else {
-                failure
-            };
-            failure.and("nothing was sent")
+            if failure.status != Some(404) {
+                return failure.and("nothing was sent");
+            }
+            // No mention has a quote or a backslash in its name, so the name cannot end the text in the query.
+            let query = [("cql", &*format!("user.fullname ~ \"{name}\"")), ("limit", MOST_USERS)];
+            // The refusal holds without those that match, so it does not depend on the search. Atlassian does not
+            // document that one for Confluence Data Center.
+            let found = client.get(&["rest", "api", "search"], &query, "results").unwrap_or_default();
+            let found = found["results"].as_array().into_iter().flatten().map(|found| user(&found["user"]));
+            let found = found.collect::<Vec<_>>().join(", ");
+            let found = if found.is_empty() { found } else { format!("; users that match: {found}") };
+            let (server, no_mention) = (client.server, no_mention(name));
+            Failure::refused(format!("server {server} has no user {name:?}{found}; {no_mention}; nothing was sent"))
         })?;
     }
     Ok(())

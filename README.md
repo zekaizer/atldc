@@ -130,7 +130,8 @@ atldc preview page delete-unused-images 123456
 ```
 
 `[~kim]` in a text mentions the user `kim`, who gets a notification. The user name is the one in brackets where
-`read` prints a user, as in `Kim Lee (kim)`. If the server has no such user, `write` sends nothing and says so.
+`read` prints a user, as in `Kim Lee (kim)`. If the server has no such user, `write` sends nothing and names the users
+that match. With `[~Kim Lee]` you thus get the user name of somebody whose display name you know.
 On Confluence, `[~userkey:...]` stands for a user whose name the server does not give. It can be written again as
 it is.
 

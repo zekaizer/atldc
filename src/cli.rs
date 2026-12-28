@@ -143,7 +143,9 @@ Options:
                        are attached. A ```mermaid block is attached as an image of the diagram.
                        On a page, a block in a language of confluence_macros in config.toml is sent as that macro instead.
                        [~kim] mentions the user kim, who is notified. The name is the one in brackets where read prints
-                       a user, as in Kim Lee (kim). write refuses a name that no user has; \\[~kim] mentions nobody
+                       a user, as in Kim Lee (kim). write refuses a name that no user has, with the users that match: if
+                       you know only the display name, write [~Kim Lee] in full to get the user name. \\[~kim] mentions
+                       nobody
   --body-hash <HASH>   The hash that read prints with the body that is to be replaced or deleted. If the body on the
                        server has another hash by now, nothing is changed
   --allow-loss         Replace a body although it has something that Markdown cannot hold, which is then gone. Without

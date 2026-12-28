@@ -734,7 +734,8 @@ pub fn no_mention(name: &str) -> String {
     format!("\\[~{name}] mentions nobody and stays text")
 }
 
-const MOST_USERS: &str = "10";
+/// A refusal of a user names at most this many that match.
+pub const MOST_USERS: &str = "10";
 
 /// The user with this name. Refuses one that the server does not have, with those that match.
 pub fn user(client: &Client<'_>, name: &str) -> Result<Value, Failure> {

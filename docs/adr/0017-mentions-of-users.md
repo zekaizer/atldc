@@ -25,6 +25,10 @@ Measured with Jira 9.12:
 Confluence 9.2 takes `<ri:user ri:username="kim" />` and stores the key in its place. `GET /rest/api/user?key=` gives
 the name, but a server can refuse it with a 403, as that of Apache does to those who are not logged in.
 
+Confluence 9.2 also finds users with the CQL field `user.fullname`: `user.fullname ~ "kim le"` gives those with a word
+that starts with `kim` and one that starts with `le`, in capitals or not, in the display name or the user name. The
+documentation of CQL for Data Center does not name this field.
+
 ## Decision
 
 1. **`[~kim]` in Markdown is a mention, on Jira and on Confluence.** It is what Jira itself uses, so models know it.
@@ -38,8 +42,9 @@ the name, but a server can refuse it with a 403, as that of Apache does to those
    the key has them anyway. An issue has no such line: of 124 mentioned users in 69 issues, 107 are printed there
    already, as an author, the assignee or the reporter, and each of the others would cost a question.
 6. **`write` asks for each user that it is to mention, before it sends anything**, and refuses one that the server
-   does not have. On Jira it names those that match. A mention of nobody looks right to the one who sends it, so
-   without the question nobody would notice.
+   does not have. It names up to ten that match, so that `[~Kim Lee]` gives the user name of somebody whose display name
+   is known. A mention of nobody looks right to the one who sends it, so without the question nobody would notice.
+   On Confluence, a search that fails leaves only the list out, and the refusal stays the answer.
 7. **A user whom the replaced text mentions already is not asked for**, so that a text with somebody who left can be
    changed. Nor is a key, which only comes from what the server gave.
 8. **`preview` does not ask if a user exists**, as for macros. In a field, `issue edit` does, as for every value of a

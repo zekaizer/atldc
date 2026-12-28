@@ -1531,29 +1531,75 @@ fn a_mention_is_sent_once_the_server_knows_the_user() {
     }
 }
 
+/// The question of Confluence for the users that match `words`, which are in the form of a query.
+fn search_for(words: &str) -> String {
+    format!("/rest/api/search?cql=user.fullname+%7E+%22{words}%22&limit=10")
+}
+
 #[test]
 fn a_mention_of_nobody_stops_the_write() {
     let body = drawn("nobody", "[~kim] and [~Lee Min]\n\n![a](그림.svg)\n");
     for args in TEXTS {
-        let is_jira = args[0] == "issue";
-        let server = attaching(move |path| match path.split_once("/user")?.1 {
-            "?username=kim" => Some(ok(json!({"username": "kim", "name": "kim"}))),
-            "/search?username=Lee+Min&maxResults=10" if is_jira => {
-                Some(ok(json!([{"name": "lee", "displayName": "Lee Min"}, {"name": "min2", "displayName": "Min Lee"}])))
+        let server = attaching(|path| {
+            if path == search_for("Lee+Min") {
+                let lee = json!({"type": "known", "username": "lee", "displayName": "Lee Min"});
+                // Text from the server must not make a line of its own.
+                let min = json!({"type": "known", "username": "min2", "displayName": "Min\nLee"});
+                let found = [lee, min].map(|user| json!({"user": user, "entityType": "user"}));
+                return Some(ok(json!({"results": found, "limit": 10, "totalSize": 2})));
             }
-            "/current" => None,
-            _ => Some(no_user()),
+            match path.split_once("/user")?.1 {
+                "?username=kim" => Some(ok(json!({"username": "kim", "name": "kim"}))),
+                "/search?username=Lee+Min&maxResults=10" => Some(ok(
+                    json!([{"name": "lee", "displayName": "Lee Min"}, {"name": "min2", "displayName": "Min\nLee"}]),
+                )),
+                "/current" => None,
+                _ => Some(no_user()),
+            }
         });
         let out = run("nobody", &lab(&server), &[&["write"], args, &[&body]].concat());
-        failed(&out, 2, &["no user \"Lee Min\"", "\\[~Lee Min]", "; nothing was sent\n"]);
-        assert_eq!(
-            out.stderr.contains("; users that match: Lee Min (lee), Min Lee (min2);"),
-            is_jira,
-            "{}",
-            out.stderr
-        );
+        let matching = "no user \"Lee Min\"; users that match: Lee Min (lee), Min Lee (min2); \\[~Lee Min]";
+        failed(&out, 2, &[matching, "; nothing was sent\n"]);
         assert_eq!(changes(&server), [""; 0]);
     }
+}
+
+/// The refusal is the answer in any case. Those that match only help to mend the call.
+#[test]
+fn a_mention_of_nobody_is_refused_without_those_that_match() {
+    let body = file("no-match", "[~lee]\n");
+    let cases: [fn() -> Reply; 6] = [
+        || ok(json!({"results": [], "limit": 10, "totalSize": 0})),
+        || status(400, json!({"message": "No field exists with name: user.fullname"})),
+        refusal,
+        || status(500, json!({"message": "Boom"})),
+        || ok(json!({"message": "Blocked"})),
+        || status(0, json!(0)),
+    ];
+    for reply in cases {
+        for args in &TEXTS[..2] {
+            let server = attaching(move |path| match path {
+                "/rest/api/user?username=lee" => Some(no_user()),
+                path => (path == search_for("lee")).then(reply),
+            });
+            let out = run("no-match", &lab(&server), &[&["write"], *args, &[&body]].concat());
+            let message = "server lab has no user \"lee\"; \\[~lee] mentions nobody and stays text; nothing was sent\n";
+            failed(&out, 2, &[message]);
+            assert!(server.lines().iter().any(|line| line.ends_with(&search_for("lee"))), "{:?}", server.lines());
+            assert_eq!(changes(&server), [""; 0]);
+        }
+    }
+}
+
+/// A quote or a backslash could end the text in the query, and no mention has one.
+#[test]
+fn a_name_cannot_change_the_search() {
+    let body = file("operators", "[~Lee' OR (type = page)] and [~Lee\" OR type = page] and [~Lee\\\\]\n");
+    let server = with_users(no_user);
+    let out = run("operators", &lab(&server), &[&["write"], &PAGE_COMMENT[..], &[&body]].concat());
+    failed(&out, 2, &["has no user \"Lee' OR (type = page)\""]);
+    let searches: Vec<_> = server.lines().into_iter().filter(|line| line.contains("/rest/api/search")).collect();
+    assert_eq!(searches, [format!("GET {}", search_for("Lee%27+OR+%28type+%3D+page%29"))]);
 }
 
 /// `read` gives a key where Confluence has no name of the user, and only what it gave has one.
