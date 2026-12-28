@@ -1,6 +1,6 @@
 [package]
 name = "dc-markup"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 description = "Converts between Markdown and the text formats of Jira and Confluence Data Center"
 publish = false
