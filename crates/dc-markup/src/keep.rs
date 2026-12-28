@@ -176,7 +176,7 @@ pub fn change_storage(
         parse_with(text, &|_| None, &|_| None, theme.images, Some(present)).map(|parsed| with_keys(parsed).blocks).ok()
     };
     // The whole text has only the text of these.
-    let is_text = |shown: &Macro| before.lost.0.contains_key(&format!("macro {}", shown.name));
+    let is_text = |shown: &Macro| before.lost.has_macro(&shown.name);
     // What a body says, what is lost of it, and all its macros.
     let says = |storage: &str| {
         let Outline { converted, lost, macros, .. } = read(storage, &|_| None).ok()?;
@@ -244,8 +244,7 @@ pub fn change_storage(
             return new.before.is_some() || !known.contains(&key(&new.shown));
         }
         // The loss names it already.
-        let count = as_text.0.get_mut(&format!("macro {}", new.shown.name)).filter(|count| **count > 0);
-        new.before.is_some() || count.map(|count| *count -= 1).is_none()
+        new.before.is_some() || !as_text.take_macro(&new.shown.name)
     });
     Ok(Changed { body, lost, removed, broken_links })
 }
@@ -302,7 +301,7 @@ fn with_body(before: &Outline) -> HashSet<String> {
 /// As in `Lost`: the macros of a body, those that are `lost` and those that the notation has in full.
 fn all_macros(lost: &Lost, noted: &[(Macro, bool)]) -> Lost {
     let mut macros = lost.common(lost, |what| what.starts_with("macro "));
-    noted.iter().filter(|(_, has_body)| !has_body).for_each(|(shown, _)| macros.add(&format!("macro {}", shown.name)));
+    noted.iter().filter(|(_, has_body)| !has_body).for_each(|(shown, _)| macros.add_macro(&shown.name));
     macros
 }
 

@@ -1094,7 +1094,7 @@ impl<'s> Parser<'s> {
                     meant(label).into_iter().for_each(|inline| content.push(inline));
                     done = start + "[]".len() + label.len();
                 } else if let Some(name) = macro_name(&line[start + 1..]) {
-                    self.lost.add(&format!("macro {name}"));
+                    self.lost.add_macro(name);
                 }
             }
             self.text(&line[done..], content);
@@ -1421,7 +1421,7 @@ impl<'s> Parser<'s> {
                     found.push(Inline::Text(format!("[~{name}]")));
                 }
                 Inline::Macro(shown) => {
-                    self.lost.add(&format!("macro {}", shown.name));
+                    self.lost.add_macro(&shown.name);
                     found.push(Inline::Text(shown.to_string()));
                 }
                 Inline::Styled(style, line) => found.push(Inline::Styled(style, self.unlinked(line))),
@@ -1658,7 +1658,7 @@ impl<'s> Parser<'s> {
     fn text(&mut self, text: &str, content: &mut Content) {
         for label in text.split(&format!("[{}", self.input.sign)).skip(1) {
             match macro_name(label) {
-                Some(name) => self.lost.add(&format!("macro {name}")),
+                Some(name) => self.lost.add_macro(name),
                 None if label.starts_with('~') => self.lost.add("mention in a link"),
                 None => {}
             }

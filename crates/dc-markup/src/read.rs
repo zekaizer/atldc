@@ -908,7 +908,7 @@ impl Writer<'_, '_> {
                     let before = self.noted.len();
                     self.inline(&mut line, node);
                     for (shown, _) in self.noted.drain(before..) {
-                        self.lost.add(&format!("macro {}", shown.name));
+                        self.lost.add_macro(&shown.name);
                     }
                     if element.name == "ac:link" && line.has_target() {
                         self.lost.add("link in code");
@@ -1201,7 +1201,7 @@ impl Writer<'_, '_> {
                 let is_whole = |shown: &Macro| self.place == Place::Line || !shown.to_string().contains("\\|");
                 let shown = element.notation(name).filter(is_whole).filter(|_| !self.in_code && !line.in_link());
                 if has_body || shown.is_none() {
-                    self.lost.add(&format!("macro {name}"));
+                    self.lost.add_macro(name);
                 }
                 if let Some(shown) = shown {
                     self.noted.push((shown.clone(), has_body));

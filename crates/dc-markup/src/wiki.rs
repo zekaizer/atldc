@@ -446,7 +446,7 @@ impl<'a> Writer<'a> {
                     pieces.push(Piece { what: What::Mention(format!("[~{name}]")), within });
                 }
                 Inline::Macro(shown) => {
-                    self.lost.add(&format!("macro {}", shown.name));
+                    self.lost.add_macro(&shown.name);
                     pieces.extend(characters(&shown.to_string(), within));
                 }
                 Inline::Footnote { number, .. } => {

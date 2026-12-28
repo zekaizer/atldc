@@ -232,7 +232,7 @@ impl Reader<'_> {
                 pieces.extend(parts.into_iter().map(Piece::Done));
             }
             _ if close.is_some() && !is_deep && self.is_macro(&name, options, start, open) => {
-                self.lost.add(&format!("macro {name}"));
+                self.lost.add_macro(&name);
                 let parameters = options.split('|').map(str::trim).filter(|option| !option.is_empty());
                 let parameters = parameters.collect::<Vec<_>>().join(", ");
                 let colon = if parameters.is_empty() { "" } else { ": " };

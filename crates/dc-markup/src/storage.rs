@@ -333,7 +333,7 @@ impl<'a> Writer<'a> {
                 }
                 Inline::Macro(shown) if self.with_body.contains(&shown.name) => {
                     self.new_macros.push(NewMacro { shown: shown.clone(), before: None });
-                    self.lost.add(&format!("macro {}", shown.name));
+                    self.lost.add_macro(&shown.name);
                     self.escaped(&shown.to_string());
                 }
                 Inline::Macro(shown) => {
