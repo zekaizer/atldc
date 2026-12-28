@@ -126,6 +126,8 @@ const WRITES: &[&[&str]] = &[
     &["page", "attach", "123456", "note.md", "--new-version"],
     &["issue", "link", "PROJ-123", "is blocked by", "PROJ-7"],
     &["issue", "unlink", "PROJ-123", "blocks", "PROJ-7"],
+    &["issue", "link-url", "PROJ-123", "https://wiki.example.com/x/1", "--title", "Notes"],
+    &["issue", "unlink-url", "PROJ-123", "https://wiki.example.com/x/1"],
     &["issue", "delete", "PROJ-123", "--body-hash", "x"],
     &["issue", "delete-comment", "PROJ-123", "10100", "--body-hash", "x"],
     &["page", "delete", "123456", "--body-hash", "x"],

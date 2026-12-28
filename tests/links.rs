@@ -22,6 +22,17 @@ fn issue(key: &str, title: &str, links: Value) -> Value {
     json!({"key": key, "fields": {"summary": title, "status": {"name": "Open"}, "issuelinks": links}})
 }
 
+/// The links to web pages of PROJ-1. The first page has two, and Confluence made the last one.
+fn web_links() -> Value {
+    let page = |url: &str, title: &str| json!({"url": url, "title": title, "icon": {}, "status": {"icon": {}}});
+    json!([
+        {"id": 601, "application": {}, "object": page("https://ci.example.com/job/77", "Build 77")},
+        {"id": 602, "application": {}, "object": page("https://ci.example.com/job/77", "https://ci.example.com/job/77")},
+        {"id": 603, "globalId": "appId=1&pageId=5", "application": {"type": "com.atlassian.confluence"},
+         "relationship": "mentioned in", "object": page("https://wiki.example.com/pages/viewpage.action?pageId=5", "Page")}
+    ])
+}
+
 /// Jira as it is before a test: PROJ-1 is blocked by PROJ-3, and PROJ-3 relates to it, twice.
 fn answer(line: &str) -> Reply {
     let link = |id: &str, kind: Value, side: &str, key: &str, title: &str| json!({"id": id, "type": kind, side: issue(key, title, Value::Null)});
@@ -43,6 +54,12 @@ fn answer(line: &str) -> Reply {
                 Reply { body: EMPTY.into(), ..status(201, Value::Null) }.header("Content-Encoding", "gzip")
             }
             line if line.starts_with("DELETE /rest/api/2/issueLink/50") => {
+                Reply { body: vec![], ..status(204, Value::Null) }
+            }
+            "GET /rest/api/2/issue/PROJ-1/remotelink" => ok(web_links()),
+            "GET /rest/api/2/issue/PROJ-2/remotelink" => ok(json!([])),
+            "POST /rest/api/2/issue/PROJ-1/remotelink" => status(201, json!({"id": 604, "self": "x"})),
+            line if line.starts_with("DELETE /rest/api/2/issue/PROJ-1/remotelink/60") => {
                 Reply { body: vec![], ..status(204, Value::Null) }
             }
             _ => panic!("{line}"),
@@ -200,4 +217,65 @@ fn a_failure_says_which_links_are_gone() {
     });
     let words = ["403: No permission", "; not changed: Link: - -> blocks PROJ-2"];
     failed(&call("forbidden", &server, &["write", "link", "PROJ-1", "blocks", "PROJ-2"]), 4, &words);
+}
+
+#[test]
+fn a_web_page_is_linked() {
+    let link = |name: &str, args: &[&str], url: &str, title: &str, shown: &str| {
+        let body = json!({"object": {"url": url, "title": title}});
+        let expected = [("POST /rest/api/2/issue/PROJ-1/remotelink", body)];
+        changed(name, &[&["link-url", "PROJ-1"], args].concat(), &expected, &format!("Web link: - -> {shown}\n"));
+    };
+    let page = "https://wiki.example.com/pages/viewpage.action?pageId=123456";
+    link("page", &[page, "--title", "Deploy guide"], page, "Deploy guide", &format!("Deploy guide <{page}>"));
+    // Jira wants a title.
+    link("no-title", &[page], page, page, &format!("<{page}>"));
+    let encoded = "https://wiki.example.com/display/DEV/%EB%B0%B0%ED%8F%AC";
+    link("korean", &["https://wiki.example.com/display/DEV/배포"], encoded, encoded, &format!("<{encoded}>"));
+}
+
+/// Jira would make another link to the same page.
+#[test]
+fn a_web_page_is_linked_once() {
+    let url = "https://ci.example.com/job/77";
+    for options in [&[][..], &["--title", "Build 77"]] {
+        for grade in ["preview", "write"] {
+            let server = server();
+            let out = call("page-there", &server, &[&[grade, "link-url", "PROJ-1", url], options].concat());
+            done(&out);
+            let known = format!("which has this link already: Build 77 <{url}>");
+            let browse = format!("{}/browse/PROJ-1 (server lab)", server.url);
+            assert_eq!(out.stdout, format!("No change of issue PROJ-1 Login fails, {known}\n{browse}\n"));
+            assert_eq!(changes(&server), []);
+        }
+    }
+    let words = ["has a link to it already", "Build 77 <https://ci.example.com/job/77>", "issue unlink-url"];
+    refused("other-title", &["link-url", "PROJ-1", url, "--title", "Build"], 2, &words);
+}
+
+#[test]
+fn what_is_no_web_page_is_not_linked() {
+    for url in ["javascript:alert(1)", "wiki.example.com/x", "file:///etc/passwd", "PROJ-2"] {
+        refused("no-page", &["link-url", "PROJ-1", url], 2, &[url, "http://"]);
+    }
+    refused("no-page", &["link-url", "PROJ-9", "https://ci.example.com"], 4, &["issue PROJ-9"]);
+}
+
+#[test]
+fn a_web_page_is_unlinked_without_allow_delete() {
+    let gone = |id: &str| format!("DELETE /rest/api/2/issue/PROJ-1/remotelink/{id}");
+    let url = "https://ci.example.com/job/77";
+    let lines = format!("Web link: Build 77 <{url}> -> -\nWeb link: <{url}> -> -\n");
+    let expected = [gone("601"), gone("602")];
+    let expected: Vec<_> = expected.iter().map(|line| (line.as_str(), Value::Null)).collect();
+    changed("unlink-page", &["unlink-url", "PROJ-1", url], &expected, &lines);
+    let url = "https://wiki.example.com/pages/viewpage.action?pageId=5";
+    let line = format!("Web link: mentioned in Page <{url}> -> -\n");
+    changed("unlink-mention", &["unlink-url", "PROJ-1", url], &[(&gone("603"), Value::Null)], &line);
+
+    let words =
+        ["issue PROJ-1", "no link to https://x.example.com/", "Build 77 <https://ci", "mentioned in Page <https"];
+    refused("no-page-link", &["unlink-url", "PROJ-1", "https://x.example.com"], 2, &words);
+    let words = ["issue PROJ-2", "it has no links to web pages"];
+    refused("no-page-links", &["unlink-url", "PROJ-2", "https://x.example.com"], 2, &words);
 }

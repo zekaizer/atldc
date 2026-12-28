@@ -232,6 +232,12 @@ pub fn run<'a>(
             let (key, other) = (jira::key(issue)?, jira::key(other)?);
             printer.steps(&[links::unlink(connected()?, &key, relation, &other)?])
         }
+        Change::Issue(ChangeIssue::LinkUrl { issue, url, title, .. }) => {
+            printer.steps(&[links::link_url(connected()?, &jira::key(issue)?, url, title.as_deref())?])
+        }
+        Change::Issue(ChangeIssue::UnlinkUrl { issue, url, .. }) => {
+            printer.steps(&[links::unlink_url(connected()?, &jira::key(issue)?, url)?])
+        }
         Change::Issue(ChangeIssue::Delete { issue, body_hash, .. }) => {
             let key = jira::key(issue)?;
             let (found, old) = jira::old_issue(connected()?, &key)?;

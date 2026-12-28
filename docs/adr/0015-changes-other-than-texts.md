@@ -40,6 +40,13 @@ each. An answer that says the same with the issues of a link the other way round
 
 In both, all five calls that were to empty a field left out the `=` of `--set Assignee=`.
 
+Two shapes for a link to a web page were compared in the same way, with ten tasks:
+
+| Shape | Correct | Gave the page its title, which it had seen |
+|---|---|---|
+| `issue link-url <ISSUE> <URL>` | 50 of 50 | 5 of 5 |
+| `issue link <ISSUE> <URL>`, beside `issue link <ISSUE> <RELATION> <ISSUE>` | 49 of 50 | 3 of 5 |
+
 Measured with Jira 9.12 and Confluence 7.19 and 9.2:
 
 - A status is no field. It changes by a transition, and which ones there are depends on the present status.
@@ -54,6 +61,8 @@ Measured with Jira 9.12 and Confluence 7.19 and 9.2:
   with those that it had.
 - Jira answers 201 to a request for a link that is there already, and makes nothing. The same link the other way round
   is a second one.
+- Jira has the links to web pages in an answer of their own. It wants a title for each, and makes a second link if there
+  is one to the same page.
 - Confluence moves no page to another space by REST, and answers an attempt with a 500 that gives no reason. The same
   goes for a page that is to be below itself.
 - Confluence keeps the body of a page if a change of the title or parent has none.
@@ -74,7 +83,9 @@ Measured with Jira 9.12 and Confluence 7.19 and 9.2:
 3. **`issue transition --to` takes the name of the new status**, or of the transition. `read issue show` lists what is
    possible.
 4. **`issue link` and `issue unlink` read as a sentence**: `PROJ-1 "is blocked by" PROJ-2`. A link that is there already
-   is no change, and atldc says so.
+   is no change, and atldc says so. `issue link-url` and `issue unlink-url` do the same for web pages, such as those of
+   Confluence. Without `--title` the link shows the URL: to ask Confluence for the title of a page takes another token.
+   `read issue show` gives these links as a field, also with `--json`, where it is `remotelink`.
 5. **A value that the server does not know is refused with those that it has**: fields, options, statuses, relations and
    users. There are no commands that only list them.
 6. **`page rename`, `page move` and `page label`** change the title, the parent and the labels, and never the body.

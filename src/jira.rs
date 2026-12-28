@@ -140,6 +140,10 @@ pub fn web_links(client: &Client<'_>, key: &str) -> Result<Value, Failure> {
     client.any(&["rest", "api", "2", "issue", key, WEB_LINKS], &[])
 }
 
+pub fn web_links_url(base: &Url, key: &str) -> Url {
+    below(&issue_url(base, key), &[WEB_LINKS])
+}
+
 /// Shown elsewhere in the text, or of no use in it.
 const APART: [&str; 13] = [
     "summary",

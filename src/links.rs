@@ -1,9 +1,10 @@
-//! The links of an issue to other issues.
+//! The links of an issue to other issues and to web pages.
 
 use serde_json::{Value, json};
+use url::Url;
 
 use crate::change::Steps;
-use crate::http::{Client, Failure, Request};
+use crate::http::{Client, Failure, Request, below};
 use crate::jira::{self, or_dash, plain, text};
 
 /// Links the issue `key` to `other`, as in `PROJ-1 blocks PROJ-2`.
@@ -73,6 +74,52 @@ pub fn unlink(client: &Client<'_>, key: &str, relation: &str, other: &str) -> Re
         return Err(Failure::refused(format!("{name} has no link {relation:?} {other}; {all}")));
     }
     Ok(Steps { name, url: client.url(&["browse", &text(&issue["key"])]), steps })
+}
+
+/// Links the issue `key` to the web page `page`. The link shows `title`, or the URL without one.
+pub fn link_url(client: &Client<'_>, key: &str, page: &Url, title: Option<&str>) -> Result<Steps, Failure> {
+    let issue = with_links(client, key)?;
+    let (key, name) = (text(&issue["key"]), jira::name(&issue));
+    let url = client.url(&["browse", &key]);
+    // Jira would make another link to the same page.
+    let all = jira::web_links(client, &key)?;
+    let known: Vec<_> = to_page(&all, page).collect();
+    if let Some(known) = known.iter().find(|link| title.is_none_or(|title| link["object"]["title"] == title)) {
+        let name = format!("{name}, which has this link already: {}", or_dash(known));
+        return Ok(Steps { name, url, steps: Vec::new() });
+    }
+    if let Some(other) = known.first() {
+        let advice = "remove that with issue unlink-url to give it another title";
+        return Err(Failure::refused(format!("{name} has a link to it already: {}; {advice}", or_dash(other))));
+    }
+    let link = json!({"object": {"url": page.as_str(), "title": title.unwrap_or(page.as_str())}});
+    let line = format!("Web link: - -> {}\n", or_dash(&link));
+    let request = Request::act(jira::web_links_url(client.base, &key), link, |made| !made["id"].is_null());
+    Ok(Steps { name, url, steps: vec![(line, request)] })
+}
+
+/// Removes the links of the issue `key` to the web page `page`.
+pub fn unlink_url(client: &Client<'_>, key: &str, page: &Url) -> Result<Steps, Failure> {
+    let issue = with_links(client, key)?;
+    let (key, name) = (text(&issue["key"]), jira::name(&issue));
+    let all = jira::web_links(client, &key)?;
+    let steps: Vec<_> = to_page(&all, page)
+        .map(|link| {
+            let url = below(&jira::web_links_url(client.base, &key), &[&or_dash(&link["id"])]);
+            (format!("Web link: {} -> -\n", or_dash(link)), Request::delete(url))
+        })
+        .collect();
+    if steps.is_empty() {
+        let all = plain(&all).map_or("it has no links to web pages".to_owned(), |all| format!("it has: {all}"));
+        return Err(Failure::refused(format!("{name} has no link to {page}; {all}")));
+    }
+    Ok(Steps { name, url: client.url(&["browse", &key]), steps })
+}
+
+fn to_page<'a>(links: &'a Value, page: &'a Url) -> impl Iterator<Item = &'a Value> {
+    let is_to =
+        |link: &&Value| link["object"]["url"].as_str().and_then(|url| Url::parse(url).ok()).as_ref() == Some(page);
+    links.as_array().into_iter().flatten().filter(is_to)
 }
 
 /// The issue `key` with its links, and what a link shows of it.

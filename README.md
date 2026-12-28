@@ -251,6 +251,12 @@ A link between two issues reads as a sentence, and `unlink` takes the same one:
 atldc write issue link PROJ-1 "is blocked by" PROJ-2
 ```
 
+`link-url` and `unlink-url` do the same for a web page, such as one of Confluence:
+
+```bash
+atldc write issue link-url PROJ-1 "https://wiki.example.com/pages/viewpage.action?pageId=123456" --title "Deploy guide"
+```
+
 A project can need fields that `issue create` has no option for. This lists them, and `--fields-file` takes
 their values as a JSON object:
 

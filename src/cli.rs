@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
+use url::Url;
 
 use crate::fields::Entry;
 use crate::parts::Part;
@@ -70,6 +71,10 @@ Commands:
   atldc <preview|write> issue unlink <ISSUE> <RELATION> <ISSUE>
   atldc <preview|write> issue attach <ISSUE> <FILE>...
                                      Attach files as they are
+  atldc <preview|write> issue link-url <ISSUE> <URL> [--title <TEXT>]
+                                     Link it to a web page, such as one of Confluence. The link shows TEXT, or the URL if
+                                     there is none
+  atldc <preview|write> issue unlink-url <ISSUE> <URL>
   atldc <preview|write> issue delete <ISSUE> --body-hash <HASH>
                                      With its comments and attachments, for good
   atldc <preview|write> issue delete-comment <ISSUE> <COMMENT> --body-hash <HASH>
@@ -494,6 +499,29 @@ pub enum ChangeIssue {
         #[command(flatten)]
         common: Common,
     },
+    /// Link an issue to a web page, such as one of Confluence
+    LinkUrl {
+        /// Issue key or URL
+        issue: String,
+        /// The URL of the web page
+        #[arg(value_parser = web_url)]
+        url: Url,
+        /// What the link shows; the URL if not given
+        #[arg(long, value_name = "TEXT")]
+        title: Option<String>,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Remove the link from an issue to a web page
+    UnlinkUrl {
+        /// Issue key or URL
+        issue: String,
+        /// The URL of the web page
+        #[arg(value_parser = web_url)]
+        url: Url,
+        #[command(flatten)]
+        common: Common,
+    },
     /// Delete an issue with its comments and attachments, for good
     Delete {
         /// Issue key or URL
@@ -771,6 +799,11 @@ fn label(text: &str) -> Result<String, &'static str> {
     Ok(label.to_lowercase())
 }
 
+fn web_url(text: &str) -> Result<Url, &'static str> {
+    let url = Url::parse(text).ok().filter(|url| matches!(url.scheme(), "http" | "https"));
+    url.ok_or("give the whole URL of a web page, with http:// or https://")
+}
+
 impl Cli {
     pub fn call(&self) -> Call {
         let (writes, (deletes, (product, target, common)), more) = match &self.grade {
@@ -839,6 +872,8 @@ impl Change {
                 | ChangeIssue::Attach { issue, common, .. }
                 | ChangeIssue::Link { issue, common, .. }
                 | ChangeIssue::Unlink { issue, common, .. }
+                | ChangeIssue::LinkUrl { issue, common, .. }
+                | ChangeIssue::UnlinkUrl { issue, common, .. }
                 | ChangeIssue::UpdateComment { issue, common, .. },
             ) => (false, (Product::Jira, Some(issue), common)),
             Change::Issue(
@@ -892,7 +927,7 @@ mod tests {
     fn help_lists_every_command_with_its_options() {
         let mut all = Vec::new();
         leaves(&Cli::command(), "atldc", &mut all);
-        assert_eq!(all.len(), 69);
+        assert_eq!(all.len(), 73);
         for (path, command) in all {
             let shown = path
                 .replace("atldc preview ", "atldc <preview|write> ")
