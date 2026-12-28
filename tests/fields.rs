@@ -106,6 +106,15 @@ fn issue_without_sprint() -> Value {
     issue
 }
 
+/// An issue in an epic, whose edit screen has neither the sprint nor the epic.
+fn issue_without_epic() -> Value {
+    let mut issue = issue_without_sprint();
+    issue["key"] = json!("PROJ-6");
+    issue["fields"]["customfield_5"] = json!("PROJ-8");
+    issue["editmeta"]["fields"].as_object_mut().expect("fields").remove("customfield_5");
+    issue
+}
+
 fn sub_task() -> Value {
     let mut issue = issue();
     issue["key"] = json!("PROJ-7");
@@ -168,6 +177,7 @@ fn answer(line: &str) -> Reply {
         line if line.starts_with("GET /rest/api/2/user/search?") => ok(json!([])),
         line if line.starts_with("GET /rest/api/2/issue/PROJ-1?") => ok(issue()),
         line if line.starts_with("GET /rest/api/2/issue/PROJ-5?") => ok(issue_without_sprint()),
+        line if line.starts_with("GET /rest/api/2/issue/PROJ-6?") => ok(issue_without_epic()),
         line if line.starts_with("GET /rest/api/2/issue/PROJ-7?") => ok(sub_task()),
         "GET /rest/api/2/issue/PROJ-9?fields=summary" | "GET /rest/api/2/issue/proj-9?fields=summary" => {
             ok(json!({"id": "109", "key": "PROJ-9", "fields": {"summary": "Release"}}))
@@ -184,8 +194,11 @@ fn answer(line: &str) -> Reply {
         | "POST /rest/api/2/issue/PROJ-5/transitions"
         | "PUT /rest/api/2/issue/PROJ-1"
         | "PUT /rest/api/2/issue/PROJ-5"
+        | "PUT /rest/api/2/issue/PROJ-6"
         | "POST /rest/agile/1.0/sprint/7/issue"
         | "POST /rest/agile/1.0/backlog/issue"
+        | "POST /rest/agile/1.0/epic/PROJ-9/issue"
+        | "POST /rest/agile/1.0/epic/none/issue"
         | "PUT /rest/agile/1.0/issue/rank" => done_without_a_word(),
         _ => status(404, json!({"errorMessages": ["Issue Does Not Exist"], "errors": {}})),
     }
@@ -324,6 +337,8 @@ fn an_issue_that_cannot_be_edited_says_so() {
     let words = "issue PROJ-1 takes no field \"Summary\", as this token cannot edit it: that depends on the rights of the \
                  user and on the status of the issue; it takes only: Sprint, Watchers\n";
     refused_by(&server(), "PROJ-1", "no-edit", &["--set", "Summary=x"], &[words]);
+    // The API of the boards wants the right to edit for an epic.
+    refused_by(&server(), "PROJ-1", "no-edit-epic", &["--set", "Epic Link=PROJ-9"], &["this token cannot edit it"]);
     let of_server = server();
     done(&edit("no-edit-but", &of_server, "write", &["--set", "Sprint=7", "--add", "Watchers=lee"]));
     let lines: Vec<_> = changes_of(&of_server).into_iter().map(|(line, _)| line).collect();
@@ -829,6 +844,66 @@ fn a_sprint_that_is_not_on_the_edit_screen_goes_by_the_board() {
     });
     let out = edit_of("PROJ-5", "board-fails", &server, "write", &["--set", "Sprint=7", "--set", "Priority=High"]);
     failed(&out, 4, &["changed: Priority: Low -> High; not changed: Sprint: - -> Sprint 2 (FUTURE)"]);
+}
+
+/// As with the sprint.
+#[test]
+fn an_epic_that_is_not_on_the_edit_screen_goes_by_the_board() {
+    let post = |place: &str| (format!("POST /rest/agile/1.0/{place}/issue"), json!({"issues": ["PROJ-6"]}));
+    let put = |key: &str, fields: Value| (format!("PUT /rest/api/2/issue/{key}"), json!({"fields": fields}));
+    let high = json!({"priority": {"id": "1"}});
+    let both = json!({"priority": {"id": "1"}, "customfield_5": "PROJ-9"});
+    let cases = [
+        (&["PROJ-6"][..], &["Epic Link=PROJ-9"][..], vec![post("epic/PROJ-9")], "\nEpic Link: PROJ-8 -> PROJ-9\n"),
+        (&["PROJ-6"], &["Epic Link="], vec![post("epic/none")], "\nEpic Link: PROJ-8 -> -\n"),
+        (
+            &["PROJ-6"],
+            &["Sprint=7", "Epic Link=PROJ-9", "Priority=High"],
+            vec![put("PROJ-6", high.clone()), post("epic/PROJ-9"), post("sprint/7")],
+            "\nPriority: Low -> High\nEpic Link: PROJ-8 -> PROJ-9\nSprint: - -> Sprint 2 (FUTURE)\n",
+        ),
+        // Only one of these issues has it on its screen.
+        (
+            &["PROJ-1", "PROJ-6"],
+            &["Epic Link=PROJ-9", "Priority=High"],
+            vec![put("PROJ-1", both), put("PROJ-6", high), post("epic/PROJ-9")],
+            "\nPriority: Low -> High\nEpic Link: PROJ-8 -> PROJ-9\n",
+        ),
+    ];
+    let edit = |name: &str, server: &Server, grade: &str, keys: &[&str], options: &[&str]| {
+        let options: Vec<_> = options.iter().flat_map(|option| ["--set", *option]).collect();
+        run(name, &lab(server), &[&[grade, "issue", "edit"], keys, &options].concat())
+    };
+    for (at, (keys, options, sent, shown)) in cases.into_iter().enumerate() {
+        for grade in ["preview", "write"] {
+            let server = server();
+            let out = edit(&format!("board-epic-{at}"), &server, grade, keys, options);
+            done(&out);
+            assert!(out.stdout.ends_with(shown), "{}", out.stdout);
+            assert_eq!(changes_of(&server), if grade == "write" { sent.clone() } else { vec![] });
+        }
+    }
+
+    let refusing = Server::by_line(|line, _| match line {
+        "POST /rest/agile/1.0/epic/PROJ-9/issue" => status(400, json!({"errorMessages": ["No"], "errors": {}})),
+        line => answer(line),
+    });
+    let options = ["Priority=High", "Epic Link=PROJ-9", "Sprint=7"];
+    let out = edit("board-epic-fails", &refusing, "write", &["PROJ-1", "PROJ-6"], &options);
+    let changed = "; changed: issue PROJ-1 Login fails (Priority: Low -> High, Epic Link: - -> PROJ-9, Sprint: ";
+    let left = ", issue PROJ-6 Login fails (Priority: Low -> High); not changed: \
+                issue PROJ-6 Login fails (Epic Link: PROJ-8 -> PROJ-9), \
+                issue PROJ-6 Login fails (Sprint: - -> Sprint 2 (FUTURE))\n";
+    failed(&out, 1, &["answered 400: No", changed, left]);
+
+    refused_of("PROJ-6", "board-epic-none", &["--set", "Epic Link=PROJ-2"], &["Epic Link: PROJ-2 is no epic"]);
+    let sub_task = Server::by_line(|line, _| {
+        let mut issue = sub_task();
+        issue["editmeta"]["fields"].as_object_mut().expect("fields").remove("customfield_5");
+        if line.starts_with("GET /rest/api/2/issue/PROJ-7?") { ok(issue) } else { answer(line) }
+    });
+    let words = "PROJ-7 is a sub-task and has the Epic Link of its parent PROJ-1\n";
+    refused_by(&sub_task, "PROJ-7", "board-epic-sub", &["--set", "Epic Link=PROJ-9"], &[words]);
 }
 
 /// Jira itself answers with `gh.epic.error.not.found` only.

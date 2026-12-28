@@ -791,10 +791,15 @@ pub fn update(base: &Url, key: &str, description: &str) -> Request {
     Request::put(issue_url(base, key), json!({"fields": {"description": description}}))
 }
 
-/// Moves the issue `key` to a sprint, or to the backlog for null. `key` must be as the server gives it.
-pub fn to_sprint(base: &Url, key: &str, sprint: &Value) -> Request {
-    let sprint = if sprint.is_null() { None } else { Some(sprint.to_string()) };
-    let place = sprint.as_ref().map_or(vec!["backlog"], |id| vec!["sprint", id]);
+/// Moves the issue `key` to the sprint or the epic `place`. With null it goes to the backlog, or out of its epic. `key` must
+/// be as the server gives it.
+pub fn by_board(base: &Url, key: &str, is_epic: bool, place: &Value) -> Request {
+    let place = plain(place);
+    let place = match (is_epic, &place) {
+        (true, epic) => vec!["epic", epic.as_deref().unwrap_or("none")],
+        (false, Some(sprint)) => vec!["sprint", sprint],
+        (false, None) => vec!["backlog"],
+    };
     let url = below(base, &[&["rest", "agile", "1.0"], &place[..], &["issue"]].concat());
     Request::act(url, json!({"issues": [key]}), Value::is_null)
 }

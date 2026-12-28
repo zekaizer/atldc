@@ -154,13 +154,14 @@ pub fn edit(client: &Client<'_>, boards: &Boards, key: &str, entries: &Entries) 
         // An issue has only their number.
         issue["fields"][WATCHERS] = jira::watchers(client, &text(&issue["key"]))?;
     }
-    // A board can have issues whose edit screen has no sprint. The API of the boards takes it for them.
+    // A board can have issues whose edit screen has no sprint or no epic. The API of the boards takes these for them, the
+    // epic only with the right to edit the issue, without which Jira gives no fields.
+    let can_edit = issue["editmeta"]["fields"].as_object().is_some_and(|fields| !fields.is_empty());
     let kinds = issue["schema"].as_object().into_iter().flatten();
-    let sprint = kinds.filter(|(_, kind)| kind["custom"] == SPRINT).map(|(id, _)| id.as_str());
-    let by_board = sprint.into_iter().find(|id| fields[id].is_null()).unwrap_or_default();
-    if !by_board.is_empty() {
-        let (name, schema) = (&issue["names"][by_board], &issue["schema"][by_board]);
-        fields[by_board] = json!({"name": name, "schema": schema, "operations": ["set"]});
+    let by_board = kinds.filter(|(_, kind)| kind["custom"] == SPRINT || kind["custom"] == EPIC && can_edit);
+    let by_board: Vec<_> = by_board.map(|(id, _)| id.as_str()).filter(|id| fields[id].is_null()).collect();
+    for id in &by_board {
+        fields[id] = json!({"name": issue["names"][id], "schema": issue["schema"][id], "operations": ["set"]});
     }
     let (project, place) = (project_of(&issue), format!("issue {key}"));
     let form = Form { client, boards, project: &project, place, issue: &issue, fields: &fields, options: &[] };
@@ -168,10 +169,13 @@ pub fn edit(client: &Client<'_>, boards: &Boards, key: &str, entries: &Entries) 
     let watchers: Vec<_> = changes.extract_if(.., |change| change.id == WATCHERS).collect();
     let watchers = watchers.into_iter().flat_map(|change| form.watch(change));
     let mut filled = form.fill(changes);
-    let sprint = filled.fields.remove(by_board).map(|sprint| {
-        let request = jira::to_sprint(client.base, &text(&issue["key"]), &sprint);
-        (filled.take_lines(|id| id == by_board), request)
+    let by_board = by_board.into_iter().filter_map(|id| {
+        let place = filled.fields.remove(id)?;
+        let is_epic = issue["schema"][id]["custom"] == EPIC;
+        let request = jira::by_board(client.base, &text(&issue["key"]), is_epic, &place);
+        Some((filled.take_lines(|known| known == id), request))
     });
+    let by_board: Vec<_> = by_board.collect();
     let lines = filled.take_lines(|_| true);
     let put = (!lines.is_empty()).then(|| {
         let url = jira::issue_url(client.base, key);
@@ -180,7 +184,7 @@ pub fn edit(client: &Client<'_>, boards: &Boards, key: &str, entries: &Entries) 
     Ok(Steps {
         name: jira::name(&issue),
         url: client.url(&["browse", key]),
-        steps: put.into_iter().chain(sprint).chain(watchers).collect(),
+        steps: put.into_iter().chain(by_board).chain(watchers).collect(),
     })
 }
 

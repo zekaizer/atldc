@@ -57,6 +57,8 @@ Measured with Jira 9.12 and Confluence 7.19 and 9.2:
 - The field for the sprint takes a number, and only if the edit screen of the project has it. The screen lacks it if the
   project was made without a board. The API of the boards takes a sprint for every issue but a sub-task, which it leaves as
   it is with a 204.
+- The field for the epic works only if the edit screen has it too. The API of the boards takes an epic without that, and
+  answers 400 for a sub-task. Its documentation wants the right to edit the issue.
 - Two sprints can have the same name, and one sprint can be on several boards. A closed sprint takes no issue, and stays
   with those that it had.
 - Jira answers 201 to a request for a link that is there already, and makes nothing. The same link the other way round
@@ -169,7 +171,8 @@ Measured with Jira 9.12 and Confluence 7.19 and 9.2:
 12. **`issue log-work` takes a time with units only, and a start with its time zone.** Its comment can have no images.
     Its `preview` shows what is sent, as that of a comment does. `read issue worklog` lists what is logged.
 13. **A sprint is given by its name**, which has to be one of the active and future sprints on the boards of the project,
-    or by its id. If the edit screen lacks the sprint, the API of the boards gets it in a request of its own.
+    or by its id. If the edit screen lacks the sprint or the epic, the API of the boards gets it in a request of its
+    own.
 14. **`issue edit` and `issue transition` take several issues.** atldc reads all of them before the first change, and
     changes none if one cannot be changed. The refusal has the reason for each. Each issue is a request of its own, and
     after a failure atldc says which ones were changed. All issues of a call are on one server.
