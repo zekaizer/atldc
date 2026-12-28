@@ -231,7 +231,8 @@ impl<'a> Client<'a> {
         })
     }
 
-    /// Repeats a request that is answered with 429, which says that the server did not process it.
+    /// Repeats a request that is answered with 429, which says that the server did not process it. If the answer does not
+    /// say how long to wait, each wait is twice the one before.
     fn patiently(&self, send: impl Fn() -> Result<Response<Body>, Failure>) -> Result<Response<Body>, Failure> {
         let mut attempt = 1;
         loop {
@@ -239,7 +240,8 @@ impl<'a> Client<'a> {
             if response.status() != 429 {
                 return Ok(response);
             }
-            let wait = header(&response, "Retry-After").and_then(|value| value.parse().ok()).unwrap_or(1);
+            let wait =
+                header(&response, "Retry-After").and_then(|value| value.parse().ok()).unwrap_or(1 << (attempt - 1));
             if attempt == ATTEMPTS || wait > LONGEST_WAIT {
                 let message = format!("rate limit of server {}; try again in {wait} seconds", self.server);
                 return Err(Failure::new(Failure::RATE_LIMIT, message));

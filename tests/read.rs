@@ -7,7 +7,8 @@ use std::fs;
 use std::io::Read;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use serde_json::{Value, json};
 
@@ -720,6 +721,20 @@ fn a_rate_limit_is_waited_out_a_few_times() {
         failed(&run("retry", &lab(&server), &["read", "issue", "show", "PROJ-1"]), 5, &[wait]);
         assert_eq!(server.lines().len(), 1);
     }
+}
+
+#[test]
+fn a_rate_limit_without_a_time_is_waited_out_longer_each_time() {
+    let times = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&times);
+    let server = Server::start(move |_, _| {
+        seen.lock().expect("times").push(Instant::now());
+        status(429, json!({"message": "Rate limit exceeded"}))
+    });
+    failed(&run("retry-longer", &lab(&server), &["read", "issue", "show", "PROJ-1"]), 5, &["try again in 4 seconds"]);
+    let times = times.lock().expect("times");
+    let waits: Vec<_> = times.windows(2).map(|pair| (pair[1] - pair[0]).as_secs()).collect();
+    assert_eq!(waits, [1, 2]);
 }
 
 #[test]
