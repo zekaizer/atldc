@@ -706,12 +706,7 @@ impl Writer<'_, '_> {
                 self.table(parts, element);
             }
             BlockKind::Group => {
-                let (around, in_code) = (self.around.len(), self.in_code);
-                self.around.extend(self.styles(element));
-                self.in_code |= has_code(&element.name);
-                self.add(parts, children);
-                self.in_code = in_code;
-                self.around.truncate(around);
+                self.inside(element, |writer| writer.add(parts, children));
                 match &mut parts[start..] {
                     // Without its only block the element is nothing. The cells of a layout stay.
                     [part] if part.origin.places.len() == 1 && !element.name.starts_with("ac:layout") => {
@@ -723,6 +718,16 @@ impl Writer<'_, '_> {
                 }
             }
         }
+    }
+
+    /// Runs `write` with the format of `element` around the blocks.
+    fn inside(&mut self, element: &Element, write: impl FnOnce(&mut Self)) {
+        let (around, in_code) = (self.around.len(), self.in_code);
+        self.around.extend(self.styles(element));
+        self.in_code |= has_code(&element.name);
+        write(self);
+        self.in_code = in_code;
+        self.around.truncate(around);
     }
 
     /// Makes one of what is from one element, and takes what is lost.
@@ -751,15 +756,11 @@ impl Writer<'_, '_> {
             };
             match element.block_kind() {
                 BlockKind::Group if element.macro_name().is_none() => {
-                    let (styles, around, in_code) = (self.styles(element), self.around.len(), self.in_code);
+                    let styles = self.styles(element);
                     self.note(element);
                     line.apart();
                     styles.iter().for_each(|style| line.start(*style));
-                    self.around.extend(&styles);
-                    self.in_code |= has_code(&element.name);
-                    self.heading(parts, line, level, &element.children);
-                    self.in_code = in_code;
-                    self.around.truncate(around);
+                    self.inside(element, |writer| writer.heading(parts, line, level, &element.children));
                     styles.iter().for_each(|_| line.end());
                     line.apart();
                 }
