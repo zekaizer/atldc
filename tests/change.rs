@@ -563,6 +563,33 @@ fn an_image_is_unused_only_if_no_text_has_it() {
     assert_eq!(changes(&server), [""; 0]);
 }
 
+/// An issue comes with its first 20 work logs only.
+#[test]
+fn an_image_in_a_later_work_log_is_used() {
+    let (command, named, _) = UNUSED[1];
+    let server = |logs: Value| {
+        Server::by_line(move |line, _| {
+            if line.starts_with("GET /rest/api/2/issue/PROJ-1/worklog") {
+                return status(200, logs.clone());
+            }
+            let reply = drawn().answer(line);
+            let body = String::from_utf8(reply.body).expect("UTF-8");
+            let few = "\"worklog\":{\"total\":21,\"worklogs\":[]},\"summary\":";
+            Reply { body: body.replace("\"summary\":", few).into(), ..reply }
+        })
+    };
+    let shown = json!({"comment": "!그림-0000000000000004.png! !old-0000000000000006.drawio.svg!"});
+    let all = server(json!({"total": 1, "worklogs": [shown]}));
+    let out = clean("logged", &all, "write", command, &[]);
+    done(&out);
+    assert_eq!(out.stdout, format!("No unused images of {named} (server lab)\n"));
+    assert_eq!(changes(&all), [""; 0]);
+
+    let some = server(json!({"total": 2, "worklogs": [shown]}));
+    failed(&clean("logged", &some, "write", command, &[]), 1, &["1 of 2 work logs", "nothing was changed"]);
+    assert_eq!(changes(&some), [""; 0]);
+}
+
 #[test]
 fn nothing_is_asked_for_twice() {
     let body = file("once", format!("One\n\n{SVG}\n"));

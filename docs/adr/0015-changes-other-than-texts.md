@@ -108,5 +108,4 @@ Measured with Jira 9.12 and Confluence 7.19 and 9.2:
   or a plain text. For `issue create`, `--fields-file` has it.
 - **An option for each field, such as `--assignee`.** Every Jira has its own fields.
 - **A command that lists users.** Who is asked for by a part of the name comes with the refusal.
-- **Images in the comment of logged work.** `delete-unused-images` would take one for unused if the issue does not have
-  that work log.
+- **Images in the comment of logged work.** Such a comment is a line about the time. A comment on the issue takes them.

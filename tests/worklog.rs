@@ -140,7 +140,6 @@ fn a_preview_of_logged_work_sends_nothing() {
     assert!(server.lines().is_empty());
 }
 
-/// `delete-unused-images` would delete them: an issue has its first 20 work logs only.
 #[test]
 fn a_comment_with_an_image_is_refused() {
     let server = server();

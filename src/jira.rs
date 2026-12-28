@@ -5,11 +5,11 @@ use serde_json::{Map, Value, json};
 use url::Url;
 
 use crate::change::{self, Attachment, Contents, Old};
-use crate::fields;
 use crate::http::{Client, Failure, Request, below};
 use crate::parts::{Long, cut};
 use crate::save::{self, Text};
 use crate::theme;
+use crate::{fields, worklog};
 
 /// The key in `target`, which is a key or the URL of an issue.
 pub fn key(target: &str) -> Result<String, Failure> {
@@ -595,16 +595,19 @@ pub fn goes_with(issue: &Value) -> String {
 }
 
 /// The attachments of the issue and all its texts.
-pub fn contents(base: &Url, issue: &Value) -> Result<Contents, Failure> {
+pub fn contents(client: &Client<'_>, issue: &Value) -> Result<Contents, Failure> {
+    let incomplete = |given: usize, total: u64, what: &str| {
+        let problem = format!("the server gave {given} of {total} {what} of the issue");
+        let message = format!("{problem}, so it is not known which images are unused; nothing was changed");
+        Failure::new(Failure::OTHER, message)
+    };
     let (shown, total) = comments(issue);
     if (shown.len() as u64) < total {
-        let problem = format!("the server gave {} of {total} comments of the issue", shown.len());
-        let message = format!("{problem}, so it is not known which images are unused; nothing was changed");
-        return Err(Failure::new(Failure::OTHER, message));
+        return Err(incomplete(shown.len(), total, "comments"));
     }
     let attachment = |attachment: &Value| {
         let id = attachment["id"].as_str()?;
-        Some(Attachment { url: attachment_url(base, id), name: attachment["filename"].as_str()?.to_owned() })
+        Some(Attachment { url: attachment_url(client.base, id), name: attachment["filename"].as_str()?.to_owned() })
     };
     let mut texts: Vec<_> = shown.iter().map(|comment| wiki_of(comment).to_owned()).collect();
     texts.push(description(issue).to_owned());
@@ -612,6 +615,16 @@ pub fn contents(base: &Url, issue: &Value) -> Result<Contents, Failure> {
     let mut others = issue["fields"].clone();
     for id in ["attachment", "comment", "description"] {
         others[id].take();
+    }
+    // An issue has its first 20 work logs only.
+    let logs = |found: &Value| (found["worklogs"].as_array().map_or(0, Vec::len), found["total"].as_u64().unwrap_or(0));
+    let (given, total) = logs(&others["worklog"]);
+    if (given as u64) < total {
+        others["worklog"] = worklog::get(client, &text(&issue["key"]))?;
+        let (given, total) = logs(&others["worklog"]);
+        if (given as u64) < total {
+            return Err(incomplete(given, total, "work logs"));
+        }
     }
     texts.push(others.to_string());
     Ok(Contents { attachments: attachments(issue).iter().filter_map(attachment).collect(), texts })

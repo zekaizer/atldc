@@ -113,7 +113,7 @@ pub fn run<'a>(
             replace,
             request,
             body,
-            || jira::contents(base, found),
+            || jira::contents(connected()?, found),
             |client| attach_missing(client, &jira::attachments_url(base, key), &jira::missing(found, &body.images)),
         )
     };
@@ -167,7 +167,6 @@ pub fn run<'a>(
             let body = body_file.as_ref().map(|file| read(file, to_wiki)).transpose()?;
             let comment = body.as_ref().map_or(String::new(), |body| shown("Comment", WIKI, body));
             let body = body.unwrap_or_default();
-            // An issue has its first 20 work logs only, so delete-unused-images would delete an image of the others.
             if !body.images.is_empty() {
                 let message = "the comment of logged work can have no images or diagrams; add them with issue comment";
                 return Err(Failure::refused(message.to_owned()));
@@ -214,7 +213,7 @@ pub fn run<'a>(
         Change::Issue(ChangeIssue::DeleteComment { issue, comment, body_hash, .. }) => {
             let key = jira::key(issue)?;
             let (found, old) = jira::old_comment(connected()?, &key, comment)?;
-            let contents = || jira::contents(base, &found);
+            let contents = || jira::contents(connected()?, &found);
             printer.delete(&old, body_hash, jira::comment_url(base, &key, comment), FOR_GOOD, contents)
         }
         Change::Issue(ChangeIssue::DeleteAttachment { issue, name, .. }) => {
@@ -224,7 +223,7 @@ pub fn run<'a>(
         Change::Issue(ChangeIssue::DeleteUnusedImages { issue, .. }) => {
             let key = jira::key(issue)?;
             let (found, old) = jira::old_issue(connected()?, &key)?;
-            let unused = jira::contents(base, &found)?.unused();
+            let unused = jira::contents(connected()?, &found)?.unused();
             printer.delete_images(&old.name, "Nothing can bring them back.", &unused)
         }
         Change::Page(ChangePage::Create { space, title, parent, body, .. }) => {
