@@ -27,6 +27,8 @@ pub struct Failure {
     pub message: String,
     /// The request was a change, and the server may have carried it out.
     pub unsure: bool,
+    /// What the server answered with, if that is the failure.
+    pub status: Option<u16>,
 }
 
 impl Failure {
@@ -38,7 +40,7 @@ impl Failure {
     pub const RATE_LIMIT: u8 = 5;
 
     pub fn new(code: u8, message: String) -> Self {
-        Self { code, message, unsure: false }
+        Self { code, message, unsure: false, status: None }
     }
 
     pub fn refused(message: String) -> Self {
@@ -170,6 +172,11 @@ impl<'a> Client<'a> {
             body.to_string().as_bytes(),
             has_id,
         )
+    }
+
+    pub fn delete(&self, url: &Url) -> Result<(), Failure> {
+        let response = self.send_change(|| self.signed(self.agent.delete(url.as_str())).call())?;
+        self.content(response).map(drop)
     }
 
     /// Attaches `image` to what has its attachments at `url`.
@@ -327,7 +334,8 @@ impl<'a> Client<'a> {
             Err(_) if status == 404 => format!("; is {} the right URL?", self.base),
             Err(_) => String::new(),
         };
-        Err(Failure::new(code, format!("server {server} answered {status}{reasons}")))
+        let message = format!("server {server} answered {status}{reasons}");
+        Err(Failure { status: Some(status), ..Failure::new(code, message) })
     }
 }
 

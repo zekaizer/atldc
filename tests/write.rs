@@ -3,7 +3,7 @@
 
 mod common;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
@@ -647,6 +647,62 @@ fn a_page_is_a_draft_until_it_has_its_images() {
     assert_eq!(out.stdout, format!("Created page 456 Notes\n{url} (server lab)\nattached: {first}, {second}\n"));
 }
 
+/// A request by its path and its number among those to this path, with the answer to it.
+type Failing = (&'static str, usize, fn() -> Reply);
+
+/// As `attaching`, for a Confluence with collaborative editing off: it takes a draft and images for it, but publishes none.
+fn without_shared_drafts(failing: Option<Failing>) -> Server {
+    let seen = RefCell::new(Vec::new());
+    attaching(move |path| {
+        seen.borrow_mut().push(path.to_owned());
+        let nth = seen.borrow().iter().filter(|known| *known == path).count();
+        match (path, nth) {
+            _ if failing.is_some_and(|(step, number, _)| (step, number) == (path, nth)) => failing.map(|(.., f)| f()),
+            (PUBLISH, 1) => Some(status(404, json!({"message": "Could not find draft content with id of 456."}))),
+            (PUBLISH, _) => Some(Reply { status: 204, body: vec![], ..ok(json!(null)) }),
+            (DRAFT, 2) => {
+                let mut page = made("page");
+                page["id"] = json!("789");
+                Some(ok(page))
+            }
+            _ => None,
+        }
+    })
+}
+
+#[test]
+fn a_page_comes_before_its_images_where_no_draft_can_be_published() {
+    let server = without_shared_drafts(None);
+    let body = drawn("no-drafts", TWO);
+    let out = run("no-drafts", &lab(&server), &[&["write"], &PAGE[..], &[&body, "--parent", "11"]].concat());
+    done(&out);
+    let lines = [
+        "GET /rest/api/content/11?expand=space",
+        "GET /rest/api/content?spaceKey=DEV&title=Notes",
+        "GET /rest/api/user/current",
+        "POST /rest/api/content",
+        "POST /rest/api/content/456/child/attachment?status=draft",
+        "POST /rest/api/content/456/child/attachment?status=draft",
+        "PUT /rest/api/content/456?status=draft",
+        "DELETE /rest/api/content/456?status=draft",
+        "POST /rest/api/content",
+        "POST /rest/api/content/789/child/attachment",
+        "POST /rest/api/content/789/child/attachment",
+    ];
+    assert_eq!(server.lines(), lines);
+
+    let files = files(&server);
+    assert_eq!(files[..2], files[2..]);
+    let requests = server.requests.lock().expect("requests");
+    let [draft, page] = [3, 8].map(|i| serde_json::from_slice::<Value>(&requests[i].body).expect("JSON"));
+    let mut expected = draft;
+    expected.as_object_mut().expect("page").remove("status");
+    assert_eq!(page, expected);
+    let (first, second) = (&files[0].0, &files[1].0);
+    let url = "https://wiki.lab.example.com/spaces/DEV/pages/456/Notes";
+    assert_eq!(out.stdout, format!("Created page 789 Notes\n{url} (server lab)\nattached: {first}, {second}\n"));
+}
+
 #[test]
 fn a_comment_on_a_page_comes_after_its_images() {
     let server = attaching(|path| {
@@ -962,6 +1018,7 @@ fn changes(server: &Server) -> Vec<String> {
 const DRAFT: &str = "/rest/api/content";
 const DRAFT_IMAGE: &str = "/rest/api/content/456/child/attachment?status=draft";
 const PUBLISH: &str = "/rest/api/content/456?status=draft";
+const NEW_PAGE_IMAGE: &str = "/rest/api/content/789/child/attachment";
 const PAGE_IMAGE: &str = "/rest/api/content/123/child/attachment";
 const NEW_ISSUE: &str = "/rest/api/2/issue";
 const NEW_ISSUE_IMAGE: &str = "/rest/api/2/issue/OPS-24/attachments";
@@ -1054,6 +1111,39 @@ fn a_change_that_may_have_worked_is_not_sent_again() {
             says(&unsure(args, path), &[UNSURE, "images are attached"], &["was not created"]);
         }
         says(&unsure(&ISSUE, NEW_ISSUE), &[UNSURE, "images are not attached"], &[]);
+    }
+}
+
+#[test]
+fn a_failure_where_no_draft_can_be_published_says_what_is_there() {
+    let failed_at = |path, nth, code, answer| {
+        let server = without_shared_drafts(Some((path, nth, answer)));
+        let body = drawn("no-drafts-failed", TWO);
+        let out = run("no-drafts-failed", &lab(&server), &[&["write"], &PAGE[..], &[&body]].concat());
+        failed(&out, code, &["server lab"]);
+        let lines = server.lines();
+        let last = lines.last().and_then(|line| line.split_once(' ')).expect("request");
+        assert_eq!((last.1, lines.iter().filter(|line| line.ends_with(&format!(" {path}"))).count()), (path, nth));
+        out.stderr
+    };
+    let error = failed_at(PUBLISH, 2, 4, refusal);
+    says(&error, &["403: No permission", "the page is not published", "draft 456"], &["may have", "was created"]);
+    let error = failed_at(DRAFT, 2, 4, refusal);
+    says(&error, &["403: No permission"], &["draft", "may have", "was created"]);
+    for nth in [1, 2] {
+        let error = failed_at(NEW_PAGE_IMAGE, nth, 4, refusal);
+        says(
+            &error,
+            &["not attached: ", "표-", "page 789 was created", "do not create it again"],
+            &["draft", "may have"],
+        );
+        assert_eq!(error.contains("그림-"), nth == 1, "{error}");
+    }
+    for answer in [|| status(0, json!(0)), || status(502, json!(0))] {
+        says(&failed_at(PUBLISH, 2, 1, answer), &["the page is not published", "draft 456"], &["was created"]);
+        says(&failed_at(DRAFT, 2, 1, answer), &[UNSURE, "images are not attached"], &["draft"]);
+        let error = failed_at(NEW_PAGE_IMAGE, 1, 1, answer);
+        says(&error, &["may have been attached", "not attached: 표-", "page 789 was created"], &[UNSURE, "draft"]);
     }
 }
 

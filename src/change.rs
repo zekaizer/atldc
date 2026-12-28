@@ -104,7 +104,8 @@ fn create(client: &Client<'_>, post: &Post) -> Result<Value, Failure> {
     client.post(post).map_err(|failure| failure.if_unsure(note))
 }
 
-/// Publishes the page once it has its images, so that nobody sees it without them.
+/// Publishes the page once it has its images, so that nobody sees it without them. With collaborative editing off,
+/// Confluence takes the draft and its images, but answers 404 when it is to publish them. The page then comes first.
 fn create_page(client: &Client<'_>, post: &Post, images: &[Image]) -> Result<Value, Failure> {
     let note = "a draft of the page may have been created all the same, so look for it before you send it again";
     let draft = client.post(&confluence::draft(post)).map_err(|failure| failure.if_unsure(note))?;
@@ -116,10 +117,16 @@ fn create_page(client: &Client<'_>, post: &Post, images: &[Image]) -> Result<Val
     attach(client, &attachments, images).map_err(|failure| failure.and(&left))?;
     let url = confluence::of_draft(confluence::page_url(client.base, id));
     let unsure = format!("page {id} may have been published all the same, so check it before you send it again");
-    client.put(&url, &confluence::published(post)).map_err(|failure| {
-        let note = if failure.unsure { &unsure } else { &left };
-        failure.and(note)
-    })
+    match client.put(&url, &confluence::published(post)) {
+        Err(failure) if failure.status == Some(404) => {
+            client.delete(&url).map_err(|failure| failure.and(&left))?;
+            create_then_attach(client, post, images, "page", "id", confluence::attachments_url)
+        }
+        answer => answer.map_err(|failure| {
+            let note = if failure.unsure { &unsure } else { &left };
+            failure.and(note)
+        }),
+    }
 }
 
 /// For a `kind` that can have images only once it is there. The answer names it in `field`, and `attachments` gives the URL
