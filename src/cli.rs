@@ -28,6 +28,7 @@ Commands:
   atldc read issue attachment <ISSUE> <NAME> --save <FILE>
                                      Write one of them to a new file, as it is. NAME can also be its id. If several have
                                      the name, it is the newest
+  atldc read issue history <ISSUE>   Who changed which field and when, with the old and the new value
   atldc read issue search <JQL>
   atldc read issue fields --project <KEY> --type <TYPE>
                                      The fields that a new issue can have, and which it needs
@@ -213,6 +214,15 @@ pub enum ReadIssue {
         /// The new file
         #[arg(long, value_name = "FILE", conflicts_with = "json")]
         save: PathBuf,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Who changed which field and when, with the old and the new value
+    History {
+        /// Issue key or URL
+        issue: String,
+        #[command(flatten)]
+        parts: Paged,
         #[command(flatten)]
         common: Common,
     },
@@ -695,7 +705,8 @@ impl Read {
                 ReadIssue::Show { issue, common, .. }
                 | ReadIssue::Comment { issue, common, .. }
                 | ReadIssue::Attachments { issue, common, .. }
-                | ReadIssue::Attachment { issue, common, .. },
+                | ReadIssue::Attachment { issue, common, .. }
+                | ReadIssue::History { issue, common, .. },
             ) => (Product::Jira, Some(issue), common),
             Read::Issue(ReadIssue::Search { common, .. } | ReadIssue::Fields { common, .. }) => {
                 (Product::Jira, None, common)
@@ -772,7 +783,7 @@ mod tests {
     fn help_lists_every_command_with_its_options() {
         let mut all = Vec::new();
         leaves(&Cli::command(), "atldc", &mut all);
-        assert_eq!(all.len(), 59);
+        assert_eq!(all.len(), 60);
         for (path, command) in all {
             let shown = path
                 .replace("atldc preview ", "atldc <preview|write> ")

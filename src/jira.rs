@@ -186,7 +186,8 @@ fn description(issue: &Value) -> &str {
     issue["fields"]["description"].as_str().unwrap_or_default()
 }
 
-fn head(client: &Client<'_>, issue: &Value) -> String {
+/// The title and the URL of the issue.
+pub fn head(client: &Client<'_>, issue: &Value) -> String {
     let (key, summary) = (text(&issue["key"]), text(&issue["fields"]["summary"]));
     format!("{key} {summary}\n{} (server {})\n\n", client.url(&["browse", &key]), client.server)
 }
@@ -639,7 +640,7 @@ fn wiki(value: &Value) -> Option<&str> {
     value.as_str().filter(|text| !text.trim().is_empty())
 }
 
-/// Fields with a time in seconds.
+/// Fields with a time in seconds. The history has it as a text.
 const TIMES: [&str; 6] = [
     "timeoriginalestimate",
     "timeestimate",
@@ -650,8 +651,9 @@ const TIMES: [&str; 6] = [
 ];
 
 /// `plain` for the field `id`. A time has no days, as the server decides how many hours one has.
-fn field_text(id: &str, value: &Value) -> Option<String> {
-    let Some(seconds) = value.as_u64().filter(|_| TIMES.contains(&id)) else { return plain(value) };
+pub fn field_text(id: &str, value: &Value) -> Option<String> {
+    let seconds = value.as_u64().or_else(|| value.as_str()?.parse().ok()).filter(|_| TIMES.contains(&id));
+    let Some(seconds) = seconds else { return plain(value) };
     let parts = [(seconds / 3600, "h"), (seconds / 60 % 60, "m"), (seconds % 60, "s")];
     let parts: Vec<_> = parts.iter().filter(|(n, _)| *n > 0).map(|(n, unit)| format!("{n}{unit}")).collect();
     Some(if parts.is_empty() { "0m".to_owned() } else { parts.join(" ") })

@@ -2,6 +2,8 @@ use std::str::FromStr;
 
 /// Characters in one part. Some tools that run commands for an agent cut their output not far above this.
 const SIZE: usize = 20_000;
+/// More characters of one value in a list are only counted.
+pub const LONGEST_VALUE: usize = 200;
 /// More sections than this are listed by their upper levels only.
 const MOST_SECTIONS: usize = 40;
 
@@ -62,6 +64,14 @@ pub fn choose(long: &Long, part: Option<&Part>) -> Result<Output, String> {
     let body = parts[number - 1].trim_matches('\n');
     let place = format!("part {number} of {count}");
     Ok(Output { text: format!("{}[{place}]\n{body}\n\n[{place}{next}{sections}]\n", long.head), note })
+}
+
+/// `value` from its character `start` on, as far as it fits in a line of a list. Says how much is missing on each side.
+pub fn cut(value: &str, start: usize) -> String {
+    let shown: String = value.chars().skip(start).take(LONGEST_VALUE).collect();
+    let rest = value.chars().count().saturating_sub(start + LONGEST_VALUE);
+    let missing = |count| if count == 0 { String::new() } else { format!("[characters cut: {count}]") };
+    format!("{}{shown}{}", missing(start), missing(rest))
 }
 
 /// The headings with the number of the part they are in.

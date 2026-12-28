@@ -210,6 +210,12 @@ The pages below a page move along. Confluence takes no parent in another space.
 atldc write page label 123456 --add api,release --remove draft
 ```
 
+This lists who changed which field of an issue, with the old and the new value, the newest change first:
+
+```bash
+atldc read issue history PROJ-1
+```
+
 A project can need fields that `issue create` has no option for. This lists them, and `--fields-file` takes
 their values as a JSON object:
 

@@ -3,6 +3,7 @@ mod change;
 mod cli;
 mod confluence;
 mod fields;
+mod history;
 mod http;
 mod jira;
 mod mermaid;
@@ -89,6 +90,11 @@ fn read(command: &Read, client: &Client<'_>, macros: &Macros, json: bool) -> Res
             let key = jira::key(issue)?;
             save::check_original(save)?;
             (Value::Null, whole(jira::save_attachment(client, &key, name, save)?))
+        }
+        Read::Issue(ReadIssue::History { issue, parts, .. }) => {
+            let found = history::get(client, &jira::key(issue)?)?;
+            let shown = parts::choose(&history::show(client, &found), parts.part.as_ref());
+            (found, shown)
         }
         Read::Issue(ReadIssue::Search { query, paging, .. }) => {
             let found = jira::search(client, query, paging.limit)?;
