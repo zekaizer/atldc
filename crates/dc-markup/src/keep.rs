@@ -770,32 +770,47 @@ impl Editor<'_, '_> {
             .iter()
             .map(|item| Unit { keys: vec![key(item)], kind: UnitKind::Item, piece: Piece::Item(item.1) })
             .collect();
+        let change = |e: &mut Self, i: usize, j: usize| {
+            let (origin, (done, blocks)) = (&origins[i], new[j]);
+            let forms = old.iter().map(|items| items[i].1).filter(|item| item.len() == origin.inner.len());
+            let forms: Vec<_> = forms.collect();
+            if done != old[0][i].0 {
+                let Some(place) = origin.state.clone() else { return false };
+                e.splices.push((place, status(done == Some(true)).to_owned()));
+            }
+            !forms.is_empty() && e.blocks(&origin.inner, &forms, blocks, origin.start).is_some()
+        };
+        let steps = plan(origins, &olds, &news, &|_, _| true);
+        self.take_steps(origin, &olds, &steps, &|i| origins[i].after, &change, write)
+    }
+
+    /// Of the items of a list or the rows of a table. `after` is where what follows an old one goes, `change` makes an old
+    /// one a new one in its place, and `write` writes a new one.
+    fn take_steps(
+        &mut self,
+        origin: &Origin,
+        olds: &[Unit<'_>],
+        steps: &[Step],
+        after: &dyn Fn(usize) -> usize,
+        change: &dyn Fn(&mut Self, usize, usize) -> bool,
+        write: &dyn Fn(&mut Writer<'_>, usize),
+    ) -> bool {
+        let origins = &origin.inner;
         let Some(mut at) = origin.start else { return false };
-        for step in plan(origins, &olds, &news, &|_, _| true) {
-            match step {
-                Step::Keep(i) => at = origins[i].after,
+        for step in steps {
+            match *step {
+                Step::Keep(i) => at = after(i),
                 Step::Change(i, j) => {
-                    let (origin, (done, blocks)) = (&origins[i], new[j]);
-                    let forms = old.iter().map(|items| items[i].1).filter(|item| item.len() == origin.inner.len());
-                    let forms: Vec<_> = forms.collect();
-                    let was_done = old[0][i].0;
-                    let change = |e: &mut Self| {
-                        if done != was_done {
-                            let Some(place) = origin.state.clone() else { return false };
-                            e.splices.push((place, status(done == Some(true)).to_owned()));
-                        }
-                        !forms.is_empty() && e.blocks(&origin.inner, &forms, blocks, origin.start).is_some()
-                    };
-                    self.try_change(origin, change, |w| write(w, j));
-                    at = origin.after;
+                    self.try_change(&origins[i], |e| change(e, i, j), |w| write(w, j));
+                    at = after(i);
                 }
                 Step::Remove(i, is_open) => {
-                    self.remove(&origins[i], Piece::Item(old[0][i].1), is_open);
-                    at = origins[i].after;
+                    self.remove(&origins[i], olds[i].piece, is_open);
+                    at = after(i);
                 }
                 Step::Leave(i) => {
                     self.leave(&origins[i]);
-                    at = origins[i].after;
+                    at = after(i);
                 }
                 Step::Add(j) => {
                     let text = self.written(|w| write(w, j));
@@ -845,47 +860,20 @@ impl Editor<'_, '_> {
             cells.into_iter().all(|(cell, (a, b))| !cell.places.is_empty() || line_key(a) == line_key(b))
         };
         let write = |w: &mut Writer<'_>, j: usize| w.row(if is_new_header(j) { "th" } else { "td" }, columns, new[j]);
-        let Some(mut at) = origin.start else { return false };
         // The first row after the header can be in another part of the table.
         let after = |i: usize| match origins.get(i + 1) {
             Some(next) if i == 0 && has_header => next.places[0].start,
             _ => origins[i].after,
         };
-        for step in plan(origins, &olds, &news, &can_change) {
-            match step {
-                Step::Keep(i) => at = after(i),
-                Step::Change(i, j) => {
-                    let origin = &origins[i];
-                    let change = |e: &mut Self| {
-                        can_change(i, j)
-                            && origin.inner.iter().zip(columns).zip(old[i].iter().zip(new[j])).all(
-                                |((cell, align), (a, b))| {
-                                    line_key(a) == line_key(b) || e.cell(cell, a, b, *align, is_new_header(j))
-                                },
-                            )
-                    };
-                    self.try_change(origin, change, |w| write(w, j));
-                    at = after(i);
-                }
-                Step::Remove(i, is_open) => {
-                    self.remove(&origins[i], Piece::Row(old[i]), is_open);
-                    at = after(i);
-                }
-                Step::Leave(i) => {
-                    self.leave(&origins[i]);
-                    at = after(i);
-                }
-                Step::Add(j) => {
-                    let text = self.written(|w| write(w, j));
-                    self.splices.push((at..at, text));
-                }
-                Step::Move(i, _) => {
-                    let text = self.storage[origins[i].places[0].clone()].to_owned();
-                    self.splices.push((at..at, text));
-                }
-            }
-        }
-        true
+        let change = |e: &mut Self, i: usize, j: usize| {
+            let mut cells = origins[i].inner.iter().zip(columns).zip(old[i].iter().zip(new[j]));
+            can_change(i, j)
+                && cells.all(|((cell, align), (a, b))| {
+                    line_key(a) == line_key(b) || e.cell(cell, a, b, *align, is_new_header(j))
+                })
+        };
+        let steps = plan(origins, &olds, &news, &can_change);
+        self.take_steps(origin, &olds, &steps, &after, &change, &write)
     }
 
     fn cell(&mut self, origin: &Origin, old: &[Inline], new: &[Inline], align: Option<Align>, is_header: bool) -> bool {
