@@ -13,8 +13,8 @@ use crate::markdown::{
     Line, Part, Piece, Role, Shape, document, fence, heading_names, item, join, like_anchors, line, note, other_sign,
     quote, table,
 };
-use crate::model::{Align, Kind, Style, pixels};
-use crate::{Converted, Files, Lost, Macros, Theme};
+use crate::model::{Align, Kind, Style, USER_KEY, is_user, pixels};
+use crate::{Converted, Files, Lost, Macros, Theme, Users};
 
 /// The Markdown of a Confluence page. An error is a body that is not well-formed, nested too deep or with too large tables.
 ///
@@ -33,6 +33,7 @@ pub fn storage_to_markdown(
     space: &str,
     file: Files<'_>,
     macros: &Macros,
+    users: Users<'_>,
     theme: &Theme,
 ) -> Result<Converted, String> {
     let nodes = parse(storage)?;
@@ -42,6 +43,8 @@ pub fn storage_to_markdown(
         file,
         files: HashMap::new(),
         shown: BTreeSet::new(),
+        users,
+        mentioned: BTreeSet::new(),
         diagrams: Diagrams::new(file, theme.images),
         macros,
         theme,
@@ -71,7 +74,7 @@ pub fn storage_to_markdown(
     if writer.has_too_many_cells {
         return Err(format!("the tables have more than {MOST_CELLS} cells"));
     }
-    let Writer { shown, diagrams, anchors, like_anchors, targets, mut lost, .. } = writer;
+    let Writer { shown, mentioned, diagrams, anchors, like_anchors, targets, mut lost, .. } = writer;
     let count = |names: &HashMap<String, usize>, name: &String| names.get(name).copied().unwrap_or_default();
     for (name, macros) in &anchors {
         let kept = if targets.contains(name) { count(&like_anchors, name) } else { 0 };
@@ -81,7 +84,7 @@ pub fn storage_to_markdown(
         let new = count(&anchors, name)..count(&like_anchors, name);
         new.for_each(|_| lost.add("text like an anchor"));
     }
-    Ok(Converted { text, lost, files: shown, as_code: diagrams.names })
+    Ok(Converted { text, lost, files: shown, as_code: diagrams.names, users: mentioned })
 }
 
 fn below(base: &Url, path: &[&str]) -> Url {
@@ -221,6 +224,16 @@ fn is_blank(node: &Node) -> bool {
     matches!(node, Node::Text(text) if text.trim().is_empty())
 }
 
+fn is_empty(node: &Node) -> bool {
+    match node {
+        Node::Text(_) => is_blank(node),
+        Node::Element(element) => {
+            matches!(element.name.as_str(), "ac:link-body" | "ac:plain-text-link-body")
+                && element.children.iter().all(is_blank)
+        }
+    }
+}
+
 fn is_block(node: &Node) -> bool {
     let Node::Element(element) = node else { return false };
     if let Some(name) = element.macro_name() {
@@ -306,6 +319,9 @@ struct Writer<'a, 'f> {
     files: HashMap<String, String>,
     /// Those of `files` that the text shows as images.
     shown: BTreeSet<String>,
+    users: Users<'a>,
+    /// The names in the mentions of the text.
+    mentioned: BTreeSet<String>,
     diagrams: Diagrams<'f>,
     macros: &'a Macros,
     theme: &'a Theme,
@@ -999,6 +1015,10 @@ impl Writer<'_, '_> {
             Some(_) => return,
             None => {}
         }
+        if let Some(name) = self.mention(element).filter(|_| !self.in_code && !line.in_link()) {
+            self.mentioned.insert(name.clone());
+            return line.piece(Piece::Mention(name));
+        }
         let (mut name, mut target) = self.resource(element);
         match (anchor, target.is_empty()) {
             (Some(anchor), true) => {
@@ -1028,6 +1048,20 @@ impl Writer<'_, '_> {
             line.text(&name);
         }
         line.end();
+    }
+
+    /// The name in the mention that a link to a user is. A link with a text of its own shows no name, so it is none.
+    fn mention(&self, link: &Element) -> Option<String> {
+        let user =
+            link.child("ri:user").filter(|_| link.children.iter().all(|node| is_resource(node) || is_empty(node)))?;
+        let named = |name: &String| is_user(name) && !name.starts_with(USER_KEY);
+        match (user.attribute("ri:username"), user.attribute("ri:userkey")) {
+            (Some(name), _) => Some(name.to_owned()).filter(named),
+            (None, Some(key)) => {
+                (self.users)(key).filter(named).or(Some(format!("{USER_KEY}{key}")).filter(|name| is_user(name)))
+            }
+            _ => None,
+        }
     }
 
     /// The number of the footnote that an anchor of `markdown_to_storage` belongs to, with the start of the anchor: `fn-` is
@@ -1466,6 +1500,7 @@ mod tests {
             "DEV",
             &file,
             &Macros::new(),
+            &|_| None,
             &THEME,
         )
     }
@@ -1475,7 +1510,8 @@ mod tests {
         let macros = Macros::from([("puml".to_owned(), "plantuml".to_owned())]);
         let convert = |storage: &str| {
             let base = Url::parse("https://wiki.example.com/c").expect("URL");
-            let got = storage_to_markdown(storage, &base, "DEV", &|_| None, &macros, &THEME).expect("Markdown");
+            let got =
+                storage_to_markdown(storage, &base, "DEV", &|_| None, &macros, &|_| None, &THEME).expect("Markdown");
             (got.text, got.lost.to_string())
         };
         let body = "<ac:plain-text-body><![CDATA[a -> b\n\n  c]]></ac:plain-text-body>";
@@ -1508,7 +1544,8 @@ mod tests {
             let parameter = format!("<ac:parameter ac:name=\"language\">{language}</ac:parameter>");
             let body = "<ac:plain-text-body><![CDATA[a]]></ac:plain-text-body>";
             let storage = macro_of("code", &format!("{parameter}{body}"));
-            let got = storage_to_markdown(&storage, &base, "DEV", &|_| None, &macros, &THEME).expect("Markdown");
+            let got =
+                storage_to_markdown(&storage, &base, "DEV", &|_| None, &macros, &|_| None, &THEME).expect("Markdown");
             assert_eq!((got.text, got.lost.to_string()), (format!("```{language}\na\n```"), lost.to_owned()));
         }
     }
@@ -1519,7 +1556,8 @@ mod tests {
         let base = Url::parse("https://wiki.example.com/c").expect("URL");
         let markdown = "```log\na\n```\n\n```box\nb\n```\n\n> [!note]\n> c";
         let body = markdown_to_storage(markdown, &|_| None, &|_| None, &macros, &THEME).expect("storage format");
-        let got = storage_to_markdown(&body.text, &base, "DEV", &|_| None, &macros, &THEME).expect("Markdown");
+        let got =
+            storage_to_markdown(&body.text, &base, "DEV", &|_| None, &macros, &|_| None, &THEME).expect("Markdown");
         assert_eq!((got.text.as_str(), got.lost.to_string()), (markdown, String::new()), "{}", body.text);
     }
 
@@ -1777,7 +1815,7 @@ mod tests {
         for (inside, expected, lost) in [
             (format!("<ac:link>{page}</ac:link>"), "A *b*", "link in code"),
             (format!("<ac:link>{page}{body}</ac:link>"), "c", "link in code"),
-            ("<ac:link><ri:user ri:username=\"kim\"/></ac:link>".to_owned(), "@kim", "user link"),
+            ("<ac:link><ri:user ri:username=\"kim\"/></ac:link>".to_owned(), "@kim", "link in code"),
             ("<time datetime=\"2026-12-27\"/>".to_owned(), "2026-12-27", "date"),
             (macro_of("status", status), "[DONE]", "status"),
             (
@@ -1921,6 +1959,44 @@ mod tests {
     }
 
     #[test]
+    fn a_link_to_a_user_is_a_mention() {
+        let user = |attribute: &str, value: &str| format!("<ac:link><ri:user ri:{attribute}=\"{value}\" /></ac:link>");
+        let (kim, key) = (user("username", "kim"), user("userkey", "2c92"));
+        let base = Url::parse("https://wiki.example.com/c").expect("URL");
+        let convert = |storage: &str| {
+            let name = |key: &str| match key {
+                "2c92" => Some("Kim Lee".to_owned()),
+                "2c93" => Some("a|b".to_owned()),
+                _ => None,
+            };
+            let file: Files<'_> = &|_| None;
+            storage_to_markdown(storage, &base, "DEV", file, &Macros::new(), &name, &THEME).expect("Markdown")
+        };
+        let two = format!("<p>{kim} a <strong>{key}</strong></p>");
+        let got = convert(&two);
+        assert_eq!((got.text.as_str(), got.lost.to_string().as_str()), ("[~kim] a **[~Kim Lee]**", ""));
+        assert_eq!(got.users.into_iter().collect::<Vec<_>>(), ["Kim Lee", "kim"]);
+        let empty = "<ac:link><ri:user ri:username=\"kim\" /> <ac:link-body> </ac:link-body></ac:link>";
+        for (storage, expected, lost) in [
+            // The key is the name that every user has.
+            (&*user("userkey", "ff80"), "[~userkey:ff80]", ""),
+            // `[~a|b]` is no mention, and the key goes to the same user.
+            (&*user("userkey", "2c93"), "[~userkey:2c93]", ""),
+            (empty, "[~kim]", ""),
+            (&*user("username", "a|b"), "@a|b", "user link"),
+            (&*user("username", "userkey:a"), "@userkey:a", "user link"),
+            (&*user("username", ""), "@", "user link"),
+            (&*format!("<a href=\"https://a.b\">a {kim}</a>"), "[a @kim](https://a.b)", "link in a link, user link"),
+            (&*format!("<code>a {kim}</code>"), "`a `@kim", "user link"),
+            (&*format!("[~kim] {kim}: a"), "\\[~kim] [~kim]: a", ""),
+            ("<a href=\"https://a.b\">[~kim]</a>", "[\\[~kim\\]](https://a.b)", ""),
+        ] {
+            let got = convert(storage);
+            assert_eq!((got.text.as_str(), got.lost.to_string().as_str()), (expected, lost), "{storage}");
+        }
+    }
+
+    #[test]
     fn links() {
         let page = |space: &str, body: &str| {
             format!("<ac:link><ri:page {space}ri:content-title=\"Q&amp;A 1+1/노트\" />{body}</ac:link>")
@@ -1941,8 +2017,6 @@ mod tests {
             &[("place in another page", 1)],
         );
         check("<ac:link><ri:attachment ri:filename=\"a b.pdf\" /></ac:link>", "[a b.pdf](<attachment:a b.pdf>)");
-        check_lost("<ac:link><ri:user ri:userkey=\"2c92\" /></ac:link>", "@2c92", &[("user link", 1)]);
-        check_lost("<ac:link><ri:user ri:username=\"kim\" /></ac:link>", "@kim", &[("user link", 1)]);
         check_lost(
             "to <ac:link><ri:user ri:username=\"kim\" /><ac:link-body>Kim</ac:link-body></ac:link>",
             "to Kim",
@@ -2080,7 +2154,8 @@ mod tests {
             Some(File { path: format!("{name}.svg"), content: content.as_bytes() })
         };
         let base = Url::parse("https://wiki.example.com/c").expect("URL");
-        let got = storage_to_markdown(storage, &base, "DEV", &file, &Macros::new(), &THEME).expect("Markdown");
+        let got =
+            storage_to_markdown(storage, &base, "DEV", &file, &Macros::new(), &|_| None, &THEME).expect("Markdown");
         (got.text, got.lost.to_string(), got.files.into_iter().collect())
     }
 
@@ -2093,7 +2168,8 @@ mod tests {
         let base = Url::parse("https://wiki.example.com/c").expect("URL");
         for (width, lost) in [("1000", ""), ("2000", ""), ("999", "image size"), ("1999", "image size")] {
             let image = format!("<ac:image ac:width=\"{width}\"><ri:attachment ri:filename=\"a.svg\"/></ac:image>");
-            let got = storage_to_markdown(&image, &base, "DEV", &file, &Macros::new(), &THEME).expect("Markdown");
+            let got =
+                storage_to_markdown(&image, &base, "DEV", &file, &Macros::new(), &|_| None, &THEME).expect("Markdown");
             assert_eq!((&*got.text, &*got.lost.to_string()), ("```a\nb\n```", lost), "{width}");
         }
     }

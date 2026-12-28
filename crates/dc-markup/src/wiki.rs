@@ -39,7 +39,7 @@ fn write(blocks: Vec<Block>, lost: Lost, mut images: Vec<Image>, theme: &Theme) 
             writer.lost.add("checkbox");
         }
     }
-    Body { text: writer.text, lost: writer.lost, images, macros: BTreeSet::new() }
+    Body { text: writer.text, lost: writer.lost, images, macros: BTreeSet::new(), users: writer.users }
 }
 
 /// How the names of images end.
@@ -88,6 +88,8 @@ struct Writer<'a> {
     text: String,
     /// The names of the images that `text` has as attachments.
     attachments: HashSet<String>,
+    /// As in `Body`.
+    users: BTreeSet<String>,
     lost: Lost,
     /// The line at the end of the text, while a paragraph of the same item can still join it.
     open: Option<(Place, Vec<Inline>)>,
@@ -133,6 +135,7 @@ impl<'a> Writer<'a> {
             theme,
             text: String::new(),
             attachments: HashSet::new(),
+            users: BTreeSet::new(),
             lost: Lost::default(),
             open: None,
             marker: String::new(),
@@ -432,6 +435,10 @@ impl<'a> Writer<'a> {
                 Inline::Link { to, title, content } => self.link(to, title, content, within, pieces),
                 Inline::Image { from, alt, title, width } => self.image(from, alt, title, *width, within, pieces),
                 Inline::Anchor(name) => pieces.push(tag(format!("{{anchor:{}}}", anchor(name)))),
+                Inline::Mention(name) => {
+                    self.users.insert(name.clone());
+                    pieces.push(Piece { what: What::Mention(format!("[~{name}]")), within });
+                }
                 Inline::Footnote { number, .. } => {
                     let link = format!("[{number}|#fn{number}]");
                     if is('[') {
@@ -783,6 +790,7 @@ enum What {
     /// A link that shows its own address.
     Address(String),
     Image(String),
+    Mention(String),
     Note(String),
     /// That of a macro.
     Tag(String),
@@ -876,7 +884,7 @@ fn escapes(pieces: &[Piece], place: Place) -> Vec<Escape> {
     let mut bracket = false;
     for i in (0..pieces.len()).rev() {
         let What::Char(c) = pieces[i].what else {
-            bracket |= matches!(pieces[i].what, What::To { .. } | What::Address(_) | What::Note(_));
+            bracket |= matches!(pieces[i].what, What::To { .. } | What::Address(_) | What::Mention(_) | What::Note(_));
             continue;
         };
         let is = |mark| pieces[i].within & bit(mark) != 0;
@@ -1044,7 +1052,7 @@ fn runs_on(pieces: &[Piece], i: usize, place: Place) -> bool {
     let mut image = false;
     for piece in &pieces[i..] {
         match &piece.what {
-            What::Link | What::Address(_) => return true,
+            What::Link | What::Address(_) | What::Mention(_) => return true,
             What::Note(markup) if markup.starts_with('[') || image && markup.contains('[') => return true,
             What::Image(_) => image = true,
             _ if image => {}
@@ -1103,7 +1111,7 @@ fn join(pieces: &[Piece], place: Place) -> String {
                 text += image;
                 text += if side(pieces, after).may_be_letter() { "&#8203;" } else { "" };
             }
-            What::Note(markup) | What::Tag(markup) => text += markup,
+            What::Mention(markup) | What::Note(markup) | What::Tag(markup) => text += markup,
         }
     }
     text

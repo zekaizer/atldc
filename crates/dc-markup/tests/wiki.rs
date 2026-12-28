@@ -19,6 +19,21 @@ struct Case {
     lost: String,
 }
 
+/// The caller asks the server for these users before it sends the text.
+#[test]
+fn the_mentioned_users_are_named() {
+    let markdown = "[~kim] [~lee] **[~kim]** `[~park]` \\[~choi] [~userkey:2c92]\n\n[~jung]: a b";
+    let names = ["jung", "kim", "lee", "userkey:2c92"];
+    let wiki = markdown_to_wiki(markdown, &|_| None, &|_| None, &UNSTYLED).expect("wiki markup");
+    let storage =
+        markdown_to_storage(markdown, &|_| None, &|_| None, &Macros::new(), &UNSTYLED).expect("storage format");
+    let read = wiki_to_markdown(&wiki.text, &[], &|_| None, &UNSTYLED);
+    assert_eq!((read.text.as_str(), read.lost.to_string().as_str()), (markdown, ""));
+    for users in [wiki.users, storage.users, read.users] {
+        assert_eq!(users.into_iter().collect::<Vec<_>>(), names);
+    }
+}
+
 #[test]
 fn every_form_has_its_wiki_markup() {
     let cases: Vec<Case> = serde_json::from_str(include_str!("wiki.json")).expect("cases");

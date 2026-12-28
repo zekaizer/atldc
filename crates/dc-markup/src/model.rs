@@ -112,6 +112,8 @@ pub enum Inline {
     },
     /// A place that a link of the same text can go to.
     Anchor(String),
+    /// Of the user with this name, for which `is_user` says yes. It is never in a link.
+    Mention(String),
     Footnote {
         number: usize,
         /// Of several references to one note, the first.
@@ -149,6 +151,15 @@ pub enum Style {
     Superscript,
     Small,
     Marked,
+}
+
+/// Starts the name of a mention that has the key of the user in place of the name, as Confluence stores it.
+pub const USER_KEY: &str = "userkey:";
+
+/// Whether `[~name]` can be a mention. A name with one of these signs is none in Markdown or in Jira.
+pub fn is_user(name: &str) -> bool {
+    let is_sign = |c: char| c.is_control() || "[]{}|^#\\<>&\"`*!~".contains(c);
+    !matches!(name, "" | USER_KEY) && name.trim() == name && !name.contains(is_sign)
 }
 
 /// A length of HTML in pixels. `None` is one in other units, or one that is not above zero.
@@ -191,6 +202,7 @@ pub fn plain(line: &[Inline]) -> String {
         Inline::Break => " ".to_owned(),
         Inline::Styled(_, line) | Inline::Link { content: line, .. } => plain(line),
         Inline::Image { alt, .. } => alt.clone(),
+        Inline::Mention(name) => format!("[~{name}]"),
         Inline::Anchor(_) | Inline::Footnote { .. } => String::new(),
     });
     text.collect()

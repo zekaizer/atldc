@@ -144,6 +144,30 @@
     "lost": ""
   },
   {
+    "name": "mentions",
+    "markdown": "[~kim] 글 **[~Kim Lee]**님, [~a.b-c_d@e.f][~10234] [~kim]: 담당",
+    "wiki": "[~kim] 글 {*}[~Kim Lee]{*}님, [~a.b-c_d@e.f][~10234] [~kim]: 담당",
+    "lost": ""
+  },
+  {
+    "name": "mention-in-code",
+    "markdown": "`[~kim]` \\[~kim]",
+    "wiki": "{{\\[\\~kim]}} \\[~kim]",
+    "lost": ""
+  },
+  {
+    "name": "mentions-next-to-brackets",
+    "markdown": "[INFO][~kim] [a](https://a.b)[~kim] <https://a.b>,[~kim]",
+    "wiki": "\\[INFO][~kim] [a|https://a.b|][~kim] [https&#58;//a.b|https://a.b|],[~kim]",
+    "lost": ""
+  },
+  {
+    "name": "mentions-in-blocks",
+    "markdown": "## [~kim]\n\n- [~kim] a\n\n| [~kim] |\n| --- |\n| b |",
+    "wiki": "h2. [~kim]\n\n* [~kim] a\n\n|| [~kim] ||\n| b |",
+    "lost": ""
+  },
+  {
     "name": "esc-emoticon-paren",
     "markdown": "f(x), (y), (i), (!), (\\*), (/), (on), get(n)",
     "wiki": "f\\(x), \\(y), \\(i), \\(!), \\(*), \\(/), \\(on), get\\(n)",

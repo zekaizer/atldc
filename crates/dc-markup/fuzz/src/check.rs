@@ -55,7 +55,7 @@ fn write_with(markdown: &str, file: &dyn Fn(&str) -> Option<Vec<u8>>) -> Option<
 /// The Markdown of a body, and what is lost.
 fn read(storage: &str) -> Result<(String, String), String> {
     let base = Url::parse("https://wiki.example.com").expect("URL");
-    storage_to_markdown(storage, &base, "DEV", &|_| None, &Macros::new(), &THEME)
+    storage_to_markdown(storage, &base, "DEV", &|_| None, &Macros::new(), &|_| None, &THEME)
         .map(|got| (got.text, got.lost.to_string()))
 }
 
@@ -100,6 +100,7 @@ const ELEMENTS: &[(&str, &[&str])] = &[
     ("p", &[]),
     ("ri:attachment", &["ri:filename"]),
     ("ri:url", &["ri:value"]),
+    ("ri:user", &["ri:username", "ri:userkey"]),
     ("small", &[]),
     ("span", &["style"]),
     ("strong", &[]),
@@ -437,7 +438,7 @@ pub fn diagrams_stay(
 pub fn diagrams_of_a_page_stay(markdown: &str) {
     let base = Url::parse("https://wiki.example.com").expect("URL");
     let read = |body: &Body, files: Files<'_>| {
-        Some(storage_to_markdown(&body.text, &base, "DEV", files, &Macros::new(), &THEME).ok()?.text)
+        Some(storage_to_markdown(&body.text, &base, "DEV", files, &Macros::new(), &|_| None, &THEME).ok()?.text)
     };
     diagrams_stay(
         markdown,
@@ -472,7 +473,7 @@ pub fn macros_stay(markdown: &str) {
     };
     let Some((body, before)) = write(markdown) else { return };
     let base = Url::parse("https://wiki.example.com").expect("URL");
-    let Ok(again) = storage_to_markdown(&body, &base, "DEV", &|_| None, &macros, &THEME) else { return };
+    let Ok(again) = storage_to_markdown(&body, &base, "DEV", &|_| None, &macros, &|_| None, &THEME) else { return };
     let Some((_, after)) = write(&again.text) else { return };
     assert!(before == after, "{before:?} are now {after:?}\n{markdown}\n---\n{body}\n---\n{}", again.text);
 }
@@ -488,7 +489,7 @@ fn add_code(node: &Node, blocks: &mut Vec<(String, String)>) {
 /// A page can be read with macros if it can be read without them.
 pub fn is_read_with_macros(storage: &str) {
     let base = Url::parse("https://wiki.example.com").expect("URL");
-    let got = storage_to_markdown(storage, &base, "DEV", &|_| None, &macros(), &THEME);
+    let got = storage_to_markdown(storage, &base, "DEV", &|_| None, &macros(), &|_| None, &THEME);
     assert!(got.is_ok() == read(storage).is_ok(), "{:?}\n{storage}", got.err());
 }
 
@@ -499,7 +500,8 @@ pub fn files_stay(storage: &str) {
     let asked = RefCell::new(HashSet::new());
     let base = Url::parse("https://wiki.example.com").expect("URL");
     let drawn = with_source(DRAWING, &CodeBlock { info: "a".to_owned(), text: "b\n".to_owned() }).expect("SVG");
-    let Ok(got) = storage_to_markdown(storage, &base, "DEV", &|name| saved(name, &drawn), &Macros::new(), &THEME)
+    let Ok(got) =
+        storage_to_markdown(storage, &base, "DEV", &|name| saved(name, &drawn), &Macros::new(), &|_| None, &THEME)
     else {
         return;
     };

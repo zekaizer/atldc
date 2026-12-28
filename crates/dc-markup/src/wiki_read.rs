@@ -8,7 +8,7 @@ use std::mem::take;
 
 use crate::blocks;
 use crate::markdown::one_line;
-use crate::model::{self, Block, Cell, Inline, Kind, Source, Style, Target, Task, pixels, plain};
+use crate::model::{self, Block, Cell, Inline, Kind, Source, Style, Target, Task, is_user, pixels, plain};
 use crate::parse::decode;
 use crate::svg::percent_decoded;
 use crate::theme::Colour;
@@ -652,6 +652,7 @@ impl Reader<'_> {
         }
         let mut pieces = match to {
             // The server shows the name of the user in place of the text.
+            To::Mention(name) => vec![inline(Inline::Mention(name))],
             To::User(name) => {
                 self.lost.add("user link");
                 vec![text(&format!("@{name}"))]
@@ -997,6 +998,8 @@ fn brackets(pieces: &[Piece]) -> HashMap<usize, usize> {
 enum To {
     /// With what the link shows if it has no text.
     Target(Target, String),
+    Mention(String),
+    /// Markdown has no mention for this name.
     User(String),
     Issue(String),
 }
@@ -1008,7 +1011,8 @@ fn link(inner: &[Piece], attachments: &[&str]) -> Option<(To, String, usize)> {
     let (from, to) = (text.map_or(0, |bar| bar + 1), second.unwrap_or(inner.len()));
     let source = |from: usize, to: usize| inner[from..to].iter().map(char_of).collect::<Option<String>>();
     let mut address = String::new();
-    let chars = decode(source(from, to)?.trim());
+    let written = source(from, to)?;
+    let chars = decode(written.trim());
     // The target in the Markdown would be another, as it is one line.
     if chars.contains(char::is_control) {
         return None;
@@ -1026,6 +1030,8 @@ fn link(inner: &[Piece], attachments: &[&str]) -> Option<(To, String, usize)> {
         To::Target(Target::Anchor(name.clone()), name)
     } else if let Some(name) = name('^').filter(|name| attachments.contains(&name.as_str())) {
         To::Target(Target::Attachment(name.clone()), name)
+    } else if let Some(name) = name('~').filter(|name| is_user(name) && written.trim()[1..] == **name) {
+        To::Mention(name)
     } else if let Some(name) = name('~') {
         To::User(name)
     } else if let Some(url) = url(&address) {
@@ -1059,6 +1065,7 @@ fn without_links(inline: Inline, line: &mut Vec<Inline>) {
             content.into_iter().for_each(|inline| without_links(inline, &mut inner));
             line.push(Inline::Styled(style, inner));
         }
+        Inline::Mention(name) => line.push(Inline::Text(format!("[~{name}]"))),
         inline => line.push(inline),
     }
 }

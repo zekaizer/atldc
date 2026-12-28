@@ -610,7 +610,15 @@ impl Choices<'_, '_> {
             2 | 3 => format!("<ri:attachment ri:filename=\"{}\" />", self.of(NAMES)?),
             4 => "<ri:page ri:content-title=\"a &amp; b/c\" />".to_owned(),
             5 => "<ri:attachment ri:filename=\"a.svg\"><ri:page ri:space-key=\"X\" ri:content-title=\"a\" /></ri:attachment>".to_owned(),
-            _ => self.of(&["<ri:user ri:username=\"*a*\" />", "<ri:space ri:space-key=\"X\" />", "<ri:shortcut ri:key=\"a\" />"])?.to_owned(),
+            _ => self
+                .of(&[
+                    "<ri:user ri:username=\"*a*\" />",
+                    "<ri:user ri:username=\"a_b c\" />",
+                    "<ri:user ri:userkey=\"2c\" />",
+                    "<ri:space ri:space-key=\"X\" />",
+                    "<ri:shortcut ri:key=\"a\" />",
+                ])?
+                .to_owned(),
         })
     }
 

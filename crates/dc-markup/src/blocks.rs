@@ -29,6 +29,7 @@ pub fn write(blocks: &[Block], file: Files<'_>, limits: Option<Images>, lost: Lo
     let mut writer = Writer {
         file,
         files: BTreeSet::new(),
+        users: BTreeSet::new(),
         diagrams: Diagrams::new(file, limits),
         names,
         has_notes,
@@ -37,15 +38,17 @@ pub fn write(blocks: &[Block], file: Files<'_>, limits: Option<Images>, lost: Lo
         lost,
     };
     let text = document(&writer.blocks(blocks, Role::Paragraph));
-    let Writer { files, diagrams, targets, like_anchors, mut lost, .. } = writer;
+    let Writer { files, users, diagrams, targets, like_anchors, mut lost, .. } = writer;
     like_anchors.iter().filter(|name| targets.contains(*name)).for_each(|_| lost.add("text like an anchor"));
-    Converted { text, lost, files, as_code: diagrams.names }
+    Converted { text, lost, files, as_code: diagrams.names, users }
 }
 
 struct Writer<'a> {
     file: Files<'a>,
     /// The names of the attached images whose files the text shows.
     files: BTreeSet<String>,
+    /// As in `Body`.
+    users: BTreeSet<String>,
     diagrams: Diagrams<'a>,
     /// What a link to a heading needs, by what the heading says and how many earlier ones say the same.
     names: HashMap<(String, usize), String>,
@@ -173,6 +176,10 @@ impl Writer<'_> {
                     },
                 }),
                 Inline::Anchor(name) => line.exactly(&format!("{{#{name}}}")),
+                Inline::Mention(name) => {
+                    self.users.insert(name.clone());
+                    line.piece(Piece::Mention(name.clone()));
+                }
                 Inline::Footnote { number, .. } => line.piece(Piece::Note(*number)),
             }
         }

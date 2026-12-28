@@ -3,16 +3,18 @@
 use std::collections::{HashMap, HashSet};
 use std::mem::take;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use comrak::arena_tree::NodeEdge;
 use comrak::nodes::{
     CalloutFold, ListType, Node, NodeCallout, NodeCodeBlock, NodeLink, NodeList, NodeTable, NodeValue, TableAlignment,
 };
-use comrak::{Anchorizer, Arena, Options, parse_document};
+use comrak::options::BrokenLinkReference;
+use comrak::{Anchorizer, Arena, Options, ResolvedReference, parse_document};
 use quick_xml::escape::{resolve_html5_entity, unescape_with};
 use quick_xml::events::attributes::Attributes;
 
-use crate::model::{Align, Block, Cell, Inline, Kind, Source, Style, Target, Task, pixels, plain};
+use crate::model::{Align, Block, Cell, Inline, Kind, Source, Style, Target, Task, is_user, pixels, plain};
 use crate::raster::has_image_ending;
 use crate::svg::{Cut, Drawing, Start, cut, is_hash, is_in_stem, percent_decoded};
 use crate::theme::Images;
@@ -60,16 +62,37 @@ pub fn parse(
             break;
         }
     }
-    let source = keep_text(&source, &mark);
+    let sign = free_sign(&source);
+    let source = keep_text(&mark_mentions(&source, &sign), &mark);
     let arena = Arena::new();
-    let root = parse_document(&arena, &source, &options());
+    let mut options = options();
+    let mention = |link: BrokenLinkReference<'_>| {
+        let name = user(link.original.strip_prefix('~')?.strip_prefix(&sign)?)?;
+        Some(ResolvedReference::new(format!("{sign}{name}"), ""))
+    };
+    options.parse.broken_link_callback = Some(Arc::new(mention));
+    let root = parse_document(&arena, &source, &options);
     if depth(root) > LEVELS {
         return too_deep();
     }
+    let is_mention = |node: &Node<'_>| matches!(&node.data().value, NodeValue::Link(link) | NodeValue::Image(link) if link.url.starts_with(&sign));
+    // What is inside is the name again, with the formats that its signs make.
+    for mention in root.descendants().filter(is_mention).collect::<Vec<_>>() {
+        mention.children().collect::<Vec<_>>().into_iter().for_each(|child| child.detach());
+    }
     let lines: Vec<_> = source.split('\n').collect();
     let line_numbers = line_numbers(&lines, &mark, &cuts);
-    let mut first =
-        Parser { lines, line_numbers, mark, cuts, files: Files(file), draw: Drawer(draw), limits, ..Parser::default() };
+    let mut first = Parser {
+        lines,
+        line_numbers,
+        mark,
+        sign: sign.clone(),
+        cuts,
+        files: Files(file),
+        draw: Drawer(draw),
+        limits,
+        ..Parser::default()
+    };
     for node in root.descendants() {
         if let NodeValue::Link(link) | NodeValue::Image(link) = &node.data().value {
             first.linked.extend(link.url.strip_prefix('#').map(str::to_owned));
@@ -80,7 +103,8 @@ pub fn parse(
     if first.too_deep {
         return too_deep();
     }
-    let Parser { lines, line_numbers, linked, found: targets, mark, cuts, files, drawings, draw, drawn, .. } = first;
+    let Parser { lines, line_numbers, linked, found: targets, mark, sign, cuts, files, drawings, draw, drawn, .. } =
+        first;
     let references = references(root);
     let mut parser = Parser {
         lines,
@@ -89,6 +113,7 @@ pub fn parse(
         linked,
         targets,
         mark,
+        sign,
         cuts,
         files,
         drawings,
@@ -107,6 +132,42 @@ fn free_mark(source: &str) -> String {
     let used: HashSet<&str> = source.split("svg:").skip(1).filter_map(|rest| rest.split(':').next()).collect();
     let free = (0..=used.len()).find(|number| !used.contains(number.to_string().as_str()));
     format!("svg:{}:", free.unwrap_or_default())
+}
+
+/// One or more of U+FDD0, which is no character of a text. The source does not have as many in a row.
+fn free_sign(source: &str) -> String {
+    let longest = source.split(|c| c != '\u{fdd0}').map(|run| run.chars().count()).max().unwrap_or_default();
+    "\u{fdd0}".repeat(longest + 1)
+}
+
+/// Puts `sign` into each mention, and between it and what the parser would take together with it: the label of another link
+/// before or behind it, and the colon of a definition. A bracket behind a backslash gets none: next to a mark, the sign
+/// would keep it from being one.
+fn mark_mentions(source: &str, sign: &str) -> String {
+    let (mut text, mut done) = (String::new(), 0);
+    let is_escaped = |at: usize| source[..at].bytes().rev().take_while(|b| *b == b'\\').count() % 2 == 1;
+    for (start, _) in source.match_indices("[~").filter(|(at, _)| !is_escaped(*at)) {
+        let rest = &source[start + 2..];
+        let Some((label, behind)) = rest.find(['[', ']', '\n']).map(|end| rest.split_at(end)) else { continue };
+        let Some(behind) = behind.strip_prefix(']').filter(|_| user(label).is_some()) else { continue };
+        let is_behind_label = done < start && source[..start].ends_with(']');
+        text.extend([&source[done..start], if is_behind_label { sign } else { "" }, "[~", sign]);
+        done = source.len() - behind.len();
+        text += &source[start + 2..done];
+        text += if behind.starts_with(['[', ':']) { sign } else { "" };
+    }
+    text + &source[done..]
+}
+
+/// The name in the label `~name` of a link, if that is a mention.
+fn user(label: &str) -> Option<String> {
+    let mut name = String::new();
+    let mut chars = label.chars().peekable();
+    while let Some(c) = chars.next() {
+        let escaped = if c == '\\' { chars.next_if(char::is_ascii_punctuation) } else { None };
+        name.push(escaped.unwrap_or(c));
+    }
+    is_user(&name).then_some(name)
 }
 
 fn svg_starts(source: &str) -> Vec<Start> {
@@ -500,6 +561,8 @@ struct Parser<'s> {
     names: Vec<String>,
     /// As `free_mark` gives it.
     mark: String,
+    /// As `free_sign` gives it. It also begins the URL of a link that is a mention.
+    sign: String,
     cuts: Vec<Cut>,
     /// The cuts whose source is back in the text.
     restored: HashSet<usize>,
@@ -645,7 +708,10 @@ impl Parser<'_> {
         match style {
             _ if line.is_empty() => {}
             Some(style) => content.line.push(Inline::Styled(style, line)),
-            None if line.iter().all(|inline| matches!(inline, Inline::Text(_) | Inline::Code(_))) => {
+            None if line
+                .iter()
+                .all(|inline| matches!(inline, Inline::Text(_) | Inline::Code(_) | Inline::Mention(_))) =>
+            {
                 content.line.push(Inline::Code(plain(&line)))
             }
             None => {
@@ -952,6 +1018,14 @@ impl Parser<'_> {
                 self.read(&pieces(node), Place::Line, content);
                 content.push(Inline::Text("~".to_owned()));
             }
+            value @ (NodeValue::Link(link) | NodeValue::Image(link))
+                if let Some(name) = link.url.strip_prefix(&self.sign) =>
+            {
+                if matches!(value, NodeValue::Image(_)) {
+                    content.push(Inline::Text("!".to_owned()));
+                }
+                content.push(Inline::Mention(self.clean(name)));
+            }
             NodeValue::Link(link) | NodeValue::Image(link) if let Some(drawing) = self.cut(&link.url) => {
                 // `[a](<svg></svg>)` became a link only by the cut.
                 if !in_angle_brackets(node, link) {
@@ -1020,6 +1094,10 @@ impl Parser<'_> {
                 Inline::Link { content, .. } => {
                     self.lost.add("link in a link");
                     found.extend(content);
+                }
+                Inline::Mention(name) => {
+                    self.lost.add("link in a link");
+                    found.push(Inline::Text(format!("[~{name}]")));
                 }
                 Inline::Styled(style, line) => found.push(Inline::Styled(style, self.unlinked(line))),
                 inline => found.push(inline),
@@ -1182,6 +1260,12 @@ impl Parser<'_> {
                     NodeValue::SoftBreak | NodeValue::LineBreak => alt.push(' '),
                     NodeValue::FootnoteReference(reference) => alt += &format!("[^{}]", reference.name),
                     NodeValue::Subscript => alt.push('~'),
+                    value @ (NodeValue::Link(link) | NodeValue::Image(link))
+                        if let Some(name) = link.url.strip_prefix(&self.sign) =>
+                    {
+                        let sign = if matches!(value, NodeValue::Image(_)) { "!" } else { "" };
+                        alt += &format!("{sign}[~{name}]");
+                    }
                     _ => {}
                 },
                 NodeEdge::End(node) if matches!(node.data().value, NodeValue::Subscript) => alt.push('~'),
@@ -1228,7 +1312,7 @@ impl Parser<'_> {
         }
     }
 
-    /// Leaves out what XML cannot have, which an entity like `&#8;` can bring in, and the marks of `cut`.
+    /// Leaves out what XML cannot have, which an entity like `&#8;` can bring in, and the marks of `cut` and `mark_mentions`.
     fn clean(&mut self, text: &str) -> String {
         let restored;
         let mut text = text;
@@ -1242,7 +1326,7 @@ impl Parser<'_> {
         for _ in text.chars().filter(|c| bad(*c)) {
             self.lost.add("control character");
         }
-        text.replace(bad, "")
+        text.replace(bad, "").replace(&self.sign, "")
     }
 }
 

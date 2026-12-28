@@ -35,6 +35,9 @@ pub type Draw<'a> = &'a dyn Fn(&CodeBlock) -> Option<Result<String, String>>;
 /// Gives the file that has an attached image by the name of the attachment, if there is such a file.
 pub type Files<'a> = &'a dyn Fn(&str) -> Option<File<'a>>;
 
+/// Gives the name of the user that Confluence knows by a key, if there is one.
+pub type Users<'a> = &'a dyn Fn(&str) -> Option<String>;
+
 /// The Confluence macros that show code blocks, by the language of the block. No two languages have the same macro, and none
 /// has `code`, which shows the blocks of all other languages.
 pub type Macros = BTreeMap<String, String>;
@@ -53,6 +56,8 @@ pub struct Converted {
     /// The names of the attached images that the text has as the code blocks that they are drawn from. One that the text
     /// also has as an image is in `files` too.
     pub as_code: BTreeSet<String>,
+    /// As in `Body`.
+    pub users: BTreeSet<String>,
 }
 
 /// A body in the format of a server.
@@ -64,6 +69,9 @@ pub struct Body {
     pub images: Vec<Image>,
     /// The macros of `Macros` that the text has.
     pub macros: BTreeSet<String>,
+    /// What the mentions of the text have between `[~` and `]`: the name of a user, or `userkey:` and the key of one that
+    /// Confluence knows no name of.
+    pub users: BTreeSet<String>,
 }
 
 /// An image that the text of a body refers to by its name. The server shows it once a file of this name is attached.

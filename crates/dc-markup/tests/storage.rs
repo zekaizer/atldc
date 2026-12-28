@@ -178,7 +178,8 @@ fn a_drawing_is_twice_as_large_as_it_is_shown() {
 
             // The page and the file give the block, and the file alone the image in its size.
             let read = |_: &str| Some(File { path: name.clone(), content });
-            let back = storage_to_markdown(&got.text, &base, "DEV", &read, &Macros::new(), theme).expect("Markdown");
+            let back = storage_to_markdown(&got.text, &base, "DEV", &read, &Macros::new(), &|_| None, theme)
+                .expect("Markdown");
             assert_eq!((&*back.text, &*back.lost.to_string()), (block, ""), "{attributes}");
             let image = format!("a ![]({name})");
             let again = markdown_to_storage(&image, &|_| Some(content.clone()), &|_| None, &Macros::new(), theme);
@@ -359,8 +360,9 @@ fn the_stylesheet_of_an_svg_is_lost() {
 /// The Markdown of a body, and the body that this Markdown gives.
 fn again(storage: &str) -> (String, String) {
     let base = Url::parse("https://wiki.example.com").expect("URL");
-    let markdown =
-        storage_to_markdown(storage, &base, "DEV", &|_| None, &Macros::new(), &UNSTYLED).expect(storage).text;
+    let markdown = storage_to_markdown(storage, &base, "DEV", &|_| None, &Macros::new(), &|_| None, &UNSTYLED)
+        .expect(storage)
+        .text;
     let body =
         markdown_to_storage(&markdown, &|_| None, &|_| None, &Macros::new(), &UNSTYLED).expect("storage format").text;
     (markdown, body)
@@ -377,7 +379,8 @@ fn inline_code_has_the_style_of_the_theme() {
         let write =
             |theme| markdown_to_storage(markdown, &|_| None, &|_| None, &Macros::new(), theme).expect("storage format");
         let read = |storage: &str| {
-            let got = storage_to_markdown(storage, &base, "DEV", &|_| None, &Macros::new(), &THEME).expect(storage);
+            let got = storage_to_markdown(storage, &base, "DEV", &|_| None, &Macros::new(), &|_| None, &THEME)
+                .expect(storage);
             (got.text, got.lost.to_string())
         };
         let (plain, themed) = (write(&UNSTYLED), write(&THEME));
@@ -401,7 +404,8 @@ fn a_highlight_is_a_style_of_the_theme() {
     ] {
         let got = markdown_to_storage(markdown, &|_| None, &|_| None, &Macros::new(), &THEME).expect("storage format");
         assert_eq!((got.text, got.lost.to_string()), (storage.clone(), String::new()), "{markdown}");
-        let back = storage_to_markdown(&storage, &base, "DEV", &|_| None, &Macros::new(), &THEME).expect("Markdown");
+        let back = storage_to_markdown(&storage, &base, "DEV", &|_| None, &Macros::new(), &|_| None, &THEME)
+            .expect("Markdown");
         assert_eq!((back.text.as_str(), back.lost.to_string().as_str()), (markdown, ""), "{storage}");
     }
 }
@@ -553,7 +557,8 @@ fn a_relative_url_does_not_become_a_file() {
         ("<img src=\"file:///private/plan.svg\" />", "[image file:///private/plan.svg]"),
         ("<img src=\"C:\\private\\plan.svg\" />", "[image C:\\private\\plan.svg]"),
     ] {
-        let read = storage_to_markdown(image, &base, "DEV", &|_| None, &Macros::new(), &UNSTYLED).expect("Markdown");
+        let read = storage_to_markdown(image, &base, "DEV", &|_| None, &Macros::new(), &|_| None, &UNSTYLED)
+            .expect("Markdown");
         assert_eq!(read.text, markdown);
         let written = markdown_to_storage(&read.text, &|_| Some("<svg/>".into()), &|_| None, &Macros::new(), &UNSTYLED)
             .expect("storage format");
@@ -1213,9 +1218,16 @@ fn no_page_names_a_local_file() {
         "<img src=\"../a.svg\" /><ac:image><ri:url ri:value=\"../a.svg\" /></ac:image>![y](../a.svg)".to_owned(),
     ];
     for body in bodies {
-        let markdown =
-            storage_to_markdown(&format!("<p>{body}</p>"), &base, "DEV", &|_| None, &Macros::new(), &UNSTYLED)
-                .expect("Markdown");
+        let markdown = storage_to_markdown(
+            &format!("<p>{body}</p>"),
+            &base,
+            "DEV",
+            &|_| None,
+            &Macros::new(),
+            &|_| None,
+            &UNSTYLED,
+        )
+        .expect("Markdown");
         let got = markdown_to_storage(
             &markdown.text,
             &|path| panic!("{body} gives {:?}, which has {path}", markdown.text),
@@ -1236,7 +1248,7 @@ fn check(markdown: &str) {
     let Body { text: body, lost, images, .. } = got;
     let base = Url::parse("https://wiki.example.com").expect("URL");
     assert!(
-        storage_to_markdown(&body, &base, "DEV", &|_| None, &Macros::new(), &UNSTYLED).is_ok(),
+        storage_to_markdown(&body, &base, "DEV", &|_| None, &Macros::new(), &|_| None, &UNSTYLED).is_ok(),
         "{markdown:?} gives {body}"
     );
     let images: Vec<_> =
@@ -1481,7 +1493,8 @@ fn a_long_page_is_read_in_no_longer_than_its_length() {
                 let storage = format!("<p>{}&gt;)</p>", part.repeat(200_000 / part.len()));
                 let time = time(|| {
                     assert!(
-                        storage_to_markdown(&storage, base, "DEV", &|_| None, &Macros::new(), &UNSTYLED).is_ok(),
+                        storage_to_markdown(&storage, base, "DEV", &|_| None, &Macros::new(), &|_| None, &UNSTYLED)
+                            .is_ok(),
                         "{part}"
                     )
                 });

@@ -276,6 +276,72 @@
     "lost": ""
   },
   {
+    "name": "mentions",
+    "markdown": "[~kim] 글 **[~Kim Lee]**님, [~a.b-c_d@e.f][~10234] [~kim] (담당)",
+    "storage": "<p><ac:link><ri:user ri:username=\"kim\" /></ac:link> 글 <strong><ac:link><ri:user ri:username=\"Kim Lee\" /></ac:link></strong>님, <ac:link><ri:user ri:username=\"a.b-c_d@e.f\" /></ac:link><ac:link><ri:user ri:username=\"10234\" /></ac:link> <ac:link><ri:user ri:username=\"kim\" /></ac:link> (담당)</p>",
+    "lost": ""
+  },
+  {
+    "name": "mention-with-a-key",
+    "markdown": "[~userkey:2c92] [~userkey:] [~user:key]",
+    "storage": "<p><ac:link><ri:user ri:userkey=\"2c92\" /></ac:link> [~userkey:] <ac:link><ri:user ri:username=\"user:key\" /></ac:link></p>",
+    "lost": ""
+  },
+  {
+    "name": "mention-in-code",
+    "markdown": "`[~kim]` <code>a [~kim]</code> \\[~kim]\n\n```\n[a][~kim]: b\n```",
+    "storage": "<p><code>[~kim]</code> <code>a [~kim]</code> [~kim]</p><ac:structured-macro ac:name=\"code\"><ac:parameter ac:name=\"language\">text</ac:parameter><ac:plain-text-body><![CDATA[[a][~kim]: b]]></ac:plain-text-body></ac:structured-macro>",
+    "lost": ""
+  },
+  {
+    "name": "mentions-next-to-brackets",
+    "markdown": "[INFO][~kim][b](https://a.b)[~lee][c] [[~kim]] `a`[~kim][~lee]",
+    "storage": "<p>[INFO]<ac:link><ri:user ri:username=\"kim\" /></ac:link><a href=\"https://a.b\">b</a><ac:link><ri:user ri:username=\"lee\" /></ac:link>[c] [<ac:link><ri:user ri:username=\"kim\" /></ac:link>] <code>a</code><ac:link><ri:user ri:username=\"kim\" /></ac:link><ac:link><ri:user ri:username=\"lee\" /></ac:link></p>",
+    "lost": ""
+  },
+  {
+    "name": "mention-with-a-colon",
+    "markdown": "[~kim]: done\n\n[~kim]: https://a.b\n\n- [~kim]: `a`",
+    "storage": "<p><ac:link><ri:user ri:username=\"kim\" /></ac:link>: done</p><p><ac:link><ri:user ri:username=\"kim\" /></ac:link>: <a href=\"https://a.b\">https://a.b</a></p><ul><li><ac:link><ri:user ri:username=\"kim\" /></ac:link>: <code>a</code></li></ul>",
+    "lost": ""
+  },
+  {
+    "name": "mention-with-an-escape",
+    "markdown": "[~kim\\_lee] [~kim\\*lee]",
+    "storage": "<p><ac:link><ri:user ri:username=\"kim_lee\" /></ac:link> [~kim*lee]</p>",
+    "lost": ""
+  },
+  {
+    "name": "no-mentions",
+    "markdown": "[~] [~ kim] [~kim ] [a][~kim ] [~a|b] [~a<b] [~kim&amp;lee] [~~a~~] [^~a] [~kim](https://a.b)",
+    "storage": "<p>[~] [~ kim] [~kim ] [a][~kim ] [~a|b] [~a&lt;b] [~kim&amp;lee] [<del>a</del>] [^~a] <a href=\"https://a.b\">~kim</a></p>",
+    "lost": ""
+  },
+  {
+    "name": "no-mention-behind-a-backslash",
+    "markdown": "\\[~_]_ and \\\\[~kim]",
+    "storage": "<p>[~<em>]</em> and \\<ac:link><ri:user ri:username=\"kim\" /></ac:link></p>",
+    "lost": ""
+  },
+  {
+    "name": "mention-in-a-link",
+    "markdown": "[a [~kim]](https://a.b)",
+    "storage": "<p>[a <ac:link><ri:user ri:username=\"kim\" /></ac:link>](<a href=\"https://a.b\">https://a.b</a>)</p>",
+    "lost": ""
+  },
+  {
+    "name": "mention-with-the-form-of-an-image",
+    "markdown": "![~kim] [a ![~kim]](https://a.b) ![a [~kim]](https://a.b/c.png)",
+    "storage": "<p>!<ac:link><ri:user ri:username=\"kim\" /></ac:link> <a href=\"https://a.b\">a ![~kim]</a> <ac:image ac:alt=\"a [~kim]\"><ri:url ri:value=\"https://a.b/c.png\" /></ac:image></p>",
+    "lost": "link in a link"
+  },
+  {
+    "name": "mentions-in-blocks",
+    "markdown": "## [~kim]\n\n- [ ] [~kim] a\n\n> [!note] [~kim] b\n> c\n\n| [~kim] |\n| --- |\n| [~lee]: d |",
+    "storage": "<h2><ac:link><ri:user ri:username=\"kim\" /></ac:link></h2><ac:task-list><ac:task><ac:task-id>1</ac:task-id><ac:task-status>incomplete</ac:task-status><ac:task-body><ac:link><ri:user ri:username=\"kim\" /></ac:link> a</ac:task-body></ac:task></ac:task-list><ac:structured-macro ac:name=\"info\"><ac:rich-text-body><p><strong><ac:link><ri:user ri:username=\"kim\" /></ac:link> b</strong></p><p>c</p></ac:rich-text-body></ac:structured-macro><table><thead><tr><th><ac:link><ri:user ri:username=\"kim\" /></ac:link></th></tr></thead><tbody><tr><td><ac:link><ri:user ri:username=\"lee\" /></ac:link>: d</td></tr></tbody></table>",
+    "lost": ""
+  },
+  {
     "name": "read-emoticon",
     "markdown": ":tick: :rocket: 10:30:45",
     "storage": "<p>:tick: :rocket: 10:30:45</p>",

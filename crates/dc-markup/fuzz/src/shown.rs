@@ -117,6 +117,10 @@ impl Shown {
             element.name.clone() + &attributes.collect::<String>()
         };
         match element.name.as_str() {
+            "ac:link" if element.elements().any(|child| child.name == "ri:user") => {
+                let formats = self.formats();
+                self.inline(Part::Thing(format!("{:?} {formats}", element.children)));
+            }
             "strong" | "em" | "del" | "u" | "sub" | "sup" | "small" | "span" | "code" | "a" | "ac:link" => {
                 // The way back is after the end of a note.
                 if element.attribute("ac:anchor").starts_with("fnref-") {

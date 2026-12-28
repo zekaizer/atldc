@@ -31,7 +31,7 @@ fn write(text: &str) {
 
 fn read(text: &str) {
     let base = Url::parse("https://wiki.example.com").expect("URL");
-    let _ = storage_to_markdown(text, &base, "DEV", &|_| None, &Macros::new(), &common::THEME);
+    let _ = storage_to_markdown(text, &base, "DEV", &|_| None, &Macros::new(), &|_| None, &common::THEME);
 }
 
 fn write_wiki(text: &str) {

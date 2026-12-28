@@ -3,7 +3,7 @@
 use std::collections::{BTreeSet, HashSet};
 use std::mem::take;
 
-use crate::model::{Align, Block, Cell, Inline, Kind, Source, Style, Target, plain};
+use crate::model::{Align, Block, Cell, Inline, Kind, Source, Style, Target, USER_KEY, plain};
 use crate::parse::parse;
 use crate::theme::Css;
 use crate::{Body, CodeBlock, Draw, Lost, Macros, Theme};
@@ -31,6 +31,7 @@ pub fn markdown_to_storage(
         macros,
         theme,
         shown: BTreeSet::new(),
+        users: BTreeSet::new(),
         tasks: 0,
         attachments: HashSet::new(),
         unplaced: HashSet::new(),
@@ -39,7 +40,7 @@ pub fn markdown_to_storage(
     writer.blocks(&blocks);
     // The title of `expand` has only the text of an image.
     images.retain(|image| writer.attachments.contains(&image.name));
-    Ok(Body { text: writer.text, lost: writer.lost, images, macros: writer.shown })
+    Ok(Body { text: writer.text, lost: writer.lost, images, macros: writer.shown, users: writer.users })
 }
 
 struct Writer<'a> {
@@ -48,6 +49,8 @@ struct Writer<'a> {
     theme: &'a Theme,
     /// The names of those of `macros` that `text` has.
     shown: BTreeSet<String>,
+    /// As in `Body`.
+    users: BTreeSet<String>,
     /// The number of the last task: a page cannot have two tasks of one number.
     tasks: usize,
     /// The names that `text` has.
@@ -262,6 +265,12 @@ impl Writer<'_> {
                     });
                 }
                 Inline::Anchor(name) => self.anchor(name),
+                Inline::Mention(name) => {
+                    self.users.insert(name.clone());
+                    let (attribute, value) =
+                        name.strip_prefix(USER_KEY).map_or(("username", name.as_str()), |key| ("userkey", key));
+                    self.text += &format!("<ac:link><ri:user ri:{attribute}=\"{}\" /></ac:link>", escape(value));
+                }
                 Inline::Footnote { number, first } => {
                     if *first || self.unplaced.remove(number) {
                         self.anchor(&format!("fnref-{number}"));

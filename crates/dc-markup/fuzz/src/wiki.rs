@@ -200,6 +200,7 @@ const TARGETS: &[&str] = &[
     "^../b.svg",
     "../b.png",
     "~user",
+    "~a_b c",
     "ABC-1",
     "",
     "https://x.y/&#10;a",

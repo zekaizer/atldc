@@ -365,6 +365,7 @@ fn markdown(client: &Client<'_>, content: &Value, image: Files<'_>, macros: &Mac
         content["space"]["key"].as_str().unwrap_or(""),
         image,
         macros,
+        &|_| None,
         &theme::MARKUP,
     )
 }
@@ -699,8 +700,9 @@ mod tests {
     fn a_page_link_of_a_body_can_be_read() {
         let base = Url::parse("https://wiki.example.com/c").expect("URL");
         let link = "<ac:link><ri:page ri:content-title=\"a+b/c? #1%\" /></ac:link>";
-        let text =
-            storage_to_markdown(link, &base, "DEV", &|_| None, &Macros::new(), &theme::MARKUP).expect("Markdown").text;
+        let text = storage_to_markdown(link, &base, "DEV", &|_| None, &Macros::new(), &|_| None, &theme::MARKUP)
+            .expect("Markdown")
+            .text;
         let url = text.split_once("](").and_then(|(_, rest)| rest.strip_suffix(')')).expect("link");
         assert_eq!(page(url, &base).ok(), Some(Page::Titled { space: "DEV".into(), title: "a+b/c? #1%".into() }));
     }
