@@ -296,12 +296,12 @@ impl Form<'_> {
         Ok(Filled { fields, update, lines })
     }
 
-    /// Refuses if `given`, which has values by id, lacks a field that has to be there.
+    /// Refuses if a field that has to be there has no value, neither in `given` by its id nor in the issue.
     fn refuse_missing(&self, given: &Map<String, Value>) -> Result<(), Failure> {
-        let given = |id: &str| given.get(id).is_some_and(|value| !value.is_null());
+        let has = |id: &str| plain(given.get(id).unwrap_or(&self.issue["fields"][id])).is_some();
         let fields = self.fields.as_object().into_iter().flatten();
         let missing =
-            fields.filter(|(id, field)| field["required"] == true && field["hasDefaultValue"] != true && !given(id));
+            fields.filter(|(id, field)| field["required"] == true && field["hasDefaultValue"] != true && !has(id));
         let missing: Vec<_> = missing
             .map(|(id, field)| {
                 if let Some((_, option)) = self.options.iter().find(|(known, _)| known == id) {

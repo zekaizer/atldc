@@ -107,7 +107,7 @@ Measured with Jira 9.12 and Confluence 7.19 and 9.2:
    refuses if one is missing that has to be there. `--parent` makes a sub-task.
 3. **`issue transition --to` takes the name of the new status**, or the name or id of the transition. `read issue show`
    lists what is possible, and each entry of that list is taken as it is. If several transitions fit, atldc refuses and
-   lists them with their ids.
+   lists them with their ids. A field that the transition needs has to be given only if the issue has no value for it.
 4. **`issue link` and `issue unlink` read as a sentence**: `PROJ-1 "is blocked by" PROJ-2`. A link that is there already
    is no change, and atldc says so. Types of links can share a phrase. Then it is refused, with the phrases that name the
    type too, such as `"causes (Incident)"`, and both commands take those.

@@ -614,6 +614,33 @@ fn a_transition_is_given_as_it_is_listed() {
     }
 }
 
+/// Jira keeps the value of a field that the request does not have.
+#[test]
+fn a_transition_needs_only_what_the_issue_lacks() {
+    let server = || {
+        let field = |name: &str, kind: &str| json!({"name": name, "schema": {"type": kind, "items": "string"}, "operations": ["set"], "required": true, "hasDefaultValue": false});
+        let fields = json!({"assignee": field("Assignee", "user"), "labels": field("Labels", "array"), "duedate": field("Due Date", "date")});
+        let found = json!({"transitions": [{"id": "5", "name": "Done", "to": {"name": "Done"}, "fields": fields}]});
+        Server::by_line(move |line, _| if line.contains("/transitions?") { ok(found.clone()) } else { answer(line) })
+    };
+    let due = &["Done", "--set", "Due Date=2027-01-15"][..];
+    let of_server = server();
+    done(&transition("has-it", &of_server, "write", due));
+    let body = json!({"transition": {"id": "5"}, "fields": {"duedate": "2027-01-15"}});
+    assert_eq!(changes_of(&of_server), [("POST /rest/api/2/issue/PROJ-1/transitions".to_owned(), body)]);
+
+    for (name, more, missing) in [
+        ("lacks-date", &["Done"][..], "Due Date"),
+        ("lacks-list", &[due, &["--set", "Labels="]].concat(), "Labels"),
+        ("lacks-user", &[due, &["--set", "Assignee="]].concat(), "Assignee"),
+    ] {
+        let server = server();
+        let words = format!("error: the transition Done needs --set \"{missing}=...\"\n");
+        failed(&transition(name, &server, "write", more), 2, &[&words]);
+        assert_eq!(changes_of(&server), []);
+    }
+}
+
 /// Runs `COMMAND` for the issues PROJ-1 and PROJ-5.
 fn both(name: &str, server: &Server, grade: &str, command: &str, options: &[&str]) -> Out {
     run(name, &lab(server), &[&[grade, "issue", command, "PROJ-1", "PROJ-5"], options].concat())
