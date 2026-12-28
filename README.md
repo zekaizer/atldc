@@ -126,6 +126,12 @@ atldc preview page delete-unused-images 123456
 Confluence and Jira cannot mix checkboxes with other items in one list. atldc splits such a list where the kind
 changes, so that the checkboxes stay checkboxes, and names it as `simplified`.
 
+This lists all pages below a page, each with its version and the pages above it, but without their bodies:
+
+```bash
+atldc read page search 'ancestor = 123456' --limit 200 --json --server corp
+```
+
 A project can need fields that `issue create` has no option for. This lists them, and `--fields-file` takes
 their values as a JSON object:
 

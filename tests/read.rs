@@ -284,7 +284,11 @@ fn page_search_lists_ids() {
     let server = Server::start(move |_, _| ok(json!({"results": results, "size": 2, "totalSize": 2})));
     let out = run("page-search", &lab(&server), &["read", "page", "search", "text ~ \"a b\""]);
     done(&out);
-    assert_eq!(server.lines(), ["GET /rest/api/search?cql=text+%7E+%22a+b%22&limit=20&expand=content.space"]);
+    assert_eq!(
+        server.lines(),
+        ["GET /rest/api/search?cql=text+%7E+%22a+b%22&limit=20&\
+             expand=content.space%2Ccontent.ancestors%2Ccontent.version"]
+    );
     assert_eq!(
         out.stdout,
         "2 results on server lab

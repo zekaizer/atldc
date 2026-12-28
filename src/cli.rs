@@ -29,7 +29,8 @@ Commands:
   atldc read page comments <PAGE>    All comments, as Markdown
   atldc read page comment <PAGE> <COMMENT>
                                      One comment, as Markdown. To copy or change it, add --save <FILE.md>
-  atldc read page search <CQL>
+  atldc read page search <CQL>       With --json also the version of each page and the pages above it. 'ancestor = 123456'
+                                     finds all pages below a page
   atldc <preview|write> issue create --project <KEY> --type <TYPE> --title <TEXT> [--body-file <FILE>] [--fields-file <FILE.json>]
   atldc <preview|write> issue comment <ISSUE> --body-file <FILE>
   atldc <preview|write> issue update <ISSUE> --body-file <FILE> --body-hash <HASH> [--allow-loss]

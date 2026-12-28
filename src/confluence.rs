@@ -82,7 +82,8 @@ fn tiny(code: &str) -> Option<Page> {
 }
 
 pub fn search(client: &Client<'_>, cql: &str, limit: u32) -> Result<Value, Failure> {
-    let query = [("cql", cql), ("limit", &limit.to_string()), ("expand", "content.space")];
+    let expand = "content.space,content.ancestors,content.version";
+    let query = [("cql", cql), ("limit", &limit.to_string()), ("expand", expand)];
     client.get(&["rest", "api", "search"], &query, "results")
 }
 
