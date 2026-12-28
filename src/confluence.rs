@@ -350,7 +350,12 @@ pub fn update(base: &Url, old: &Value, body: &str) -> Request {
     let new = json!({
         "type": old["type"], "title": old["title"], "version": {"number": next}, "body": storage(body)
     });
-    Request::put(page_url(base, &text(&old["id"])), new)
+    Request::put(url_of(base, old), new)
+}
+
+/// Where a change of the page or comment goes.
+pub fn url_of(base: &Url, content: &Value) -> Url {
+    page_url(base, &text(&content["id"]))
 }
 
 /// Refuses if the server lacks one of the macros in `used`. It would take a body with it all the same and show a

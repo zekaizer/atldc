@@ -17,6 +17,12 @@ const UPDATE_ISSUE: [&str; 3] = ["issue", "update", "PROJ-1"];
 const UPDATE_ISSUE_COMMENT: [&str; 4] = ["issue", "update-comment", "PROJ-1", "10100"];
 const UPDATES: [&[&str]; 4] = [&UPDATE_PAGE, &UPDATE_PAGE_COMMENT, &UPDATE_ISSUE, &UPDATE_ISSUE_COMMENT];
 
+const DELETE_PAGE: [&str; 3] = ["page", "delete", "123"];
+const DELETE_PAGE_COMMENT: [&str; 4] = ["page", "delete-comment", "123", "778"];
+const DELETE_ISSUE: [&str; 3] = ["issue", "delete", "PROJ-1"];
+const DELETE_ISSUE_COMMENT: [&str; 4] = ["issue", "delete-comment", "PROJ-1", "10100"];
+const DELETES: [&[&str]; 4] = [&DELETE_PAGE, &DELETE_PAGE_COMMENT, &DELETE_ISSUE, &DELETE_ISSUE_COMMENT];
+
 /// The bodies on the server.
 #[derive(Clone)]
 struct Bodies {
@@ -78,6 +84,10 @@ impl Bodies {
             "PUT /rest/api/content/778" => ok(json!({"id": "778", "type": "comment"})),
             "PUT /rest/api/2/issue/PROJ-1" => Reply { body: vec![], ..status(204, json!(0)) },
             "PUT /rest/api/2/issue/PROJ-1/comment/10100" => ok(json!({"id": "10100"})),
+            "DELETE /rest/api/content/123"
+            | "DELETE /rest/api/content/778"
+            | "DELETE /rest/api/2/issue/PROJ-1"
+            | "DELETE /rest/api/2/issue/PROJ-1/comment/10100" => Reply { body: vec![], ..status(204, json!(0)) },
             line if line.starts_with("POST ") && line.contains("/attachment") => ok(json!({"results": []})),
             _ => status(404, json!({"message": "No content found", "errorMessages": []})),
         }
@@ -330,6 +340,96 @@ fn a_macro_that_the_server_does_not_have_stops_the_update() {
     assert!(!changes(&server).iter().any(|line| line.starts_with("PUT ")), "{:?}", server.lines());
 }
 
+/// Runs a deletion on a server that allows it.
+fn delete(name: &str, server: &Server, grade: &str, command: &[&str], hash: &str, more: &[&str]) -> Out {
+    let config = lab(server).replace("[servers.lab]\n", "[servers.lab]\nallow_delete = true\n");
+    run(name, &config, &[&[grade], command, &["--body-hash", hash], more].concat())
+}
+
+#[test]
+fn what_was_read_is_deleted() {
+    for (command, line, named) in [
+        (DELETES[0], "DELETE /rest/api/content/123", "page 123 Notes"),
+        (DELETES[1], "DELETE /rest/api/content/778", "comment 778 on page 123"),
+        (DELETES[2], "DELETE /rest/api/2/issue/PROJ-1", "issue PROJ-1 Login fails"),
+        (DELETES[3], "DELETE /rest/api/2/issue/PROJ-1/comment/10100", "comment 10100 on PROJ-1"),
+    ] {
+        let server = plain().serve();
+        let out = delete("deleted", &server, "write", command, &plain().hash(command), &[]);
+        done(&out);
+        assert_eq!(changes(&server), [line]);
+        assert_eq!(out.stdout, format!("Deleted {named} (server lab)\n"));
+        let out = delete("deleted", &server, "write", command, &hash("Older"), &[]);
+        failed(&out, 2, &[&hash("Older"), "read it again", "nothing was changed"]);
+        assert_eq!(changes(&server), [line]);
+    }
+}
+
+#[test]
+fn a_preview_of_a_deletion_shows_what_goes() {
+    // What Markdown cannot hold is no obstacle here.
+    let bodies = Bodies { page: "<p>a <ac:emoticon ac:name=\"tick\" /></p>", ..plain() };
+    for (command, about) in [
+        (
+            DELETES[0],
+            "Deletion of page 123 Notes\nIt goes to the trash of space DEV, and the pages below it stay.\n\n\
+             Body (Confluence storage format):\n<p>a <ac:emoticon ac:name=\"tick\" /></p>\n",
+        ),
+        (
+            DELETES[1],
+            "Deletion of comment 778 on page 123\nNothing can bring it back. The replies to it stay.\n\n\
+             Body (Confluence storage format):\n<p>Old note</p>\n",
+        ),
+        (
+            DELETES[2],
+            "Deletion of issue PROJ-1 Login fails\nNothing can bring it back. Comments that go with it: 1, attachments: 0\n\n\
+             Body (Jira wiki markup):\nOld issue\n",
+        ),
+        (
+            DELETES[3],
+            "Deletion of comment 10100 on PROJ-1\nNothing can bring it back.\n\nBody (Jira wiki markup):\nOld remark\n",
+        ),
+    ] {
+        let server = bodies.clone().serve();
+        let out = delete("goes", &server, "preview", command, &bodies.hash(command), &[]);
+        done(&out);
+        let head = "Preview: nothing was changed. The same command with write sends this to server lab at";
+        assert_eq!(out.stdout, format!("{head} {}/\n\n{about}", server.url));
+        let out = delete("goes", &server, "preview", command, &bodies.hash(command), &["--json"]);
+        done(&out);
+        let preview: Value = serde_json::from_str(&out.stdout).expect("JSON");
+        assert_eq!(changes(&server), [""; 0]);
+        done(&delete("goes", &server, "write", command, &bodies.hash(command), &[]));
+        let url = changes(&server)[0].replace("DELETE ", &server.url);
+        assert_eq!(preview["request"], json!({"method": "DELETE", "url": url}));
+    }
+}
+
+#[test]
+fn a_deletion_that_may_have_worked_says_so() {
+    for command in DELETES {
+        for (reply, code, is_unsure) in [
+            ((|| status(0, json!(0))) as fn() -> Reply, 1, true),
+            (|| status(504, json!(0)), 1, true),
+            (|| Reply { body: "<html>Sign in</html>".into(), ..ok(json!(0)) }, 1, true),
+            (|| status(400, json!({"message": "Has sub-tasks", "errorMessages": ["Has sub-tasks"]})), 1, false),
+            (|| status(403, json!({"message": "No permission"})), 4, false),
+            (|| status(429, json!(0)).header("Retry-After", "0"), 5, false),
+        ] {
+            let server = Server::by_line(
+                move |line, _| {
+                    if line.starts_with("DELETE ") { reply() } else { plain().answer(line) }
+                },
+            );
+            let out = delete("unsure-deletion", &server, "write", command, &plain().hash(command), &[]);
+            failed(&out, code, &[]);
+            assert_eq!(out.stderr.contains("may have been deleted all the same"), is_unsure, "{}", out.stderr);
+            assert_eq!(out.stderr.contains("was not deleted"), !is_unsure, "{}", out.stderr);
+            assert_eq!(changes(&server).len(), if code == 5 { 3 } else { 1 });
+        }
+    }
+}
+
 #[test]
 fn a_command_takes_only_what_it_names() {
     let server = plain().serve();
@@ -342,6 +442,9 @@ fn a_command_takes_only_what_it_names() {
     ] {
         for grade in GRADES {
             failed(&update("named", &server, grade, command, &hash, &[]), 4, &[reason]);
+            let delete_it = command[1].replace("update", "delete");
+            let command = [&[command[0], &delete_it], &command[2..]].concat();
+            failed(&delete("named", &server, grade, &command, &hash, &[]), 4, &[reason]);
         }
     }
     assert_eq!(changes(&server), [""; 0]);

@@ -110,6 +110,10 @@ const WRITES: &[&[&str]] = &[
     &["issue", "update-comment", "PROJ-123", "10100", "--body-file", "note.md", "--body-hash", "x", "--allow-loss"],
     &["page", "update", "123456", "--body-file", "note.md", "--body-hash", "x"],
     &["page", "update-comment", "123456", "778", "--body-file", "note.md", "--body-hash", "x"],
+    &["issue", "delete", "PROJ-123", "--body-hash", "x"],
+    &["issue", "delete-comment", "PROJ-123", "10100", "--body-hash", "x"],
+    &["page", "delete", "123456", "--body-hash", "x"],
+    &["page", "delete-comment", "123456", "778", "--body-hash", "x"],
 ];
 
 #[test]
@@ -119,7 +123,8 @@ fn accepts_every_command_under_its_grade() {
     }
     for args in WRITES {
         for grade in ["preview", "write"] {
-            reaches(&atldc("writes", Some(ONE), &[&[grade], *args].concat()), "lab");
+            let config = format!("{ONE}allow_delete = true\n");
+            reaches(&atldc("writes", Some(&config), &[&[grade], *args].concat()), "lab");
         }
     }
 }
@@ -136,6 +141,8 @@ fn refuses_other_shapes() {
         &["write", "page", "comment", "123456", "--body-file", "note.md", "--dry-run"],
         &["write", "page", "comment", "123456"],
         &["write", "page", "update", "123456", "--body-file", "note.md"],
+        &["write", "page", "delete", "123456"],
+        &["write", "page", "delete", "123456", "778", "--body-hash", "x"],
         &["r", "issue", "show", "PROJ-123"],
         &["read", "issue", "show", "PROJ-123", "--serv", "lab"],
         &["read", "page", "show", "1", "--part", "2", "--json"],
@@ -263,6 +270,29 @@ fn a_read_only_server_takes_reads_and_previews_but_no_write() {
         &atldc("ro", Some(TWO), &["write", "page", "comment", url, "--body-file", "note.md"]),
         &["corp", "read_only"],
     );
+}
+
+#[test]
+fn a_server_deletes_only_if_its_config_allows_it() {
+    let corp = TWO.replace("read_only = true", "allow_delete = true");
+    for command in [
+        &["issue", "delete", "PROJ-1"][..],
+        &["issue", "delete-comment", "PROJ-1", "5"],
+        &["page", "delete", "1"],
+        &["page", "delete-comment", "1", "5"],
+    ] {
+        let call = |config: &str, grade: &str, server: &str| {
+            let args = [&[grade], command, &["--body-hash", "x", "--server", server]].concat();
+            atldc("allow-delete", Some(config), &args)
+        };
+        refused(&call(&corp, "write", "lab"), &["server lab", "allow_delete", "allow-delete/atldc/config.toml"]);
+        reaches(&call(&corp, "preview", "lab"), "lab");
+        reaches(&call(&corp, "write", "corp"), "corp");
+        refused(
+            &call(&TWO.replace("read_only = true", "read_only = true\nallow_delete = true"), "write", "corp"),
+            &["read_only"],
+        );
+    }
 }
 
 #[test]

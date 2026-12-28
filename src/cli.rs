@@ -35,11 +35,17 @@ Commands:
   atldc <preview|write> issue update <ISSUE> --body-file <FILE> --body-hash <HASH> [--allow-loss]
                                      Replace the description
   atldc <preview|write> issue update-comment <ISSUE> <COMMENT> --body-file <FILE> --body-hash <HASH> [--allow-loss]
+  atldc <preview|write> issue delete <ISSUE> --body-hash <HASH>
+                                     With its comments and attachments, for good
+  atldc <preview|write> issue delete-comment <ISSUE> <COMMENT> --body-hash <HASH>
   atldc <preview|write> page create --space <KEY> --title <TEXT> [--parent <PAGE>] --body-file <FILE>
   atldc <preview|write> page comment <PAGE> --body-file <FILE>
   atldc <preview|write> page update <PAGE> --body-file <FILE> --body-hash <HASH> [--allow-loss]
                                      Replace the body
   atldc <preview|write> page update-comment <PAGE> <COMMENT> --body-file <FILE> --body-hash <HASH> [--allow-loss]
+  atldc <preview|write> page delete <PAGE> --body-hash <HASH>
+                                     To the trash of its space
+  atldc <preview|write> page delete-comment <PAGE> <COMMENT> --body-hash <HASH>
 
 <ISSUE> is an issue key or its URL. <PAGE> is a page id or its URL. <COMMENT> is the id of a comment.
 The same id can exist on several servers, as a different issue or page.
@@ -59,8 +65,8 @@ Options:
                        would show as plain text. SVG, PNG, JPEG, GIF, WebP and BMP files that it shows by a relative path
                        are attached. A ```mermaid block is attached as an image of the diagram.
                        On a page, a block in a language of confluence_macros in config.toml is sent as that macro instead
-  --body-hash <HASH>   The hash that read prints with the body that is to be replaced. If the body on the server has another
-                       hash by now, nothing is changed
+  --body-hash <HASH>   The hash that read prints with the body that is to be replaced or deleted. If the body on the server
+                       has another hash by now, nothing is changed
   --allow-loss         Replace a body although it has something that Markdown cannot hold, which is then gone. Without this
                        it is refused, with a list of what that is
   --fields-file <FILE.json>
@@ -71,7 +77,8 @@ Options:
 
 Exit codes: 0 done, 1 failed, 2 refused and nothing changed, 3 token not accepted, 4 not found or not visible to you,
 5 rate limit
-Servers are in ~/.config/atldc/config.toml, their tokens in .env beside it.
+Servers are in ~/.config/atldc/config.toml, their tokens in .env beside it. write deletes only on a server that has
+allow_delete = true there.
 ";
 
 /// Options exist only on the last word: a permission rule matches the start of the command line, so nothing may come
@@ -263,6 +270,29 @@ pub enum ChangeIssue {
         #[command(flatten)]
         common: Common,
     },
+    /// Delete an issue with its comments and attachments, for good
+    Delete {
+        /// Issue key or URL
+        issue: String,
+        /// The hash that read prints with the body that is to be deleted
+        #[arg(long, value_name = "HASH")]
+        body_hash: String,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Delete a comment, for good
+    DeleteComment {
+        /// Issue key or URL
+        issue: String,
+        /// The id of the comment
+        #[arg(value_parser = id)]
+        comment: String,
+        /// The hash that read prints with the body that is to be deleted
+        #[arg(long, value_name = "HASH")]
+        body_hash: String,
+        #[command(flatten)]
+        common: Common,
+    },
 }
 
 #[derive(Args)]
@@ -325,6 +355,29 @@ pub enum ChangePage {
         #[command(flatten)]
         common: Common,
     },
+    /// Move a page to the trash of its space
+    Delete {
+        /// Page id or URL
+        page: String,
+        /// The hash that read prints with the body that is to be deleted
+        #[arg(long, value_name = "HASH")]
+        body_hash: String,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Delete a comment, for good
+    DeleteComment {
+        /// Page id or URL
+        page: String,
+        /// The id of the comment
+        #[arg(value_parser = id)]
+        comment: String,
+        /// The hash that read prints with the body that is to be deleted
+        #[arg(long, value_name = "HASH")]
+        body_hash: String,
+        #[command(flatten)]
+        common: Common,
+    },
 }
 
 #[derive(Args)]
@@ -374,12 +427,12 @@ fn id(text: &str) -> Result<String, &'static str> {
 
 impl Cli {
     pub fn call(&self) -> Call {
-        let (writes, (product, target, common)) = match &self.grade {
-            Grade::Read(read) => (false, read.parts()),
-            Grade::Preview(change) => (false, change.parts()),
-            Grade::Write(change) => (true, change.parts()),
+        let (writes, deletes, (product, target, common)) = match &self.grade {
+            Grade::Read(read) => (false, false, read.parts()),
+            Grade::Preview(change) => (false, false, change.parts()),
+            Grade::Write(change) => (true, change.deletes(), change.parts()),
         };
-        Call { product, target: target.cloned(), server: common.server.clone(), writes, json: common.json }
+        Call { product, target: target.cloned(), server: common.server.clone(), writes, deletes, json: common.json }
     }
 }
 
@@ -405,19 +458,31 @@ impl Read {
 }
 
 impl Change {
+    fn deletes(&self) -> bool {
+        matches!(
+            self,
+            Change::Issue(ChangeIssue::Delete { .. } | ChangeIssue::DeleteComment { .. })
+                | Change::Page(ChangePage::Delete { .. } | ChangePage::DeleteComment { .. })
+        )
+    }
+
     fn parts(&self) -> Parts<'_> {
         match self {
             Change::Issue(ChangeIssue::Create { common, .. }) => (Product::Jira, None, common),
             Change::Issue(
                 ChangeIssue::Comment { issue, common, .. }
                 | ChangeIssue::Update { issue, common, .. }
-                | ChangeIssue::UpdateComment { issue, common, .. },
+                | ChangeIssue::UpdateComment { issue, common, .. }
+                | ChangeIssue::Delete { issue, common, .. }
+                | ChangeIssue::DeleteComment { issue, common, .. },
             ) => (Product::Jira, Some(issue), common),
             Change::Page(ChangePage::Create { parent, common, .. }) => (Product::Confluence, parent.as_ref(), common),
             Change::Page(
                 ChangePage::Comment { page, common, .. }
                 | ChangePage::Update { page, common, .. }
-                | ChangePage::UpdateComment { page, common, .. },
+                | ChangePage::UpdateComment { page, common, .. }
+                | ChangePage::Delete { page, common, .. }
+                | ChangePage::DeleteComment { page, common, .. },
             ) => (Product::Confluence, Some(page), common),
         }
     }
@@ -441,7 +506,7 @@ mod tests {
     fn help_lists_every_command_with_its_options() {
         let mut all = Vec::new();
         leaves(&Cli::command(), "atldc", &mut all);
-        assert_eq!(all.len(), 24);
+        assert_eq!(all.len(), 32);
         for (path, command) in all {
             let shown = path
                 .replace("atldc preview ", "atldc <preview|write> ")

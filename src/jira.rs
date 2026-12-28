@@ -367,18 +367,32 @@ pub fn comment(base: &Url, key: &str, body: &str) -> Request {
     Request::post(below(base, &["rest", "api", "2", "issue", key, "comment"]), json!({"body": body}))
 }
 
-/// The description as it is, for a change of it.
-pub fn old_issue(client: &Client<'_>, key: &str) -> Result<Old, Failure> {
+/// The issue, and its description as it is, for a change of it.
+pub fn old_issue(client: &Client<'_>, key: &str) -> Result<(Value, Old), Failure> {
     let issue = show(client, key)?;
-    Ok(Old {
+    let old = Old {
         name: format!("issue {key} {}", text(&issue["fields"]["summary"])),
         url: client.url(&["browse", key]),
         body: description(&issue).to_owned(),
         loss: loss(&issue, description(&issue)),
-    })
+    };
+    Ok((issue, old))
 }
 
-/// As `old_issue`, for a comment.
+/// What goes with an issue that is deleted.
+pub fn goes_with(issue: &Value) -> String {
+    format!("Comments that go with it: {}, attachments: {}", comments(issue).1, attachments(issue).len())
+}
+
+pub fn issue_url(base: &Url, key: &str) -> Url {
+    below(base, &["rest", "api", "2", "issue", key])
+}
+
+pub fn comment_url(base: &Url, key: &str, id: &str) -> Url {
+    below(base, &["rest", "api", "2", "issue", key, "comment", id])
+}
+
+/// A comment as it is, for a change of it.
 pub fn old_comment(client: &Client<'_>, key: &str, id: &str) -> Result<Old, Failure> {
     let (comment, issue) = (show_comment(client, key, id)?, show(client, key)?);
     let body = comment["body"].as_str().unwrap_or_default();
@@ -397,12 +411,12 @@ fn loss(issue: &Value, wiki: &str) -> Option<String> {
 }
 
 pub fn update(base: &Url, key: &str, description: &str) -> Request {
-    Request::put(below(base, &["rest", "api", "2", "issue", key]), json!({"fields": {"description": description}}))
+    Request::put(issue_url(base, key), json!({"fields": {"description": description}}))
 }
 
 /// Without a visibility here, the comment keeps the one that it has.
 pub fn update_comment(base: &Url, key: &str, id: &str, body: &str) -> Request {
-    Request::put(below(base, &["rest", "api", "2", "issue", key, "comment", id]), json!({"body": body}))
+    Request::put(comment_url(base, key, id), json!({"body": body}))
 }
 
 pub fn attachments_url(base: &Url, key: &str) -> Url {

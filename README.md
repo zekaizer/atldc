@@ -34,6 +34,7 @@ ca_file = "corp-ca.pem"
 - The URL is what stands before `/browse/` in the address of an issue, and before `/display/`,
   `/spaces/` or `/pages/` in that of a page.
 - `read_only = true` refuses every `write` to the server.
+- `allow_delete = true` lets `write` delete issues, pages and comments on the server. Without it, atldc refuses to.
 - `ca_file` is for a server whose certificate the system does not trust. The path starts at the config.
 - `confluence_macros` is for a Confluence with an app that draws diagrams from their source, such as PlantUML.
   The code blocks of the language go to a page as the macro of the app, and come back as code blocks:
@@ -112,7 +113,8 @@ atldc write page update 123456 --body-file notes.md --body-hash 32d2e1277b8c18e8
 ```
 
 If somebody has changed the page since, or if it has something that Markdown cannot hold, such as a macro, atldc
-refuses and says so. The same goes for the description of an issue and for comments.
+refuses and says so. The same goes for the description of an issue and for comments. `delete` and `delete-comment`
+need the hash too.
 
 A project can need fields that `issue create` has no option for. This lists them, and `--fields-file` takes
 their values as a JSON object:

@@ -28,6 +28,8 @@ pub struct Call {
     pub target: Option<String>,
     pub server: Option<String>,
     pub writes: bool,
+    /// Set for a write that deletes.
+    pub deletes: bool,
     pub json: bool,
 }
 
@@ -60,6 +62,8 @@ struct Server {
     confluence: Option<Url>,
     #[serde(default)]
     read_only: bool,
+    #[serde(default)]
+    allow_delete: bool,
     ca_file: Option<PathBuf>,
     #[serde(default)]
     confluence_macros: Macros,
@@ -165,6 +169,11 @@ impl Config {
         if call.writes && self.servers[selected.name].read_only {
             let path = self.path.display();
             return Err(format!("server {} is read_only in {path}; read and preview still work", selected.name));
+        }
+        if call.deletes && !self.servers[selected.name].allow_delete {
+            let path = self.path.display();
+            let rule = "write deletes only with allow_delete = true for the server";
+            return Err(format!("{rule}, which server {} does not have in {path}; preview still works", selected.name));
         }
         Ok(selected)
     }

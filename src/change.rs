@@ -14,7 +14,7 @@ use crate::parts::Output;
 use crate::servers::Selected;
 use crate::{confluence, jira, mermaid};
 
-/// A body on the server that a command replaces.
+/// A body on the server that a command replaces, or deletes with all that has it.
 pub struct Old {
     /// `page 123 Notes`, for example.
     pub name: String,
@@ -91,7 +91,7 @@ pub fn run<'a>(
         Change::Issue(ChangeIssue::Update { issue, body, replace, .. }) => {
             let key = jira::key(issue).map_err(Failure::refused)?;
             let body = read(&body.body_file, &markdown_to_wiki)?;
-            let old = jira::old_issue(connected()?, &key)?;
+            let (_, old) = jira::old_issue(connected()?, &key)?;
             let request = jira::update(base, &key, &body.text);
             printer.replace(&old, replace, &request, WIKI, &body, |client| {
                 attach_missing(client, &jira::attachments_url(base, &key), &jira::missing(client, &key, &body.images)?)
@@ -105,6 +105,17 @@ pub fn run<'a>(
             printer.replace(&old, replace, &request, WIKI, &body, |client| {
                 attach_missing(client, &jira::attachments_url(base, &key), &jira::missing(client, &key, &body.images)?)
             })
+        }
+        Change::Issue(ChangeIssue::Delete { issue, body_hash, .. }) => {
+            let key = jira::key(issue).map_err(Failure::refused)?;
+            let (found, old) = jira::old_issue(connected()?, &key)?;
+            let effect = format!("{FOR_GOOD} {}", jira::goes_with(&found));
+            printer.delete(&old, body_hash, jira::issue_url(base, &key), WIKI, &effect)
+        }
+        Change::Issue(ChangeIssue::DeleteComment { issue, comment, body_hash, .. }) => {
+            let key = jira::key(issue).map_err(Failure::refused)?;
+            let old = jira::old_comment(connected()?, &key, comment)?;
+            printer.delete(&old, body_hash, jira::comment_url(base, &key, comment), WIKI, FOR_GOOD)
         }
         Change::Page(ChangePage::Create { space, title, parent, body, .. }) => {
             let parent = parent.as_ref().map(|parent| confluence::page(parent, base)).transpose();
@@ -163,8 +174,23 @@ pub fn run<'a>(
                 attach_missing(client, &confluence::attachments_url(base, id), &missing)
             })
         }
+        Change::Page(ChangePage::Delete { page, body_hash, .. }) => {
+            let page = confluence::page(page, base).map_err(Failure::refused)?;
+            let (found, old) = confluence::old_page(connected()?, &page, server.confluence_macros)?;
+            let space = found["space"]["key"].as_str().unwrap_or("-");
+            let effect = format!("It goes to the trash of space {space}, and the pages below it stay.");
+            printer.delete(&old, body_hash, confluence::url_of(base, &found), STORAGE, &effect)
+        }
+        Change::Page(ChangePage::DeleteComment { page, comment, body_hash, .. }) => {
+            let page = confluence::page(page, base).map_err(Failure::refused)?;
+            let (found, old) = confluence::old_comment(connected()?, &page, comment, server.confluence_macros)?;
+            let effect = format!("{FOR_GOOD} The replies to it stay.");
+            printer.delete(&old, body_hash, confluence::url_of(base, &found), STORAGE, &effect)
+        }
     }
 }
+
+const FOR_GOOD: &str = "Nothing can bring it back.";
 
 /// Attaches the images and says if there were any.
 fn attach_missing(client: &Client<'_>, attachments: &Url, missing: &[&Image]) -> Result<bool, Failure> {
@@ -307,6 +333,22 @@ struct Printer<'a> {
 }
 
 impl Printer<'_> {
+    /// Deletes what has the body `old` and is at `url`, if that is what the caller has read. `effect` says what else that
+    /// means.
+    fn delete(&self, old: &Old, hash: &str, url: Url, format: &str, effect: &str) -> Result<Output, Failure> {
+        let name = &old.name;
+        old.check(hash)?;
+        let request = Request::delete(url);
+        let about = format!("Deletion of {name}\n{effect}\n\nBody ({format}):\n{}\n", old.body);
+        let send = |client: &Client<'_>| {
+            client.send(&request).map_err(|failure| {
+                let done = if failure.unsure { "may have been deleted all the same" } else { "was not deleted" };
+                failure.and(&format!("{name} {done}"))
+            })
+        };
+        self.finish(&request, &Lost::default(), &[], &about, send, |_| name.clone())
+    }
+
     /// Puts `body` in place of `old`, if that is what the caller has read. `prepare` does what comes before `request`, and
     /// says if it attached images.
     fn replace(
@@ -374,7 +416,10 @@ impl Printer<'_> {
                     Method::Put => "PUT",
                     Method::Delete => "DELETE",
                 };
-                let request = json!({"method": method, "url": post.url, "body": post.body});
+                let mut request = json!({"method": method, "url": post.url});
+                if !post.body.is_null() {
+                    request["body"] = post.body.clone();
+                }
                 let images = images.iter().map(|image| match image.media_type {
                     "image/svg+xml" => json!({"name": image.name, "content": String::from_utf8_lossy(&image.content)}),
                     _ => json!({"name": image.name, "bytes": image.content.len()}),
