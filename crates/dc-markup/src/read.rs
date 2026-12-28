@@ -1111,31 +1111,9 @@ impl Writer<'_, '_> {
             }
             let origin = Origin { line, shell: take(&mut self.lost), ..whole };
             parts.push(Part { origin, ..code_block(language, code) });
-            self.add(parts, body);
-            if parts.len() > first + 1 {
-                self.bind(&mut parts[first..], element, Lost::default());
-            }
-            return;
-        }
-        if let Some(kind) = Kind::of_macro(name) {
-            self.note(element);
-            let shell = take(&mut self.lost);
-            let (title, spans) = self.title(element, None).unwrap_or_default();
-            let title = if title.is_empty() { title } else { format!(" {title}") };
-            let lost = take(&mut self.lost);
-            let mut inside = Vec::from_iter(code.map(|code| code_block("", &code)));
-            for (part, body) in inside.iter_mut().zip(element.child("ac:plain-text-body")) {
-                part.origin = Origin { line: line.clone(), ..Origin::of(&body.place) };
-            }
-            self.add_to(&mut inside, body, Role::Paragraph);
-            let text = quote(&format!("[!{}]{title}\n{}", kind.name(), join(&inside, false)));
-            let inner = inside.iter_mut().map(|part| take(&mut part.origin)).collect();
-            let start = rich.and_then(Element::start);
-            let line = element.title().and_then(|title| title.inside.clone());
-            let origin = Origin { inner, start, line, spans, lost, shell, ..whole };
-            return parts.push(Part { origin, ..Part::new(Shape::Quote, text) });
-        }
-        if is_code(name) {
+        } else if let Some(kind) = Kind::of_macro(name) {
+            return parts.push(self.callout(element, kind));
+        } else if is_code(name) {
             if let Some((title, spans)) = self.title(element, Some(Style::Strong)) {
                 self.lost.add("code title");
                 let origin = Origin { spans, shell: take(&mut self.lost), ..Origin::default() };
@@ -1175,6 +1153,27 @@ impl Writer<'_, '_> {
         if parts.len() > first + 1 {
             self.bind(&mut parts[first..], element, Lost::default());
         }
+    }
+
+    fn callout(&mut self, element: &Element, kind: Kind) -> Part {
+        self.note(element);
+        let shell = take(&mut self.lost);
+        let (title, spans) = self.title(element, None).unwrap_or_default();
+        let title = if title.is_empty() { title } else { format!(" {title}") };
+        let lost = take(&mut self.lost);
+        let code = element.child("ac:plain-text-body").map(|body| {
+            let origin = Origin { line: body.inside.clone(), ..Origin::of(&body.place) };
+            Part { origin, ..code_block("", &body.text()) }
+        });
+        let mut inside = Vec::from_iter(code);
+        let rich = element.child("ac:rich-text-body");
+        self.add_to(&mut inside, rich.map_or(&[], |body| &body.children), Role::Paragraph);
+        let text = quote(&format!("[!{}]{title}\n{}", kind.name(), join(&inside, false)));
+        let inner = inside.iter_mut().map(|part| take(&mut part.origin)).collect();
+        let start = rich.and_then(Element::start);
+        let line = element.title().and_then(|title| title.inside.clone());
+        let origin = Origin { inner, start, line, spans, lost, shell, ..Origin::of(&element.place) };
+        Part { origin, ..Part::new(Shape::Quote, text) }
     }
 
     fn title(&mut self, element: &Element, style: Option<Style>) -> Option<(String, Vec<Span>)> {
