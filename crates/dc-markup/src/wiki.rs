@@ -505,22 +505,28 @@ impl<'a> Writer<'a> {
     }
 
     fn link(&mut self, to: &Target, title: &str, content: &[Inline], within: Within, pieces: &mut Vec<Piece>) {
-        let (problem, target, name) = match to {
-            Target::Url(url) => (unlinkable(url), encode(url), url.as_str()),
-            Target::Heading { text, earlier } => match self.headings.links.get(&(text.trim().to_owned(), *earlier)) {
-                Some(name) => (None, format!("#{name}"), text.as_str()),
-                None => (Some("link to a heading".to_owned()), String::new(), ""),
+        let found = match to {
+            Target::Url(url) => match unlinkable(url) {
+                Some(problem) => Err(problem),
+                None => Ok((encode(url), url.as_str())),
             },
-            Target::Anchor(name) => (None, format!("#{}", anchor(name)), name.as_str()),
-            Target::Attachment(name) if is_file_name(name) => (None, format!("^{name}"), name.as_str()),
+            Target::Heading { text, earlier } => match self.headings.links.get(&(text.trim().to_owned(), *earlier)) {
+                Some(name) => Ok((format!("#{name}"), text.as_str())),
+                None => Err("link to a heading".to_owned()),
+            },
+            Target::Anchor(name) => Ok((format!("#{}", anchor(name)), name.as_str())),
+            Target::Attachment(name) if is_file_name(name) => Ok((format!("^{name}"), name.as_str())),
             // The parser has added the attachment to what is lost.
             Target::Attachment(_) => return self.pieces(content, within, pieces),
         };
-        let problem = if within.link { Some("link in a link".to_owned()) } else { problem };
-        if let Some(problem) = problem {
-            self.lost.add(&problem);
-            return self.pieces(content, within, pieces);
-        }
+        let found = if within.link { Err("link in a link".to_owned()) } else { found };
+        let (target, name) = match found {
+            Ok(found) => found,
+            Err(problem) => {
+                self.lost.add(&problem);
+                return self.pieces(content, within, pieces);
+            }
+        };
         let is_url = matches!(to, Target::Url(_));
         let bare = is_url && title.is_empty() && !target.starts_with("mailto:");
         if bare && matches!(content, [Inline::Text(text)] if *text == target) {
@@ -551,23 +557,22 @@ impl<'a> Writer<'a> {
         within: Within,
         pieces: &mut Vec<Piece>,
     ) {
-        let (target, name) = match from {
-            Source::Url(url) => (encode(url), url),
-            Source::Attachment(name) => (name.clone(), name),
-        };
-        let attached = matches!(from, Source::Attachment(_));
-        if !is_image(name) || attached && !is_file_name(name) {
-            // The server shows an error for a file of another type.
-            if !attached {
+        let label = |name: &str| [Inline::Text(if alt.trim().is_empty() { name } else { alt }.to_owned())];
+        // The server shows an error for a file of another type.
+        let target = match from {
+            Source::Url(url) if is_image(url) => encode(url),
+            Source::Url(url) => {
                 self.lost.add("image");
+                return self.link(&Target::Url(url.clone()), title, &label(url), within, pieces);
             }
-            let to = if attached { Target::Attachment(name.clone()) } else { Target::Url(name.clone()) };
-            let alt = if alt.trim().is_empty() { name } else { alt };
-            return self.link(&to, title, &[Inline::Text(alt.to_owned())], within, pieces);
-        }
-        if attached {
-            self.attachments.insert(name.clone());
-        }
+            Source::Attachment(name) if is_image(name) && is_file_name(name) => {
+                self.attachments.insert(name.clone());
+                name.clone()
+            }
+            Source::Attachment(name) => {
+                return self.link(&Target::Attachment(name.clone()), title, &label(name), within, pieces);
+            }
+        };
         let width = width.map(|width| width.to_string()).unwrap_or_default();
         let options = [("width", width), ("alt", option(alt)), ("title", option(title))];
         let options =
