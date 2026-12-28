@@ -398,16 +398,17 @@ impl<'a> Writer<'a> {
 
     fn line(&mut self, line: &[Inline], place: Place) -> String {
         let mut pieces = Vec::new();
-        self.pieces(line, 0, &mut pieces);
-        let blank = |piece: &Piece| matches!(piece.what, What::Char(c) if c.is_ascii_whitespace()) && piece.within == 0;
+        self.pieces(line, Within::default(), &mut pieces);
+        let blank = |piece: &Piece| {
+            matches!(piece.what, What::Char(c) if c.is_ascii_whitespace()) && piece.within == Within::default()
+        };
         let end = pieces.iter().rposition(|piece| !blank(piece)).map_or(0, |last| last + 1);
         pieces.truncate(end);
         pieces.drain(..pieces.iter().take_while(|piece| blank(piece)).count());
         join(&pieces, place)
     }
 
-    fn pieces(&mut self, line: &[Inline], within: u8, pieces: &mut Vec<Piece>) {
-        let is = |mark| within & bit(mark) != 0;
+    fn pieces(&mut self, line: &[Inline], within: Within, pieces: &mut Vec<Piece>) {
         let tag = |markup| Piece { what: What::Tag(markup), within };
         for inline in line {
             match inline {
@@ -415,22 +416,22 @@ impl<'a> Writer<'a> {
                 Inline::Code(text) if text.is_empty() => {}
                 Inline::Code(text) => {
                     // A link has a colour of its own.
-                    let colour = self.theme.jira.code.as_ref().filter(|_| !is('['));
+                    let colour = self.theme.jira.code.as_ref().filter(|_| !within.link);
                     pieces.extend(colour.map(|Colour(colour)| tag(format!("{{color:{colour}}}"))));
-                    pieces.push(Piece { what: What::Open('{'), within });
+                    pieces.push(Piece { what: What::Open(Mark::Code), within });
                     let start = pieces.len();
-                    pieces.extend(characters(text, within | bit('{')));
+                    pieces.extend(characters(text, Within { marks: within.marks.with(Mark::Code), ..within }));
                     // Next to a space the marks are text.
                     for i in [start, pieces.len() - 1] {
                         if matches!(pieces[i].what, What::Char(' ')) {
                             pieces[i].what = What::Char('\u{a0}');
                         }
                     }
-                    pieces.push(Piece { what: What::Close('{'), within });
+                    pieces.push(Piece { what: What::Close(Mark::Code), within });
                     pieces.extend(colour.map(|_| tag("{color}".to_owned())));
                 }
                 // The text of a link cannot have a line break.
-                Inline::Break if is('[') => pieces.extend(characters(" ", within)),
+                Inline::Break if within.link => pieces.extend(characters(" ", within)),
                 Inline::Break => pieces.push(Piece { what: What::Break, within }),
                 Inline::Styled(style, line) => self.styled(*style, line, within, pieces),
                 Inline::Link { to, title, content } => self.link(to, title, content, within, pieces),
@@ -451,10 +452,10 @@ impl<'a> Writer<'a> {
                 }
                 Inline::Footnote { number, .. } => {
                     let link = format!("[{number}|#fn{number}]");
-                    if is('[') {
+                    if within.link {
                         self.lost.add("link in a link");
                     }
-                    match (is('['), is('^')) {
+                    match (within.link, within.marks.has(Mark::Superscript)) {
                         (true, true) => pieces.extend(characters(&number.to_string(), within)),
                         (true, false) => pieces.push(Piece { what: What::Note(format!("{{^}}{number}{{^}}")), within }),
                         (false, true) => pieces.push(Piece { what: What::Note(link), within }),
@@ -465,20 +466,20 @@ impl<'a> Writer<'a> {
         }
     }
 
-    fn styled(&mut self, style: Style, line: &[Inline], within: u8, pieces: &mut Vec<Piece>) {
+    fn styled(&mut self, style: Style, line: &[Inline], within: Within, pieces: &mut Vec<Piece>) {
         let mark = match style {
-            Style::Strong => '*',
-            Style::Emphasis => '_',
-            Style::Deleted => '-',
-            Style::Underlined => '+',
-            Style::Subscript => '~',
-            Style::Superscript => '^',
+            Style::Strong => Mark::Strong,
+            Style::Emphasis => Mark::Emphasis,
+            Style::Deleted => Mark::Deleted,
+            Style::Underlined => Mark::Underlined,
+            Style::Subscript => Mark::Subscript,
+            Style::Superscript => Mark::Superscript,
             Style::Small | Style::Marked => {
                 self.lost.add(if style == Style::Small { "<small>" } else { "<mark>" });
                 return self.pieces(line, within, pieces);
             }
         };
-        if within & bit(mark) != 0 {
+        if within.marks.has(mark) {
             // A text cannot be bold twice, but it can be smaller twice.
             match style {
                 Style::Subscript => self.lost.add("<sub>"),
@@ -488,7 +489,7 @@ impl<'a> Writer<'a> {
             return self.pieces(line, within, pieces);
         }
         let mut inner = Vec::new();
-        self.pieces(line, within | bit(mark), &mut inner);
+        self.pieces(line, Within { marks: within.marks.with(mark), ..within }, &mut inner);
         let after = trim(&mut inner, within, pieces);
         if !inner.is_empty() {
             // `*a**b*` is not two bold texts.
@@ -503,7 +504,7 @@ impl<'a> Writer<'a> {
         pieces.extend(after);
     }
 
-    fn link(&mut self, to: &Target, title: &str, content: &[Inline], within: u8, pieces: &mut Vec<Piece>) {
+    fn link(&mut self, to: &Target, title: &str, content: &[Inline], within: Within, pieces: &mut Vec<Piece>) {
         let (problem, target, name) = match to {
             Target::Url(url) => (unlinkable(url), encode(url), url.as_str()),
             Target::Heading { text, earlier } => match self.headings.links.get(&(text.trim().to_owned(), *earlier)) {
@@ -515,7 +516,7 @@ impl<'a> Writer<'a> {
             // The parser has added the attachment to what is lost.
             Target::Attachment(_) => return self.pieces(content, within, pieces),
         };
-        let problem = if within & bit('[') != 0 { Some("link in a link".to_owned()) } else { problem };
+        let problem = if within.link { Some("link in a link".to_owned()) } else { problem };
         if let Some(problem) = problem {
             self.lost.add(&problem);
             return self.pieces(content, within, pieces);
@@ -530,10 +531,10 @@ impl<'a> Writer<'a> {
             self.lost.add("link title");
         }
         let mut inner = Vec::new();
-        self.pieces(content, within | bit('['), &mut inner);
+        self.pieces(content, Within { link: true, ..within }, &mut inner);
         let after = trim(&mut inner, within, pieces);
         if inner.iter().all(|piece| matches!(piece.what, What::Tag(_) | What::Open(_) | What::Close(_))) {
-            inner.extend(characters(name, within | bit('[')));
+            inner.extend(characters(name, Within { link: true, ..within }));
         }
         pieces.push(Piece { what: What::Link, within });
         pieces.append(&mut inner);
@@ -547,7 +548,7 @@ impl<'a> Writer<'a> {
         alt: &str,
         title: &str,
         width: Option<u32>,
-        within: u8,
+        within: Within,
         pieces: &mut Vec<Piece>,
     ) {
         let (target, name) = match from {
@@ -780,14 +781,13 @@ fn is_scheme(before: impl Iterator<Item = char>, mut after: impl Iterator<Item =
 /// A part of a line.
 struct Piece {
     what: What,
-    /// The bits of the marks around it.
-    within: u8,
+    within: Within,
 }
 
 enum What {
     Char(char),
-    Open(char),
-    Close(char),
+    Open(Mark),
+    Close(Mark),
     Break,
     /// Begins a link, whose text follows.
     Link,
@@ -806,22 +806,70 @@ enum What {
     Tag(String),
 }
 
-/// `{` is inline code, and `[` the text of a link.
-const MARKS: &str = "*_-+^~{[";
-
-fn bit(mark: char) -> u8 {
-    MARKS.find(mark).map_or(0, |i| 1 << i)
+/// A format, or code, which has a mark at each end.
+#[derive(Clone, Copy, PartialEq)]
+enum Mark {
+    Strong,
+    Emphasis,
+    Deleted,
+    Underlined,
+    Superscript,
+    Subscript,
+    Code,
 }
 
-fn characters(text: &str, within: u8) -> impl Iterator<Item = Piece> {
+impl Mark {
+    const ALL: [Self; 7] =
+        [Self::Strong, Self::Emphasis, Self::Deleted, Self::Underlined, Self::Superscript, Self::Subscript, Self::Code];
+
+    /// Code has two of it.
+    fn sign(self) -> char {
+        match self {
+            Self::Strong => '*',
+            Self::Emphasis => '_',
+            Self::Deleted => '-',
+            Self::Underlined => '+',
+            Self::Superscript => '^',
+            Self::Subscript => '~',
+            Self::Code => '{',
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Marks(u8);
+
+impl Marks {
+    fn has(self, mark: Mark) -> bool {
+        self.0 & (1 << mark as u8) != 0
+    }
+
+    fn has_sign(self, sign: char) -> bool {
+        Mark::ALL.into_iter().any(|mark| mark.sign() == sign && self.has(mark))
+    }
+
+    fn with(self, mark: Mark) -> Self {
+        Self(self.0 | (1 << mark as u8))
+    }
+}
+
+/// What is around a part of a line.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Within {
+    marks: Marks,
+    /// The text of a link.
+    link: bool,
+}
+
+fn characters(text: &str, within: Within) -> impl Iterator<Item = Piece> {
     text.chars().map(move |c| Piece { what: What::Char(if matches!(c, '\n' | '\t') { ' ' } else { c }), within })
 }
 
 /// Moves the space at the start of a text that gets marks to before it, and returns the space at its end: next to
 /// white space the marks are text.
-fn trim(inner: &mut Vec<Piece>, within: u8, pieces: &mut Vec<Piece>) -> Vec<Piece> {
+fn trim(inner: &mut Vec<Piece>, within: Within, pieces: &mut Vec<Piece>) -> Vec<Piece> {
     let blank = |piece: &Piece| match piece.what {
-        What::Char(c) => c.is_ascii_whitespace() && piece.within & bit('{') == 0,
+        What::Char(c) => c.is_ascii_whitespace() && !piece.within.marks.has(Mark::Code),
         What::Break => true,
         _ => false,
     };
@@ -870,7 +918,8 @@ fn side(pieces: &[Piece], i: usize) -> Side {
 /// The character that the text can have at `i`, be it text or a mark.
 fn symbol(pieces: &[Piece], i: usize) -> Option<char> {
     match pieces.get(i)?.what {
-        What::Char(c) | What::Open(c) | What::Close(c) => Some(c),
+        What::Char(c) => Some(c),
+        What::Open(mark) | What::Close(mark) => Some(mark.sign()),
         _ => None,
     }
 }
@@ -897,7 +946,7 @@ fn escapes(pieces: &[Piece], place: Place) -> Vec<Escape> {
             bracket |= matches!(pieces[i].what, What::To { .. } | What::Address(_) | What::Mention(_) | What::Note(_));
             continue;
         };
-        let is = |mark| pieces[i].within & bit(mark) != 0;
+        let within = pieces[i].within;
         let before = side(pieces, i.wrapping_sub(1));
         let after = side(pieces, i + 1);
         let has = |text: &str| text.chars().enumerate().all(|(k, c)| symbol(pieces, i + 1 + k) == Some(c));
@@ -911,8 +960,8 @@ fn escapes(pieces: &[Piece], place: Place) -> Vec<Escape> {
             '\\' if place == Place::Title => Entity,
             // Before a mark the backslash goes away, and two of them break the line.
             '\\' if after != Side::Blank && !after.is_letter() => Entity,
-            '{' | '}' if is('{') || place == Place::Title => Entity,
-            '[' | ']' | '!' | '|' if is('[') => Entity,
+            '{' | '}' if within.marks.has(Mark::Code) || place == Place::Title => Entity,
+            '[' | ']' | '!' | '|' if within.link => Entity,
             // `\{\{` still begins inline code.
             '{' if after == Side::Char('{') => Entity,
             '{' if after != Side::Char('}') => Backslash,
@@ -935,7 +984,7 @@ fn escapes(pieces: &[Piece], place: Place) -> Vec<Escape> {
             // `${anchor:a}` and `{anchor:a}}` are text.
             '$' if tag(i + 1) => Entity,
             '}' if tag(i.wrapping_sub(1)) => Entity,
-            c if pieces[i].within & !bit('[') != 0 && !is_common(c) => Entity,
+            c if within.marks != Marks::default() && !is_common(c) => Entity,
             _ => No,
         };
         bracket |= c == ']';
@@ -988,9 +1037,9 @@ fn line_start(pieces: &[Piece], place: Place) -> Option<(usize, Escape)> {
 fn pairs(pieces: &[Piece], place: Place, escapes: &mut [Escape]) {
     const PAIRED: &str = "*_-+^~!?";
     // What this file writes with a mark makes a pair with the same character in the text.
-    let used = pieces.iter().fold(0, |used, piece| match &piece.what {
-        What::Open(mark) => used | bit(*mark),
-        What::Note(_) => used | bit('^'),
+    let used = pieces.iter().fold(Marks::default(), |used, piece| match &piece.what {
+        What::Open(mark) => used.with(*mark),
+        What::Note(_) => used.with(Mark::Superscript),
         _ => used,
     });
     // The title of a link has no escapes, so a `!` in it can end an image too.
@@ -1013,11 +1062,11 @@ fn pairs(pieces: &[Piece], place: Place, escapes: &mut [Escape]) {
         // The text of a format cannot begin with its mark.
         let opens = border || !before.is_letter() && after != Side::Blank && !bare(next);
         let closes = border || before != Side::Blank && !after.is_letter();
-        let is = |mark| pieces[i].within & bit(mark) != 0;
-        let hit = if used & bit(c) != 0 || c == '!' && images {
-            opens || closes || is(c)
+        let within = pieces[i].within;
+        let hit = if used.has_sign(c) || c == '!' && images {
+            opens || closes || within.marks.has_sign(c)
         } else {
-            opens && (*end || is('{') || place == Place::Cell && c == '!')
+            opens && (*end || within.marks.has(Mark::Code) || place == Place::Cell && c == '!')
         };
         *end |= closes;
         if hit && escapes[i] == Escape::No {
@@ -1049,7 +1098,7 @@ fn braces(pieces: &[Piece], place: Place) -> Vec<bool> {
             |i: usize| side(pieces, i.wrapping_sub(1)) == Side::Char('{') && side(pieces, i + 1) == Side::Char('}');
         let tight = side(pieces, i.wrapping_sub(1)).may_be_letter()
             || side(pieces, end + 1).may_be_letter()
-            || mark != '{' && (around || braced(i) || braced(end))
+            || mark != Mark::Code && (around || braced(i) || braced(end))
             || i == 0 && list;
         (braces[i], braces[end]) = (tight, tight);
     }
@@ -1067,7 +1116,7 @@ fn runs_on(pieces: &[Piece], i: usize, place: Place) -> bool {
             What::Image(_) => image = true,
             _ if image => {}
             // The server takes a coloured text out before it looks for links.
-            What::Char(_) if piece.within & bit('{') != 0 => {}
+            What::Char(_) if piece.within.marks.has(Mark::Code) => {}
             What::Char(c) if c.is_ascii_whitespace() || !c.is_ascii() && *c != '\u{a0}' && is_common(*c) => {
                 return false;
             }
@@ -1092,10 +1141,10 @@ fn join(pieces: &[Piece], place: Place) -> String {
                 Escape::Backslash if place != Place::Title => text.extend(['\\', *c]),
                 _ => text += &entity(*c),
             },
-            What::Open('{') => text += if braces[i] { "{{{}" } else { "{{" },
-            What::Close('{') => text += if braces[i] { "{}}}" } else { "}}" },
-            What::Open(mark) | What::Close(mark) if braces[i] => text += &format!("{{{mark}}}"),
-            What::Open(mark) | What::Close(mark) => text.push(*mark),
+            What::Open(Mark::Code) => text += if braces[i] { "{{{}" } else { "{{" },
+            What::Close(Mark::Code) => text += if braces[i] { "{}}}" } else { "}}" },
+            What::Open(mark) | What::Close(mark) if braces[i] => text += &format!("{{{}}}", mark.sign()),
+            What::Open(mark) | What::Close(mark) => text.push(mark.sign()),
             What::Break => {
                 text.truncate(text.trim_end_matches(' ').len());
                 // Without the space behind it, a later backslash can keep the line from breaking.
@@ -1111,7 +1160,7 @@ fn join(pieces: &[Piece], place: Place) -> String {
                 text.push(']');
             }
             What::Address(url) if runs_on(pieces, after, place) => {
-                let label = characters(url, bit('[')).collect::<Vec<_>>();
+                let label = characters(url, Within { link: true, ..Within::default() }).collect::<Vec<_>>();
                 text += &format!("[{}|{url}|]", join(&label, Place::Title));
             }
             What::Address(url) => text += &format!("[{url}]"),
