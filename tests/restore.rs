@@ -59,12 +59,9 @@ fn server() -> Server {
     Server::by_line(|line, _| answer(line))
 }
 
+/// As `read` prints it.
 fn hash(body: &str) -> String {
-    let show = json!({"id": "1", "type": "page", "title": "T", "body": {"storage": {"value": body}}});
-    let server = Server::start(move |_, _| ok(show.clone()));
-    let out = run("hash", &lab(&server), &["read", "page", "show", "1"]);
-    done(&out);
-    out.stdout.split_once("Body hash: ").expect("hash").1[..16].to_owned()
+    format!("{:016x}", dc_markup::hash(body.as_bytes()))
 }
 
 fn restore(name: &str, server: &Server, grade: &str, args: &[&str]) -> Out {
