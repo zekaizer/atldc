@@ -607,13 +607,13 @@ pub fn update(base: &Url, old: &Value, body: &str, note: Option<&str>) -> Reques
 /// What is attached to the page that `content` is or is a comment on, and its body and those of its comments.
 pub fn contents(client: &Client<'_>, content: &Value) -> Result<Contents, Failure> {
     let page = page_of(content);
-    let mut all = all_comments(client, page, "body.storage")?;
-    all.push(if content["type"] == "comment" {
-        find(client, &Page::Id(page.to_owned()), "body.storage")?
+    let comments = all_comments(client, page, "body.storage")?;
+    let mut texts: Vec<_> = comments.iter().map(|comment| stored(comment).to_owned()).collect();
+    texts.push(if content["type"] == "comment" {
+        stored(&find(client, &Page::Id(page.to_owned()), "body.storage")?).to_owned()
     } else {
-        content.clone()
+        stored(content).to_owned()
     });
-    let texts = all.iter().map(|content| stored(content).to_owned()).collect();
     let attached = all_attachments(client, page)?;
     let attachment = |attachment: &Value| {
         let name = attachment["title"].as_str()?.to_owned();
