@@ -4,7 +4,7 @@ use dc_markup::{Image, wiki_to_markdown};
 use serde_json::{Map, Value, json};
 use url::Url;
 
-use crate::change::{self, Attachment, Contents, Old};
+use crate::change::{self, Attachment, Contents, Old, Steps};
 use crate::http::{Client, Failure, Request, below};
 use crate::parts::{Long, cut};
 use crate::save::{self, Text};
@@ -436,6 +436,11 @@ pub fn save_attachment(client: &Client<'_>, key: &str, wanted: &str, file: &Path
     ))
 }
 
+/// The issue `key` with its title only.
+pub fn with_summary(client: &Client<'_>, key: &str) -> Result<Value, Failure> {
+    client.get(&["rest", "api", "2", "issue", key], &[("fields", "summary")], "key")
+}
+
 fn comment_head(client: &Client<'_>, key: &str, comment: &Value) -> String {
     let [id, created, updated] = [&comment["id"], &comment["created"], &comment["updated"]].map(text);
     let mut out =
@@ -672,6 +677,19 @@ pub fn to_sprint(base: &Url, key: &str, sprint: &Value) -> Request {
     let place = sprint.as_ref().map_or(vec!["backlog"], |id| vec!["sprint", id]);
     let url = below(base, &[&["rest", "agile", "1.0"], &place[..], &["issue"]].concat());
     Request::act(url, json!({"issues": [key]}), Value::is_null)
+}
+
+/// Puts `issue` right before or after `next`. `other` is the issue that the caller gave the place by.
+pub fn rank(base: &Url, issue: &Value, is_before: bool, next: &Value, other: &Value) -> Result<Steps, Failure> {
+    if issue["key"] == other["key"] {
+        return Err(Failure::refused(format!("{} cannot be ranked by itself", name(issue))));
+    }
+    let (word, place) = if is_before { ("before", "rankBeforeIssue") } else { ("after", "rankAfterIssue") };
+    let line = format!("Rank: {word} {} {}\n", text(&other["key"]), text(&other["fields"]["summary"]));
+    let url = below(base, &["rest", "agile", "1.0", "issue", "rank"]);
+    let request = Request::put(url, json!({"issues": [issue["key"]], place: next["key"]}));
+    let key = text(&issue["key"]);
+    Ok(Steps { name: name(issue), url: below(base, &["browse", &key]), steps: vec![(line, request)] })
 }
 
 /// Without a visibility here, the comment keeps the one that it has.

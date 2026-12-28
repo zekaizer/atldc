@@ -165,6 +165,9 @@ fn answer(line: &str) -> Reply {
         line if line.starts_with("GET /rest/api/2/issue/PROJ-1?") => ok(issue()),
         line if line.starts_with("GET /rest/api/2/issue/PROJ-5?") => ok(issue_without_sprint()),
         line if line.starts_with("GET /rest/api/2/issue/PROJ-7?") => ok(sub_task()),
+        "GET /rest/api/2/issue/PROJ-9?fields=summary" | "GET /rest/api/2/issue/proj-9?fields=summary" => {
+            ok(json!({"id": "109", "key": "PROJ-9", "fields": {"summary": "Release"}}))
+        }
         line if line.starts_with("GET /rest/agile/") => agile(line),
         "GET /rest/api/2/issue/PROJ-1/transitions?expand=transitions.fields"
         | "GET /rest/api/2/issue/PROJ-5/transitions?expand=transitions.fields" => ok(transitions()),
@@ -173,7 +176,8 @@ fn answer(line: &str) -> Reply {
         | "PUT /rest/api/2/issue/PROJ-1"
         | "PUT /rest/api/2/issue/PROJ-5"
         | "POST /rest/agile/1.0/sprint/7/issue"
-        | "POST /rest/agile/1.0/backlog/issue" => done_without_a_word(),
+        | "POST /rest/agile/1.0/backlog/issue"
+        | "PUT /rest/agile/1.0/issue/rank" => done_without_a_word(),
         _ => status(404, json!({"errorMessages": ["Issue Does Not Exist"], "errors": {}})),
     }
 }
@@ -611,4 +615,48 @@ fn a_failure_in_the_middle_says_which_issues_were_changed() {
     failed(&call("middle-no", 403), 4, &[&format!("; changed: {first}; not changed: {second}\n")]);
     let unsure = format!("; this may have been changed all the same: {second}; changed: {first}\n");
     failed(&call("middle-lost", 0), 1, &[&unsure]);
+}
+
+#[test]
+fn issues_are_ranked_in_the_order_given() {
+    let line = "PUT /rest/agile/1.0/issue/rank".to_owned();
+    let cases = [
+        ("--before", "before", [("PROJ-1", "rankBeforeIssue", "PROJ-9"), ("PROJ-5", "rankBeforeIssue", "PROJ-9")]),
+        ("--after", "after", [("PROJ-1", "rankAfterIssue", "PROJ-9"), ("PROJ-5", "rankAfterIssue", "PROJ-1")]),
+    ];
+    for (option, word, sent) in cases {
+        // The API of the boards knows no key in small letters.
+        for (grade, target) in [("preview", "PROJ-9"), ("write", "proj-9")] {
+            let server = server();
+            let out = both(&format!("rank-{word}"), &server, grade, "rank", &[option, target]);
+            done(&out);
+            let shown = format!("\nRank: {word} PROJ-9 Release\n");
+            assert_eq!(out.stdout.matches(&shown).count(), 2, "{}", out.stdout);
+            let sent = sent.map(|(issue, place, other)| (line.clone(), json!({"issues": [issue], place: other})));
+            assert_eq!(changes_of(&server), if grade == "write" { sent.to_vec() } else { vec![] });
+        }
+    }
+}
+
+#[test]
+fn a_rank_that_is_open_or_wrong_is_refused() {
+    for (at, (args, code, words)) in [
+        (&["PROJ-1"][..], 2, &["--before", "--after"][..]),
+        (&["PROJ-1", "--before", "PROJ-9", "--after", "PROJ-5"], 2, &["--before", "--after"]),
+        (&["PROJ-1", "PROJ-9", "--before", "PROJ-9"], 2, &["issue PROJ-9 Release", "itself", "nothing was changed"]),
+        (&["PROJ-1", "PROJ-1", "--after", "PROJ-9"], 2, &["PROJ-1", "twice"]),
+        (&["PROJ-1", "--after", "PROJ-404"], 4, &["PROJ-404: ", "Issue Does Not Exist"]),
+        (&["PROJ-1", "PROJ-404", "--after", "PROJ-9"], 4, &["PROJ-404: ", "nothing was changed"]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let server = server();
+        failed(
+            &run(&format!("rank-wrong-{at}"), &lab(&server), &[&["write", "issue", "rank"], args].concat()),
+            code,
+            words,
+        );
+        assert_eq!(changes_of(&server), []);
+    }
 }

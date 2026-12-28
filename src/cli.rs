@@ -64,6 +64,9 @@ Commands:
                                      sprint, epic, type, ...
   atldc <preview|write> issue attach <ISSUE> <FILE>...
                                      Attach files as they are
+  atldc <preview|write> issue rank <ISSUE>... (--before <ISSUE> | --after <ISSUE>)
+                                     Put issues before or after another one on the boards and in the backlog, in the
+                                     order given. issue search shows the present order with 'ORDER BY Rank'
   atldc <preview|write> issue delete <ISSUE> --body-hash <HASH>
                                      With its comments and attachments, for good
   atldc <preview|write> issue delete-comment <ISSUE> <COMMENT> --body-hash <HASH>
@@ -454,6 +457,16 @@ pub enum ChangeIssue {
         #[command(flatten)]
         common: Common,
     },
+    /// Put issues before or after another one on the boards and in the backlog
+    Rank {
+        /// Issue keys or URLs
+        #[arg(required = true)]
+        issue: Vec<String>,
+        #[command(flatten)]
+        place: Place,
+        #[command(flatten)]
+        common: Common,
+    },
     /// Delete an issue with its comments and attachments, for good
     Delete {
         /// Issue key or URL
@@ -507,6 +520,17 @@ pub struct Entries {
     /// Remove a value from a field that can have several
     #[arg(long, value_name = "FIELD=VALUE")]
     pub remove: Vec<Entry>,
+}
+
+#[derive(Args)]
+#[group(required = true, multiple = false)]
+pub struct Place {
+    /// The issue that they go before
+    #[arg(long, value_name = "ISSUE")]
+    pub before: Option<String>,
+    /// The issue that they go after
+    #[arg(long, value_name = "ISSUE")]
+    pub after: Option<String>,
 }
 
 #[derive(Args)]
@@ -769,6 +793,9 @@ impl Change {
                 issue.iter().skip(1).collect()
             }
             Change::Page(ChangePage::Move { parent, .. }) => vec![parent],
+            Change::Issue(ChangeIssue::Rank { issue, place, .. }) => {
+                issue.iter().skip(1).chain(&place.before).chain(&place.after).collect()
+            }
             _ => Vec::new(),
         }
     }
@@ -784,9 +811,11 @@ impl Change {
                 | ChangeIssue::Attach { issue, common, .. }
                 | ChangeIssue::UpdateComment { issue, common, .. },
             ) => (false, (Product::Jira, Some(issue), common)),
-            Change::Issue(ChangeIssue::Transition { issue, common, .. } | ChangeIssue::Edit { issue, common, .. }) => {
-                (false, (Product::Jira, issue.first(), common))
-            }
+            Change::Issue(
+                ChangeIssue::Transition { issue, common, .. }
+                | ChangeIssue::Edit { issue, common, .. }
+                | ChangeIssue::Rank { issue, common, .. },
+            ) => (false, (Product::Jira, issue.first(), common)),
             Change::Issue(
                 ChangeIssue::Delete { issue, common, .. }
                 | ChangeIssue::DeleteComment { issue, common, .. }
@@ -833,7 +862,7 @@ mod tests {
     fn help_lists_every_command_with_its_options() {
         let mut all = Vec::new();
         leaves(&Cli::command(), "atldc", &mut all);
-        assert_eq!(all.len(), 63);
+        assert_eq!(all.len(), 65);
         for (path, command) in all {
             let shown = path
                 .replace("atldc preview ", "atldc <preview|write> ")

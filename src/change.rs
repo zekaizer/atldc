@@ -205,6 +205,24 @@ pub fn run<'a>(
             let files = attachments::read(file)?;
             printer.steps(&[attachments::to_issue(connected()?, &key, files)?])
         }
+        Change::Issue(ChangeIssue::Rank { issue, place, .. }) => {
+            let client = connected()?;
+            // The command has one of the two.
+            let (is_before, other) = (place.before.is_some(), place.before.as_ref().or(place.after.as_ref()));
+            let key = jira::key(other.map_or("", String::as_str))?;
+            let named = |failure: Failure| Failure { message: format!("{key}: {}", failure.message), ..failure };
+            let other = jira::with_summary(client, &key).map_err(named)?;
+            let mut last = other.clone();
+            printer.steps(&each(issue, |key| {
+                let issue = jira::with_summary(client, key)?;
+                let steps = jira::rank(base, &issue, is_before, &last, &other)?;
+                // The next one goes after this one, so that they stay in the order given.
+                if !is_before {
+                    last = issue;
+                }
+                Ok(steps)
+            })?)
+        }
         Change::Issue(ChangeIssue::Delete { issue, body_hash, .. }) => {
             let key = jira::key(issue)?;
             let (found, old) = jira::old_issue(connected()?, &key)?;
@@ -330,7 +348,7 @@ pub fn run<'a>(
 
 /// What `steps` gives for each of `issues`, which are keys or URLs. It must not change anything: if it refuses one issue,
 /// none is changed, and the refusal has the reasons of all.
-fn each(issues: &[String], steps: impl Fn(&str) -> Result<Steps, Failure>) -> Result<Vec<Steps>, Failure> {
+fn each(issues: &[String], mut steps: impl FnMut(&str) -> Result<Steps, Failure>) -> Result<Vec<Steps>, Failure> {
     let keys = issues.iter().map(|issue| jira::key(issue)).collect::<Result<Vec<_>, _>>()?;
     let (mut all, mut refused) = (Vec::<Steps>::new(), Vec::<(String, Vec<&str>)>::new());
     for key in &keys {

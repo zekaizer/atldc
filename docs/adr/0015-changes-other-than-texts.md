@@ -101,9 +101,11 @@ Measured with Jira 9.12 and Confluence 7.19 and 9.2:
 14. **`issue edit` and `issue transition` take several issues.** atldc reads all of them before the first change, and
     changes none if one cannot be changed. The refusal has the reason for each. Each issue is a request of its own, and
     after a failure atldc says which ones were changed. All issues of a call are on one server.
-15. **What Jira has only in a browser is refused with the address of the page**: another project, another parent, and
+15. **`issue rank` puts issues before or after another one**, in the order given. The order holds for all boards and for
+    the backlog, as Jira has only one.
+16. **What Jira has only in a browser is refused with the address of the page**: another project, another parent, and
     another type for a sub-task.
-16. **None of the others needs `allow_delete`.** Every one of these changes can be taken back by the same command, or
+17. **None of the others needs `allow_delete`.** Every one of these changes can be taken back by the same command, or
     an attached file by the one that deletes it. Logged work is the exception.
 
 ## Consequences
@@ -118,6 +120,7 @@ Measured with Jira 9.12 and Confluence 7.19 and 9.2:
 - Work that is logged by mistake has to be corrected in the browser. The `preview` shows the time and the start.
 - The server can still refuse one of several issues for a reason that it does not give before, such as a missing right.
   Those before it are then changed.
+- `issue rank` shows the new place only. Jira gives the old one as a sort key, which says nothing to a reader.
 - The name of a sprint costs a request for each board of the project.
 
 ## Alternatives rejected

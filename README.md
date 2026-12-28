@@ -239,6 +239,12 @@ This logs work on an issue, and `read issue worklog` lists what is logged:
 atldc write issue log-work PROJ-1 --time "1h 30m" --started 2026-12-27T09:00+09:00
 ```
 
+This puts issues at another place in the backlog and on the boards, in the order given:
+
+```bash
+atldc write issue rank PROJ-7 PROJ-8 --before PROJ-1
+```
+
 A project can need fields that `issue create` has no option for. This lists them, and `--fields-file` takes
 their values as a JSON object:
 

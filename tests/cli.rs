@@ -299,6 +299,10 @@ fn all_issues_of_a_call_are_on_one_server() {
     reaches(&edit(&["PROJ-3", lab]), "lab");
     refused(&edit(&[lab, corp]), &[corp, "is on server corp, not on lab"]);
     refused(&edit(&[lab, "https://jira.other.example.com/browse/PROJ-2"]), &["no registered Jira server"]);
+    for place in ["--before", "--after"] {
+        let rank = atldc("several", Some(TWO), &["preview", "issue", "rank", lab, place, corp]);
+        refused(&rank, &[corp, "is on server corp, not on lab"]);
+    }
 }
 
 #[test]
