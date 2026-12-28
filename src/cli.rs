@@ -67,6 +67,8 @@ Commands:
                                      Change fields other than the description: Summary (its title), Assignee, Priority,
                                      Labels, Due Date, Sprint, Epic Link, Issue Type, Fix Version/s, Component/s, ...
                                      --add and --remove also take Watchers
+                                     The project of an issue and the parent of a sub-task can only be changed in a browser;
+                                     --set refuses them with the URL of the page for it
   atldc <preview|write> issue rank <ISSUE>... (--before <ISSUE> | --after <ISSUE>)
                                      Put issues before or after another one on the boards and in the backlog, in the
                                      order given. issue search shows the present order with 'ORDER BY Rank'
