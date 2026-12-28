@@ -24,7 +24,7 @@ impl fmt::Display for Product {
 /// What decides the server of a call.
 pub struct Call {
     pub product: Product,
-    /// The issues or pages the call names, as typed: an id or a URL.
+    /// The issues or pages the call names, as typed: an id or a URL each.
     pub targets: Vec<String>,
     pub server: Option<String>,
     pub writes: bool,

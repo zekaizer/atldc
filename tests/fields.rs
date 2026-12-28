@@ -166,8 +166,10 @@ fn answer(line: &str) -> Reply {
         line if line.starts_with("GET /rest/api/2/issue/PROJ-5?") => ok(issue_without_sprint()),
         line if line.starts_with("GET /rest/api/2/issue/PROJ-7?") => ok(sub_task()),
         line if line.starts_with("GET /rest/agile/") => agile(line),
-        "GET /rest/api/2/issue/PROJ-1/transitions?expand=transitions.fields" => ok(transitions()),
+        "GET /rest/api/2/issue/PROJ-1/transitions?expand=transitions.fields"
+        | "GET /rest/api/2/issue/PROJ-5/transitions?expand=transitions.fields" => ok(transitions()),
         "POST /rest/api/2/issue/PROJ-1/transitions"
+        | "POST /rest/api/2/issue/PROJ-5/transitions"
         | "PUT /rest/api/2/issue/PROJ-1"
         | "PUT /rest/api/2/issue/PROJ-5"
         | "POST /rest/agile/1.0/sprint/7/issue"
@@ -193,7 +195,7 @@ fn edit_of(key: &str, name: &str, server: &Server, grade: &str, options: &[&str]
 }
 
 /// Every change that `server` got, with its body.
-fn changes(server: &Server) -> Vec<(String, Value)> {
+fn changes_of(server: &Server) -> Vec<(String, Value)> {
     let requests = server.requests.lock().expect("requests");
     let changes = requests.iter().filter(|request| !request.line.starts_with("GET "));
     changes.map(|request| (request.line.clone(), serde_json::from_slice(&request.body).expect("JSON"))).collect()
@@ -220,7 +222,7 @@ fn refused_of(key: &str, name: &str, options: &[&str], words: &[&str]) {
     for grade in ["preview", "write"] {
         let server = server();
         failed(&edit_of(key, name, &server, grade, options), 2, words);
-        assert_eq!(changes(&server), []);
+        assert_eq!(changes_of(&server), []);
     }
 }
 
@@ -389,7 +391,7 @@ fn a_sprint_that_is_not_on_the_edit_screen_goes_by_the_board() {
         let server = server();
         let out = edit_of("PROJ-5", name, &server, "write", options);
         done(&out);
-        (changes(&server), out.stdout)
+        (changes_of(&server), out.stdout)
     };
     let issues = json!({"issues": ["PROJ-5"]});
     let (sent, shown) = to("board-sprint", &["--set", "Sprint=Sprint 2"]);
@@ -486,4 +488,127 @@ fn a_status_that_cannot_be_reached_is_refused_with_those_that_can() {
             assert!(server.lines().iter().all(|line| line.starts_with("GET ")), "{:?}", server.lines());
         }
     }
+}
+
+/// Runs `COMMAND` for the issues PROJ-1 and PROJ-5.
+fn both(name: &str, server: &Server, grade: &str, command: &str, options: &[&str]) -> Out {
+    run(name, &lab(server), &[&[grade, "issue", command, "PROJ-1", "PROJ-5"], options].concat())
+}
+
+/// The first change comes after the last question.
+#[track_caller]
+fn asked_first(server: &Server) {
+    let lines = server.lines();
+    let first = lines.iter().position(|line| !line.starts_with("GET ")).expect("a change");
+    let questions = lines[first..].iter().filter(|line| line.starts_with("GET /rest/") && !line.ends_with("/myself"));
+    assert_eq!(questions.count(), 0, "{lines:?}");
+}
+
+#[test]
+fn several_issues_are_changed_in_one_call() {
+    let of_server = server();
+    let url = &of_server.url;
+    let options = ["--set", "Priority=High", "--set", "Sprint=Sprint 2"];
+    let first =
+        "Priority: Low -> High\nSprint: Old (CLOSED), Sprint 1, a (ACTIVE) -> Old (CLOSED), Sprint 2 (FUTURE)\n";
+    let second = "Priority: Low -> High\nSprint: - -> Sprint 2 (FUTURE)\n";
+    let out = both("both", &of_server, "preview", "edit", &options);
+    done(&out);
+    let head = format!("Preview: nothing was changed. The same command with write sends this to server lab at {url}/");
+    let changes = format!("Change of issue PROJ-1 Login fails\n{first}\nChange of issue PROJ-5 Login fails\n{second}");
+    assert_eq!(out.stdout, format!("{head}\n\n{changes}"));
+    assert_eq!(changes_of(&of_server), []);
+    let boards = of_server.lines().iter().filter(|line| line.contains("/rest/agile/1.0/board?")).count();
+    assert_eq!(boards, 1);
+
+    let out = both("both", &of_server, "write", "edit", &options);
+    done(&out);
+    let changed =
+        |key: &str, lines: &str| format!("Changed issue {key} Login fails\n{url}/browse/{key} (server lab)\n{lines}");
+    assert_eq!(out.stdout, format!("{}\n{}", changed("PROJ-1", first), changed("PROJ-5", second)));
+    let priority = json!({"id": "1"});
+    let sent = [
+        ("PUT /rest/api/2/issue/PROJ-1", json!({"fields": {"priority": priority, "customfield_6": 7}})),
+        ("PUT /rest/api/2/issue/PROJ-5", json!({"fields": {"priority": priority}})),
+        ("POST /rest/agile/1.0/sprint/7/issue", json!({"issues": ["PROJ-5"]})),
+    ];
+    assert_eq!(changes_of(&of_server), sent.map(|(line, body)| (line.to_owned(), body)));
+}
+
+#[test]
+fn several_issues_move_to_a_status() {
+    let server = server();
+    let out = both("both-move", &server, "write", "transition", &["--to", "Start"]);
+    done(&out);
+    let moved = json!({"transition": {"id": "21"}});
+    let sent = ["PROJ-1", "PROJ-5"].map(|key| (format!("POST /rest/api/2/issue/{key}/transitions"), moved.clone()));
+    assert_eq!(changes_of(&server), sent);
+    asked_first(&server);
+    assert_eq!(out.stdout.matches("\nStatus: Open -> In Progress\n").count(), 2, "{}", out.stdout);
+}
+
+#[test]
+fn json_has_each_of_several_issues() {
+    let server = server();
+    let of = |key: &str| {
+        let url = format!("{}/browse/{key}", server.url);
+        (
+            json!({"name": format!("issue {key} Login fails"), "url": url}),
+            format!("{}/rest/api/2/issue/{key}", server.url),
+        )
+    };
+    let options = ["--set", "Priority=High", "--json"];
+    let issues = ["PROJ-1", "PROJ-5"].map(|key| {
+        let (mut issue, url) = of(key);
+        issue["changes"] = json!(["Priority: Low -> High"]);
+        issue["requests"] = json!([{"method": "PUT", "url": url, "body": {"fields": {"priority": {"id": "1"}}}}]);
+        issue
+    });
+    let expected = json!({"server": "lab", "issues": issues});
+    assert_eq!(json_of(&both("both-json", &server, "preview", "edit", &options)), expected);
+    let issues = ["PROJ-1", "PROJ-5"].map(|key| {
+        let (mut issue, _) = of(key);
+        issue["changed"] = json!(["Priority: Low -> High"]);
+        issue["responses"] = json!([null]);
+        issue
+    });
+    let expected = json!({"server": "lab", "issues": issues});
+    assert_eq!(json_of(&both("both-json", &server, "write", "edit", &options)), expected);
+}
+
+#[test]
+fn nothing_is_sent_if_one_of_several_issues_cannot_be_changed() {
+    let write = |name: &str, args: &[&str], code: i32, words: &[&str]| {
+        for grade in ["preview", "write"] {
+            let server = server();
+            failed(&run(name, &lab(&server), &[&[grade, "issue"], args].concat()), code, words);
+            assert_eq!(changes_of(&server), []);
+        }
+    };
+    let sprint = &["edit", "PROJ-1", "PROJ-7", "PROJ-5", "--set", "Sprint=7"];
+    write("one-refused", sprint, 2, &["nothing was changed", "\nPROJ-7: PROJ-7 is a sub-task"]);
+    let same = &["edit", "PROJ-1", "PROJ-7", "PROJ-5", "--set", "Priority=Urgent"];
+    let reason = "\nPROJ-1, PROJ-7, PROJ-5: Priority has no value \"Urgent\"; it has: High, Low\n";
+    write("all-refused", same, 2, &["nothing was changed", reason]);
+    let missing = &["edit", "PROJ-1", "PROJ-404", "--set", "Priority=High"];
+    write("one-missing", missing, 4, &["PROJ-404: ", "404", "Issue Does Not Exist", "nothing was changed"]);
+    write("twice", &["edit", "PROJ-1", "PROJ-1", "--set", "Priority=High"], 2, &["PROJ-1", "twice"]);
+    write("no-key", &["edit", "PROJ-1", "Priority=High", "--set", "Priority=High"], 2, &["\"Priority=High\""]);
+}
+
+#[test]
+fn a_failure_in_the_middle_says_which_issues_were_changed() {
+    let call = |name: &str, code: u16| {
+        let server = Server::by_line(move |line, _| match line {
+            "POST /rest/api/2/issue/PROJ-5/transitions" if code == 0 => Reply { status: 0, ..ok(json!(0)) },
+            "POST /rest/api/2/issue/PROJ-5/transitions" => status(code, json!({"errorMessages": ["No"], "errors": {}})),
+            line => answer(line),
+        });
+        both(name, &server, "write", "transition", &["--to", "Start"])
+    };
+    let of = |key: &str| format!("issue {key} Login fails (Status: Open -> In Progress)");
+    let (first, second) = (of("PROJ-1"), of("PROJ-5"));
+    failed(&call("middle-no", 403), 4, &[&format!("; changed: {first}; not changed: {second}\n")]);
+    let unsure = format!("; this may have been changed all the same: {second}; changed: {first}\n");
+    failed(&call("middle-lost", 0), 1, &[&unsure]);
 }

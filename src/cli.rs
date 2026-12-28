@@ -57,9 +57,9 @@ Commands:
   atldc <preview|write> issue update <ISSUE> --body-file <FILE> --body-hash <HASH> [--allow-loss]
                                      Replace the description
   atldc <preview|write> issue update-comment <ISSUE> <COMMENT> --body-file <FILE> --body-hash <HASH> [--allow-loss]
-  atldc <preview|write> issue transition <ISSUE> --to <STATUS> [--set <FIELD=VALUE>]...
-                                     Move it to another status. issue show lists those that it can go to
-  atldc <preview|write> issue edit <ISSUE> [--set <FIELD=VALUE>]... [--add <FIELD=VALUE>]... [--remove <FIELD=VALUE>]...
+  atldc <preview|write> issue transition <ISSUE>... --to <STATUS> [--set <FIELD=VALUE>]...
+                                     Move issues to another status. issue show lists those that one can go to
+  atldc <preview|write> issue edit <ISSUE>... [--set <FIELD=VALUE>]... [--add <FIELD=VALUE>]... [--remove <FIELD=VALUE>]...
                                      Change fields other than the description: title, assignee, labels, versions,
                                      sprint, epic, type, ...
   atldc <preview|write> issue attach <ISSUE> <FILE>...
@@ -94,6 +94,7 @@ Commands:
                                      and other pages lose them too
 
 <ISSUE> is an issue key or its URL. <PAGE> is a page id or its URL. <COMMENT> is the id of a comment.
+<ISSUE>... is one or more, as in PROJ-1 PROJ-2. All of them are checked before the first one is changed.
 The same id can exist on several servers, as a different issue or page.
 
 Options:
@@ -419,10 +420,11 @@ pub enum ChangeIssue {
         #[command(flatten)]
         common: Common,
     },
-    /// Move an issue to another status
+    /// Move issues to another status
     Transition {
-        /// Issue key or URL
-        issue: String,
+        /// Issue keys or URLs
+        #[arg(required = true)]
+        issue: Vec<String>,
         /// The new status, or the name of the transition
         #[arg(long, value_name = "STATUS")]
         to: String,
@@ -434,8 +436,9 @@ pub enum ChangeIssue {
     },
     /// Change fields other than the description
     Edit {
-        /// Issue key or URL
-        issue: String,
+        /// Issue keys or URLs
+        #[arg(required = true)]
+        issue: Vec<String>,
         #[command(flatten)]
         entries: Entries,
         #[command(flatten)]
@@ -719,17 +722,12 @@ fn label(text: &str) -> Result<String, &'static str> {
 
 impl Cli {
     pub fn call(&self) -> Call {
-        let (writes, (deletes, (product, target, common))) = match &self.grade {
-            Grade::Read(read) => (false, (false, read.parts())),
-            Grade::Preview(change) => (false, (false, change.parts().1)),
-            Grade::Write(change) => (true, change.parts()),
+        let (writes, (deletes, (product, target, common)), more) = match &self.grade {
+            Grade::Read(read) => (false, (false, read.parts()), Vec::new()),
+            Grade::Preview(change) => (false, (false, change.parts().1), change.more()),
+            Grade::Write(change) => (true, change.parts(), change.more()),
         };
-        let parent = match &self.grade {
-            Grade::Preview(Change::Page(ChangePage::Move { parent, .. }))
-            | Grade::Write(Change::Page(ChangePage::Move { parent, .. })) => Some(parent),
-            _ => None,
-        };
-        let targets = target.into_iter().chain(parent).cloned().collect();
+        let targets = target.into_iter().chain(more).cloned().collect();
         Call { product, targets, server: common.server.clone(), writes, deletes, json: common.json }
     }
 }
@@ -764,6 +762,17 @@ impl Read {
 }
 
 impl Change {
+    /// The issues or pages that the command names after its first one.
+    fn more(&self) -> Vec<&String> {
+        match self {
+            Change::Issue(ChangeIssue::Transition { issue, .. } | ChangeIssue::Edit { issue, .. }) => {
+                issue.iter().skip(1).collect()
+            }
+            Change::Page(ChangePage::Move { parent, .. }) => vec![parent],
+            _ => Vec::new(),
+        }
+    }
+
     /// If the command deletes, and its parts.
     fn parts(&self) -> (bool, Parts<'_>) {
         match self {
@@ -772,11 +781,12 @@ impl Change {
                 ChangeIssue::Comment { issue, common, .. }
                 | ChangeIssue::LogWork { issue, common, .. }
                 | ChangeIssue::Update { issue, common, .. }
-                | ChangeIssue::Transition { issue, common, .. }
-                | ChangeIssue::Edit { issue, common, .. }
                 | ChangeIssue::Attach { issue, common, .. }
                 | ChangeIssue::UpdateComment { issue, common, .. },
             ) => (false, (Product::Jira, Some(issue), common)),
+            Change::Issue(ChangeIssue::Transition { issue, common, .. } | ChangeIssue::Edit { issue, common, .. }) => {
+                (false, (Product::Jira, issue.first(), common))
+            }
             Change::Issue(
                 ChangeIssue::Delete { issue, common, .. }
                 | ChangeIssue::DeleteComment { issue, common, .. }

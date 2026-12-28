@@ -9,6 +9,7 @@ use serde_json::{Map, Value, json};
 use url::Url;
 
 use crate::cli::{Change, ChangeIssue, ChangePage, Replace};
+use crate::fields::Boards;
 use crate::http::{Client, Failure, Method, Request};
 use crate::parts::Output;
 use crate::servers::Selected;
@@ -192,17 +193,17 @@ pub fn run<'a>(
             replace_text(&key, &old, replace, &jira::update_comment(base, &key, comment, &body.text), &body)
         }
         Change::Issue(ChangeIssue::Transition { issue, to, set, .. }) => {
-            let key = jira::key(issue)?;
-            printer.steps(&fields::transition(connected()?, &key, to, set)?)
+            let (client, boards) = (connected()?, Boards::default());
+            printer.steps(&each(issue, |key| fields::transition(client, &boards, key, to, set))?)
         }
         Change::Issue(ChangeIssue::Edit { issue, entries, .. }) => {
-            let key = jira::key(issue)?;
-            printer.steps(&fields::edit(connected()?, &key, entries)?)
+            let (client, boards) = (connected()?, Boards::default());
+            printer.steps(&each(issue, |key| fields::edit(client, &boards, key, entries))?)
         }
         Change::Issue(ChangeIssue::Attach { issue, file, .. }) => {
             let key = jira::key(issue)?;
             let files = attachments::read(file)?;
-            printer.steps(&attachments::to_issue(connected()?, &key, files)?)
+            printer.steps(&[attachments::to_issue(connected()?, &key, files)?])
         }
         Change::Issue(ChangeIssue::Delete { issue, body_hash, .. }) => {
             let key = jira::key(issue)?;
@@ -218,7 +219,7 @@ pub fn run<'a>(
         }
         Change::Issue(ChangeIssue::DeleteAttachment { issue, name, .. }) => {
             let key = jira::key(issue)?;
-            printer.steps(&attachments::delete_from_issue(connected()?, &key, name)?)
+            printer.steps(&[attachments::delete_from_issue(connected()?, &key, name)?])
         }
         Change::Issue(ChangeIssue::DeleteUnusedImages { issue, .. }) => {
             let key = jira::key(issue)?;
@@ -281,20 +282,20 @@ pub fn run<'a>(
         }
         Change::Page(ChangePage::Rename { page, title, .. }) => {
             let page = confluence::page(page, base)?;
-            printer.steps(&pages::rename(connected()?, &page, title)?)
+            printer.steps(&[pages::rename(connected()?, &page, title)?])
         }
         Change::Page(ChangePage::Move { page, parent, .. }) => {
             let (page, parent) = (confluence::page(page, base)?, confluence::page(parent, base)?);
-            printer.steps(&pages::move_below(connected()?, &page, &parent)?)
+            printer.steps(&[pages::move_below(connected()?, &page, &parent)?])
         }
         Change::Page(ChangePage::Label { page, labels, .. }) => {
             let page = confluence::page(page, base)?;
-            printer.steps(&pages::label(connected()?, &page, labels)?)
+            printer.steps(&[pages::label(connected()?, &page, labels)?])
         }
         Change::Page(ChangePage::Attach { page, file, new_version, .. }) => {
             let page = confluence::page(page, base)?;
             let files = attachments::read(file)?;
-            printer.steps(&attachments::to_page(connected()?, &page, files, *new_version)?)
+            printer.steps(&[attachments::to_page(connected()?, &page, files, *new_version)?])
         }
         Change::Page(ChangePage::Delete { page, body_hash, .. }) => {
             let page = confluence::page(page, base)?;
@@ -312,7 +313,7 @@ pub fn run<'a>(
         }
         Change::Page(ChangePage::DeleteAttachment { page, name, .. }) => {
             let page = confluence::page(page, base)?;
-            printer.steps(&attachments::delete_from_page(connected()?, &page, name)?)
+            printer.steps(&[attachments::delete_from_page(connected()?, &page, name)?])
         }
         Change::Page(ChangePage::DeleteUnusedImages { page, .. }) => {
             let page = confluence::page(page, base)?;
@@ -325,6 +326,37 @@ pub fn run<'a>(
             printer.delete_images(&old.name, &effect, &unused)
         }
     }
+}
+
+/// What `steps` gives for each of `issues`, which are keys or URLs. It must not change anything: if it refuses one issue,
+/// none is changed, and the refusal has the reasons of all.
+fn each(issues: &[String], steps: impl Fn(&str) -> Result<Steps, Failure>) -> Result<Vec<Steps>, Failure> {
+    let keys = issues.iter().map(|issue| jira::key(issue)).collect::<Result<Vec<_>, _>>()?;
+    let (mut all, mut refused) = (Vec::<Steps>::new(), Vec::<(String, Vec<&str>)>::new());
+    for key in &keys {
+        match steps(key) {
+            // The name has the key that the server gives, which can differ from `key` in capitals or after a move.
+            Ok(steps) if all.iter().any(|known| known.name == steps.name) => {
+                return Err(Failure::refused(format!("{} is given twice; {UNCHANGED}", steps.name)));
+            }
+            Ok(steps) => all.push(steps),
+            Err(failure) if keys.len() == 1 => return Err(failure),
+            Err(failure) if failure.code == Failure::REFUSED => {
+                match refused.iter_mut().find(|(reason, _)| *reason == failure.message) {
+                    Some((_, keys)) => keys.push(key),
+                    None => refused.push((failure.message, vec![key])),
+                }
+            }
+            Err(failure) => {
+                return Err(Failure { message: format!("{key}: {}", failure.message), ..failure }.and(UNCHANGED));
+            }
+        }
+    }
+    if refused.is_empty() {
+        return Ok(all);
+    }
+    let reasons: String = refused.iter().map(|(reason, keys)| format!("\n{}: {reason}", keys.join(", "))).collect();
+    Err(Failure::refused(format!("{UNCHANGED}, as not all of the issues can be changed like this:{reasons}")))
 }
 
 const FOR_GOOD: &str = "Nothing can bring it back.";
@@ -483,13 +515,16 @@ struct Printer<'a> {
 }
 
 impl Printer<'_> {
-    /// Makes the changes in their order.
-    fn steps(&self, changes: &Steps) -> Result<Output, Failure> {
-        let Steps { name, url, steps } = changes;
+    /// Makes the changes of one issue after the other, each in their order.
+    fn steps(&self, all: &[Steps]) -> Result<Output, Failure> {
         let Selected { name: server, base, .. } = self.server;
-        let line = |step: &(String, Request)| step.0.trim_end().replace('\n', ", ");
+        let steps: Vec<_> = all.iter().flat_map(|one| one.steps.iter().map(move |step| (&one.name, step))).collect();
+        let line = |(name, (lines, _)): &(&String, &(String, Request))| {
+            let line = lines.trim_end().replace('\n', ", ");
+            if all.len() == 1 { line } else { format!("{name} ({line})") }
+        };
         let mut answers = Vec::new();
-        for (index, (_, request)) in steps.iter().enumerate() {
+        for (index, (_, (_, request))) in steps.iter().enumerate() {
             let Some(client) = self.client else { break };
             let answer = client.send(request).map_err(|mut failure| {
                 // The version is not the next one any more.
@@ -509,16 +544,38 @@ impl Printer<'_> {
             })?;
             answers.push(answer);
         }
-        let lines: String = steps.iter().map(|(lines, _)| lines.as_str()).collect();
-        let requests: Vec<_> = steps.iter().map(|(_, request)| request).collect();
-        let text = match (self.client, self.json) {
-            (None, true) => crate::json_line(&json!({"server": server, "requests": requests})),
-            (None, false) => format!("{}\n\nChange of {name}\n{lines}", preview("changed", server, base)),
-            (Some(_), true) => {
-                let changed: Vec<_> = lines.lines().collect();
-                crate::json_line(&json!({"server": server, "changed": changed, "responses": answers}))
-            }
-            (Some(_), false) => format!("Changed {name}\n{url} (server {server})\n{lines}"),
+        let lines = |one: &Steps| one.steps.iter().map(|(lines, _)| lines.as_str()).collect::<String>();
+        if self.json {
+            let changes = |one: &Steps| lines(one).lines().map(str::to_owned).collect::<Vec<_>>();
+            let requests = |one: &Steps| json!(one.steps.iter().map(|(_, request)| request).collect::<Vec<_>>());
+            let mut answers = answers.into_iter();
+            let mut answers = |one: &Steps| answers.by_ref().take(one.steps.len()).collect::<Vec<_>>();
+            let is_sent = self.client.is_some();
+            let out = match all {
+                [one] if is_sent => json!({"server": server, "changed": changes(one), "responses": answers(one)}),
+                [one] => json!({"server": server, "requests": requests(one)}),
+                _ => {
+                    let each = all.iter().map(|one| {
+                        let (name, url, changes) = (&one.name, &one.url, changes(one));
+                        if is_sent {
+                            json!({"name": name, "url": url, "changed": changes, "responses": answers(one)})
+                        } else {
+                            json!({"name": name, "url": url, "changes": changes, "requests": requests(one)})
+                        }
+                    });
+                    json!({"server": server, "issues": each.collect::<Vec<_>>()})
+                }
+            };
+            return Ok(Output { text: crate::json_line(&out), note: None });
+        }
+        let each = all.iter().map(|one| match self.client {
+            None => format!("Change of {}\n{}", one.name, lines(one)),
+            Some(_) => format!("Changed {}\n{} (server {server})\n{}", one.name, one.url, lines(one)),
+        });
+        let each = each.collect::<Vec<_>>().join("\n");
+        let text = match self.client {
+            None => format!("{}\n\n{each}", preview("changed", server, base)),
+            Some(_) => each,
         };
         Ok(Output { text, note: None })
     }

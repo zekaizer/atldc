@@ -1,5 +1,8 @@
 //! The fields of an issue, given by name and value as `read` shows them.
 
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
 use std::str::FromStr;
 
 use dc_markup::markdown_to_wiki;
@@ -60,6 +63,16 @@ const ELSEWHERE: [(&str, &str); 5] = [
 const SPRINT: &str = "com.pyxis.greenhopper.jira:gh-sprint";
 const EPIC: &str = "com.pyxis.greenhopper.jira:gh-epic-link";
 
+/// The boards of a project that can have sprints, and the active and future sprints on them.
+struct Sprints {
+    boards: Vec<Value>,
+    sprints: Vec<Value>,
+}
+
+/// What was asked for by now, by the key of the project. A project can have many boards, and each takes a request.
+#[derive(Default)]
+pub struct Boards(RefCell<BTreeMap<String, Rc<Sprints>>>);
+
 /// What a request says to change fields.
 pub struct Filled {
     fields: Map<String, Value>,
@@ -81,7 +94,7 @@ impl Filled {
 }
 
 /// Changes the fields of the issue `key` as `entries` say.
-pub fn edit(client: &Client<'_>, key: &str, entries: &Entries) -> Result<Steps, Failure> {
+pub fn edit(client: &Client<'_>, boards: &Boards, key: &str, entries: &Entries) -> Result<Steps, Failure> {
     let query = [("expand", "names,schema,editmeta")];
     let mut issue = client.get(&["rest", "api", "2", "issue", key], &query, "key")?;
     let mut fields = issue["editmeta"]["fields"].take();
@@ -93,7 +106,7 @@ pub fn edit(client: &Client<'_>, key: &str, entries: &Entries) -> Result<Steps, 
         let (name, schema) = (&issue["names"][by_board], &issue["schema"][by_board]);
         fields[by_board] = json!({"name": name, "schema": schema, "operations": ["set"]});
     }
-    let form = Form { client, place: format!("issue {key}"), issue: &issue, fields: &fields };
+    let form = Form { client, boards, place: format!("issue {key}"), issue: &issue, fields: &fields };
     let mut filled = form.fill(&entries.set, &entries.add, &entries.remove)?;
     let sprint = filled.fields.remove(by_board).map(|sprint| {
         let request = jira::to_sprint(client.base, &text(&issue["key"]), &sprint);
@@ -110,7 +123,7 @@ pub fn edit(client: &Client<'_>, key: &str, entries: &Entries) -> Result<Steps, 
 }
 
 /// Moves the issue `key` to the status `to`, or by the transition of this name, and gives fields a value on the way.
-pub fn transition(client: &Client<'_>, key: &str, to: &str, set: &[Entry]) -> Result<Steps, Failure> {
+pub fn transition(client: &Client<'_>, boards: &Boards, key: &str, to: &str, set: &[Entry]) -> Result<Steps, Failure> {
     let issue = client.get(&["rest", "api", "2", "issue", key], &[("expand", "names")], "key")?;
     let path = ["rest", "api", "2", "issue", key, "transitions"];
     let found = client.get(&path, &[("expand", "transitions.fields")], "transitions")?;
@@ -132,7 +145,7 @@ pub fn transition(client: &Client<'_>, key: &str, to: &str, set: &[Entry]) -> Re
         }));
     };
     let place = format!("the transition {}", text(&transition["name"]));
-    let form = Form { client, place, issue: &issue, fields: &transition["fields"] };
+    let form = Form { client, boards, place, issue: &issue, fields: &transition["fields"] };
     let mut filled = form.fill(set, &[], &[])?;
     form.refuse_missing(&filled.fields)?;
     let changes = filled.take_lines(|_| true);
@@ -150,6 +163,7 @@ pub fn transition(client: &Client<'_>, key: &str, to: &str, set: &[Entry]) -> Re
 /// The fields that a request can change.
 pub struct Form<'a> {
     pub client: &'a Client<'a>,
+    pub boards: &'a Boards,
     /// What takes them, such as `issue PROJ-1`.
     pub place: String,
     /// As it is, with the names of its fields.
@@ -402,7 +416,7 @@ impl Form<'_> {
         }
         let key = text(&self.issue["key"]);
         let project = key.rsplit_once('-').map_or("", |(project, _)| project);
-        let (boards, sprints) = self.sprints(project)?;
+        let Sprints { boards, sprints } = &*self.sprints(project)?;
         let named = |is_same: &dyn Fn(&str) -> bool| {
             let is = |sprint: &&Value| is_same(text(&sprint["name"]).trim()) || is_same(&sprint_name(sprint));
             sprints.iter().filter(is).collect::<Vec<_>>()
@@ -434,9 +448,10 @@ impl Form<'_> {
         }))
     }
 
-    /// The boards of a project that can have sprints, and the active and future sprints on them. Two boards can show the
-    /// same one.
-    fn sprints(&self, project: &str) -> Result<(Vec<Value>, Vec<Value>), Failure> {
+    fn sprints(&self, project: &str) -> Result<Rc<Sprints>, Failure> {
+        if let Some(known) = self.boards.0.borrow().get(project) {
+            return Ok(Rc::clone(known));
+        }
         let api = ["rest", "agile", "1.0", "board"];
         let boards = self.client.all(&api, &[("projectKeyOrId", project), ("type", "scrum")], "values")?;
         let mut sprints: Vec<Value> = Vec::new();
@@ -444,12 +459,15 @@ impl Form<'_> {
             let id = board["id"].to_string();
             let path = [&api[..], &[&id, "sprint"]].concat();
             for sprint in self.client.all(&path, &[("state", "active,future")], "values")? {
+                // Two boards can show the same one.
                 if sprints.iter().all(|known| known["id"] != sprint["id"]) {
                     sprints.push(sprint);
                 }
             }
         }
-        Ok((boards, sprints))
+        let found = Rc::new(Sprints { boards, sprints });
+        self.boards.0.borrow_mut().insert(project.to_owned(), Rc::clone(&found));
+        Ok(found)
     }
 
     fn epic(&self, name: &str, given: &str) -> Result<Known, Failure> {

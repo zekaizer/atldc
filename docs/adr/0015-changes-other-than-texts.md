@@ -98,9 +98,12 @@ Measured with Jira 9.12 and Confluence 7.19 and 9.2:
 13. **A sprint is given by its name**, which has to be one of the active and future sprints on the boards of the project,
     or by its number. A name that two sprints have is refused. If the edit screen lacks the sprint, the API of the boards
     gets it in a request of its own.
-14. **What Jira has only in a browser is refused with the address of the page**: another project, another parent, and
+14. **`issue edit` and `issue transition` take several issues.** atldc reads all of them before the first change, and
+    changes none if one cannot be changed. The refusal has the reason for each. Each issue is a request of its own, and
+    after a failure atldc says which ones were changed. All issues of a call are on one server.
+15. **What Jira has only in a browser is refused with the address of the page**: another project, another parent, and
     another type for a sub-task.
-15. **None of the others needs `allow_delete`.** Every one of these changes can be taken back by the same command, or
+16. **None of the others needs `allow_delete`.** Every one of these changes can be taken back by the same command, or
     an attached file by the one that deletes it. Logged work is the exception.
 
 ## Consequences
@@ -113,6 +116,8 @@ Measured with Jira 9.12 and Confluence 7.19 and 9.2:
 - Confluence 7.19 and 9.2 list the versions only in the part of the REST API that they call experimental. Another
   release can do without it.
 - Work that is logged by mistake has to be corrected in the browser. The `preview` shows the time and the start.
+- The server can still refuse one of several issues for a reason that it does not give before, such as a missing right.
+  Those before it are then changed.
 - The name of a sprint costs a request for each board of the project.
 
 ## Alternatives rejected

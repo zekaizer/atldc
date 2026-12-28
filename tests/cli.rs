@@ -289,6 +289,18 @@ fn a_url_and_another_server_are_refused() {
     reaches(&atldc("clash", Some(TWO), &["read", "page", "show", url, "--server", "lab"]), "lab");
 }
 
+/// The key alone would be an issue of the same name on the other server.
+#[test]
+fn all_issues_of_a_call_are_on_one_server() {
+    let edit = |issues: &[&str]| {
+        atldc("several", Some(TWO), &[&["preview", "issue", "edit"], issues, &["--set", "Priority=High"]].concat())
+    };
+    let (lab, corp) = ("https://jira.lab.example.com/browse/PROJ-1", "https://jira.corp.example.com/browse/PROJ-2");
+    reaches(&edit(&["PROJ-3", lab]), "lab");
+    refused(&edit(&[lab, corp]), &[corp, "is on server corp, not on lab"]);
+    refused(&edit(&[lab, "https://jira.other.example.com/browse/PROJ-2"]), &["no registered Jira server"]);
+}
+
 #[test]
 fn a_parent_url_names_the_server_of_a_new_page() {
     let parent = "https://wiki.lab.example.com/pages/viewpage.action?pageId=123456";

@@ -194,6 +194,13 @@ atldc write issue edit PROJ-1 --set "Assignee=kim" --set "Due Date=" --add "Labe
 
 `FIELD=` empties a field. If a value is wrong, atldc names those that the field takes.
 
+Both commands take several issues. atldc checks all of them first, and changes none if it finds one that
+cannot be changed:
+
+```bash
+atldc write issue edit PROJ-1 PROJ-2 PROJ-3 --set "Sprint=Sprint 2"
+```
+
 A sprint is given by its name, as in `--set "Sprint=Sprint 2"`, and `Sprint=` moves the issue to the backlog. Jira has
 no way to move an issue to another project or to give a sub-task another parent from outside a browser. atldc then names
 the page for it.
