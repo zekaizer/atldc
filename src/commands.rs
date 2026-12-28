@@ -7,7 +7,9 @@ use std::cell::{LazyCell, RefCell};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use dc_markup::{Body, Changed, Draw, Lost, Stored, USER_KEY, change_storage, markdown_to_storage, markdown_to_wiki};
+use dc_markup::{
+    Body, Changed, Draw, Lost, Macros, Stored, USER_KEY, change_storage, markdown_to_storage, markdown_to_wiki,
+};
 use serde_json::{Map, Value, json};
 
 use crate::change::{Contents, Old, STORAGE, Steps, UNCHANGED, WIKI};
@@ -28,7 +30,6 @@ pub fn run<'a>(
     server: &Selected<'a>,
     connect: impl FnOnce() -> Result<Client<'a>, String>,
 ) -> Result<Output, Failure> {
-    let base = server.base;
     let connection = LazyCell::new(connect);
     let connected = || connection.as_ref().map_err(|e| Failure::refused(e.clone()));
     let client = match call.access {
@@ -36,9 +37,18 @@ pub fn run<'a>(
         Access::Write | Access::Delete => Some(connected()?),
     };
     let printer = Printer { server, client, json: call.json };
-    let to_storage: Convert<'_> =
-        &|markdown, file, draw| markdown_to_storage(markdown, file, draw, server.confluence_macros, &theme::MARKUP);
-    let to_wiki: Convert<'_> = &|markdown, file, draw| markdown_to_wiki(markdown, file, draw, &theme::MARKUP);
+    match change {
+        Change::Issue(change) => change_issue(change, &printer, connected),
+        Change::Page(change) => change_page(change, &printer, connected),
+    }
+}
+
+fn change_issue<'a>(
+    change: &ChangeIssue,
+    printer: &Printer<'_>,
+    connected: impl Fn() -> Result<&'a Client<'a>, Failure>,
+) -> Result<Output, Failure> {
+    let base = printer.server.base;
     // The description of an issue or a comment on it.
     let replace_text = |key: &str, (found, old): &(Value, Old), replace: &Replace, request: &Request, body: &Body| {
         old.check(&replace.body_hash)?;
@@ -54,56 +64,10 @@ pub fn run<'a>(
             },
         )
     };
-    // A page or a comment on it. Its images are asked for only if the body is the one that was read.
-    let replace_content = |(found, old): (Value, Old), replace: &Replace, text: &Text, note: Option<&str>| {
-        old.check(&replace.body_hash)?;
-        let client = connected()?;
-        let page = confluence::page_of(&found);
-        let failed = RefCell::new(None);
-        let attachment = |name: &str| {
-            if failed.borrow().is_some() {
-                return None;
-            }
-            let content = confluence::attachment_content(client, page, name);
-            content.unwrap_or_else(|failure| {
-                failed.replace(Some(failure));
-                None
-            })
-        };
-        let (space, macros) = (confluence::space_of(&found), server.confluence_macros);
-        let names = confluence::Names::new(Some(client), std::slice::from_ref(&found));
-        let users = |key: &str| names.name(key);
-        let stored = Stored { storage: &old.body, base, space, attachment: &attachment, users: &users };
-        let (mut loss, mut gone, mut broken) = (None, None, BTreeSet::new());
-        let body = text.convert(|markdown, file, draw| {
-            let Changed { body, lost, removed, broken_links } =
-                change_storage(&stored, markdown, file, draw, macros, &theme::MARKUP)?;
-            loss = (!lost.is_empty()).then(|| lost.to_string());
-            gone = (!removed.is_empty()).then(|| removed.to_string());
-            broken = broken_links;
-            Ok(body)
-        });
-        if let Some(failure) = failed.take() {
-            return Err(failure);
-        }
-        let (body, old) = (&body?, &Old { loss, removed: gone, broken_links: broken, format: CHANGED_STORAGE, ..old });
-        let mut new_names = body.users.iter().filter(|user| !user.starts_with(USER_KEY));
-        if let (Some(failure), Some(name)) = (names.failure.take(), new_names.next()) {
-            let note = format!("so it is open if {} mentions [~{name}] already; {UNCHANGED}", old.name);
-            return Err(failure.and(&note));
-        }
-        let contents = || confluence::contents(connected()?, &found);
-        let put = confluence::update(base, &found, &body.text, note);
-        printer.replace(old, replace, &put, body, contents, |client| {
-            confluence::refuse_unknown(client, server, body)?;
-            let missing = confluence::missing(client, page, &body.images)?;
-            attach_missing(client, &confluence::attachments_url(base, page), &missing)
-        })
-    };
     match change {
-        Change::Issue(ChangeIssue::Create { project, kind, title, parent, body_file, set, fields_file, .. }) => {
+        ChangeIssue::Create { project, kind, title, parent, body_file, set, fields_file, .. } => {
             let parent = parent.as_deref().map(jira::key).transpose()?;
-            let body = body_file.as_ref().map(|file| read(file)?.convert(to_wiki)).transpose()?;
+            let body = body_file.as_ref().map(|file| read(file)?.to_wiki()).transpose()?;
             let mut more = fields_file.as_deref().map(read_fields).transpose()?.unwrap_or_default();
             let mut shown_more: String = more.iter().map(|(id, value)| format!("{id}: {value}\n")).collect();
             if let Some(parent) = &parent {
@@ -141,9 +105,9 @@ pub fn run<'a>(
                 jira::made_issue_text(base, title, made)
             })
         }
-        Change::Issue(ChangeIssue::Comment { issue, body, .. }) => {
+        ChangeIssue::Comment { issue, body, .. } => {
             let key = jira::key(issue)?;
-            let body = read(&body.body_file)?.convert(to_wiki)?;
+            let body = read(&body.body_file)?.to_wiki()?;
             let post = jira::comment(base, &key, &body.text);
             let about = format!("New comment\nIssue: {key}\n{}", shown("Body", WIKI, &body));
             let send = |client: &Client<'_>| {
@@ -155,9 +119,9 @@ pub fn run<'a>(
             let made = |made: &Value| jira::made_comment_text(base, &key, made);
             printer.finish(&post, &body, &Effects::default(), &about, send, made)
         }
-        Change::Issue(ChangeIssue::LogWork { issue, time, started, body_file, .. }) => {
+        ChangeIssue::LogWork { issue, time, started, body_file, .. } => {
             let key = jira::key(issue)?;
-            let body = body_file.as_ref().map(|file| read(file)?.convert(to_wiki)).transpose()?;
+            let body = body_file.as_ref().map(|file| read(file)?.to_wiki()).transpose()?;
             let comment = body.as_ref().map_or(String::new(), |body| shown("Comment", WIKI, body));
             let body = body.unwrap_or_default();
             if !body.images.is_empty() {
@@ -175,32 +139,32 @@ pub fn run<'a>(
             };
             printer.finish(&post, &body, &Effects::default(), &about, send, |made| worklog::made_text(base, &key, made))
         }
-        Change::Issue(ChangeIssue::Update { issue, replace, .. }) => {
+        ChangeIssue::Update { issue, replace, .. } => {
             let key = jira::key(issue)?;
-            let body = read(&replace.body.body_file)?.convert(to_wiki)?;
+            let body = read(&replace.body.body_file)?.to_wiki()?;
             let old = jira::old_issue(connected()?, &key)?;
             replace_text(&key, &old, replace, &jira::update(base, &key, &body.text), &body)
         }
-        Change::Issue(ChangeIssue::UpdateComment { issue, comment, replace, .. }) => {
+        ChangeIssue::UpdateComment { issue, comment, replace, .. } => {
             let key = jira::key(issue)?;
-            let body = read(&replace.body.body_file)?.convert(to_wiki)?;
+            let body = read(&replace.body.body_file)?.to_wiki()?;
             let old = jira::old_comment(connected()?, &key, comment)?;
             replace_text(&key, &old, replace, &jira::update_comment(base, &key, comment, &body.text), &body)
         }
-        Change::Issue(ChangeIssue::Transition { issue, to, set, .. }) => {
+        ChangeIssue::Transition { issue, to, set, .. } => {
             let (client, boards) = (connected()?, Boards::default());
             printer.steps(&each(issue, |key| fields::transition(client, &boards, key, to, set))?)
         }
-        Change::Issue(ChangeIssue::Edit { issue, entries, .. }) => {
+        ChangeIssue::Edit { issue, entries, .. } => {
             let (client, boards) = (connected()?, Boards::default());
             printer.steps(&each(issue, |key| fields::edit(client, &boards, key, entries))?)
         }
-        Change::Issue(ChangeIssue::Attach { issue, file, .. }) => {
+        ChangeIssue::Attach { issue, file, .. } => {
             let key = jira::key(issue)?;
             let files = attachments::read(file)?;
             printer.steps(&[attachments::to_issue(connected()?, &key, files)?])
         }
-        Change::Issue(ChangeIssue::Rank { issue, place, .. }) => {
+        ChangeIssue::Rank { issue, place, .. } => {
             let client = connected()?;
             // The command has one of the two.
             let (is_before, other) = (place.before.is_some(), place.before.as_ref().or(place.after.as_ref()));
@@ -218,46 +182,57 @@ pub fn run<'a>(
                 Ok(steps)
             })?)
         }
-        Change::Issue(ChangeIssue::Link { issue, relation, other, .. }) => {
+        ChangeIssue::Link { issue, relation, other, .. } => {
             let (key, other) = (jira::key(issue)?, jira::key(other)?);
             printer.steps(&[links::link(connected()?, &key, relation, &other)?])
         }
-        Change::Issue(ChangeIssue::Unlink { issue, relation, other, .. }) => {
+        ChangeIssue::Unlink { issue, relation, other, .. } => {
             let (key, other) = (jira::key(issue)?, jira::key(other)?);
             printer.steps(&[links::unlink(connected()?, &key, relation, &other)?])
         }
-        Change::Issue(ChangeIssue::LinkUrl { issue, url, title, .. }) => {
+        ChangeIssue::LinkUrl { issue, url, title, .. } => {
             printer.steps(&[links::link_url(connected()?, &jira::key(issue)?, url, title.as_deref())?])
         }
-        Change::Issue(ChangeIssue::UnlinkUrl { issue, url, .. }) => {
+        ChangeIssue::UnlinkUrl { issue, url, .. } => {
             printer.steps(&[links::unlink_url(connected()?, &jira::key(issue)?, url)?])
         }
-        Change::Issue(ChangeIssue::Delete { issue, body_hash, .. }) => {
+        ChangeIssue::Delete { issue, body_hash, .. } => {
             let key = jira::key(issue)?;
             let (found, old) = jira::old_issue(connected()?, &key)?;
             let effect = format!("{FOR_GOOD} {}", jira::goes_with(&found));
             printer.delete(&old, body_hash, jira::issue_url(base, &key), &effect, || Ok(Contents::default()))
         }
-        Change::Issue(ChangeIssue::DeleteComment { issue, comment, body_hash, .. }) => {
+        ChangeIssue::DeleteComment { issue, comment, body_hash, .. } => {
             let key = jira::key(issue)?;
             let (found, old) = jira::old_comment(connected()?, &key, comment)?;
             let contents = || jira::contents(connected()?, &found);
             printer.delete(&old, body_hash, jira::comment_url(base, &key, comment), FOR_GOOD, contents)
         }
-        Change::Issue(ChangeIssue::DeleteAttachment { issue, name, .. }) => {
+        ChangeIssue::DeleteAttachment { issue, name, .. } => {
             let key = jira::key(issue)?;
             printer.steps(&[attachments::delete_from_issue(connected()?, &key, name)?])
         }
-        Change::Issue(ChangeIssue::DeleteUnusedImages { issue, .. }) => {
+        ChangeIssue::DeleteUnusedImages { issue, .. } => {
             let key = jira::key(issue)?;
             let (found, old) = jira::old_issue(connected()?, &key)?;
             let unused = jira::contents(connected()?, &found)?.unused();
             printer.delete_images(&old.name, "Nothing can bring them back.", &unused)
         }
-        Change::Page(ChangePage::Create { space, title, parent, body, .. }) => {
+    }
+}
+
+fn change_page<'a>(
+    change: &ChangePage,
+    printer: &Printer<'_>,
+    connected: impl Fn() -> Result<&'a Client<'a>, Failure>,
+) -> Result<Output, Failure> {
+    let server = printer.server;
+    let base = server.base;
+    match change {
+        ChangePage::Create { space, title, parent, body, .. } => {
             let parent = parent.as_ref().map(|parent| confluence::page(parent, base)).transpose()?;
-            let body = read(&body.body_file)?.convert(to_storage)?;
-            let parent = parent.map(|parent| confluence::parent_id(client, &parent, space)).transpose()?;
+            let body = read(&body.body_file)?.to_storage(server.confluence_macros)?;
+            let parent = parent.map(|parent| confluence::parent_id(printer.client, &parent, space)).transpose()?;
             let post = confluence::create(base, space, title, parent.as_deref(), &body.text);
             let parent = parent.map_or(String::new(), |parent| format!("Parent: {parent}\n"));
             let about = format!("New page\nSpace: {space}\nTitle: {title}\n{parent}{}", shown("Body", STORAGE, &body));
@@ -273,19 +248,19 @@ pub fn run<'a>(
             let made = |made: &Value| confluence::made_text("page", made);
             printer.finish(&post, &body, &Effects::default(), &about, send, made)
         }
-        Change::Page(ChangePage::Copy { page, title, space, parent, allow_loss, .. }) => {
+        ChangePage::Copy { page, title, space, parent, allow_loss, .. } => {
             let page = confluence::page(page, base)?;
             let parent = parent.as_ref().map(|parent| confluence::page(parent, base)).transpose()?;
             printer.copy(&copy::of(connected()?, &page, title, space.as_deref(), parent.as_ref(), *allow_loss)?)
         }
-        Change::Page(ChangePage::Comment { page, reply_to, body, .. }) => {
+        ChangePage::Comment { page, reply_to, body, .. } => {
             let page = confluence::page(page, base)?;
-            let body = read(&body.body_file)?.convert(to_storage)?;
+            let body = read(&body.body_file)?.to_storage(server.confluence_macros)?;
             let find = |id: &String| confluence::show_comment(connected()?, &page, id);
             let answered = reply_to.as_ref().map(find).transpose()?;
             let page = match &answered {
                 Some(comment) => confluence::page_of(comment).to_owned(),
-                None => confluence::page_id(client, &page)?,
+                None => confluence::page_id(printer.client, &page)?,
             };
             let post = confluence::comment(base, &page, answered.as_ref(), &body.text);
             let reply = answered.map_or(String::new(), |comment| {
@@ -300,56 +275,58 @@ pub fn run<'a>(
             let made = |made: &Value| confluence::made_text("comment", made);
             printer.finish(&post, &body, &Effects::default(), &about, send, made)
         }
-        Change::Page(ChangePage::Update { page, replace, note, .. }) => {
+        ChangePage::Update { page, replace, note, .. } => {
             let page = confluence::page(page, base)?;
             let text = read(&replace.body.body_file)?;
-            replace_content(confluence::old_page(connected()?, &page)?, replace, &text, note.as_deref())
+            let client = connected()?;
+            replace_content(printer, client, confluence::old_page(client, &page)?, replace, &text, note.as_deref())
         }
-        Change::Page(ChangePage::UpdateComment { page, comment, replace, .. }) => {
+        ChangePage::UpdateComment { page, comment, replace, .. } => {
             let page = confluence::page(page, base)?;
             let text = read(&replace.body.body_file)?;
-            replace_content(confluence::old_comment(connected()?, &page, comment)?, replace, &text, None)
+            let client = connected()?;
+            replace_content(printer, client, confluence::old_comment(client, &page, comment)?, replace, &text, None)
         }
-        Change::Page(ChangePage::Restore { page, version, body_hash, note, .. }) => {
+        ChangePage::Restore { page, version, body_hash, note, .. } => {
             let page = confluence::page(page, base)?;
             printer.steps(&[pages::restore(connected()?, &page, *version, body_hash, note.as_deref())?])
         }
-        Change::Page(ChangePage::Rename { page, title, .. }) => {
+        ChangePage::Rename { page, title, .. } => {
             let page = confluence::page(page, base)?;
             printer.steps(&[pages::rename(connected()?, &page, title)?])
         }
-        Change::Page(ChangePage::Move { page, parent, allow_loss, .. }) => {
+        ChangePage::Move { page, parent, allow_loss, .. } => {
             let (page, parent) = (confluence::page(page, base)?, confluence::page(parent, base)?);
             printer.steps(&[pages::move_below(connected()?, &page, &parent, *allow_loss)?])
         }
-        Change::Page(ChangePage::Label { page, labels, .. }) => {
+        ChangePage::Label { page, labels, .. } => {
             let page = confluence::page(page, base)?;
             printer.steps(&[pages::label(connected()?, &page, labels)?])
         }
-        Change::Page(ChangePage::Attach { page, file, new_version, .. }) => {
+        ChangePage::Attach { page, file, new_version, .. } => {
             let page = confluence::page(page, base)?;
             let files = attachments::read(file)?;
             printer.steps(&[attachments::to_page(connected()?, &page, files, *new_version)?])
         }
-        Change::Page(ChangePage::Delete { page, body_hash, .. }) => {
+        ChangePage::Delete { page, body_hash, .. } => {
             let page = confluence::page(page, base)?;
             let (found, old) = confluence::old_page(connected()?, &page)?;
             let space = found["space"]["key"].as_str().unwrap_or("-");
             let effect = format!("It goes to the trash of space {space}, and the pages below it stay.");
             printer.delete(&old, body_hash, confluence::url_of(base, &found), &effect, || Ok(Contents::default()))
         }
-        Change::Page(ChangePage::DeleteComment { page, comment, body_hash, .. }) => {
+        ChangePage::DeleteComment { page, comment, body_hash, .. } => {
             let page = confluence::page(page, base)?;
             let (found, old) = confluence::old_comment(connected()?, &page, comment)?;
             let contents = || confluence::contents(connected()?, &found);
             let effect = format!("{FOR_GOOD} The replies to it stay.");
             printer.delete(&old, body_hash, confluence::url_of(base, &found), &effect, contents)
         }
-        Change::Page(ChangePage::DeleteAttachment { page, name, .. }) => {
+        ChangePage::DeleteAttachment { page, name, .. } => {
             let page = confluence::page(page, base)?;
             printer.steps(&[attachments::delete_from_page(connected()?, &page, name)?])
         }
-        Change::Page(ChangePage::DeleteUnusedImages { page, .. }) => {
+        ChangePage::DeleteUnusedImages { page, .. } => {
             let page = confluence::page(page, base)?;
             let (found, old) = confluence::old_page(connected()?, &page)?;
             let unused = confluence::contents(connected()?, &found)?.unused();
@@ -360,6 +337,60 @@ pub fn run<'a>(
             printer.delete_images(&old.name, &effect, &unused)
         }
     }
+}
+
+/// Replaces a page or a comment on it. Its images are asked for only if the body is the one that was read.
+fn replace_content(
+    printer: &Printer<'_>,
+    client: &Client<'_>,
+    (found, old): (Value, Old),
+    replace: &Replace,
+    text: &Text,
+    note: Option<&str>,
+) -> Result<Output, Failure> {
+    old.check(&replace.body_hash)?;
+    let Selected { base, confluence_macros: macros, .. } = printer.server;
+    let page = confluence::page_of(&found);
+    let failed = RefCell::new(None);
+    let attachment = |name: &str| {
+        if failed.borrow().is_some() {
+            return None;
+        }
+        let content = confluence::attachment_content(client, page, name);
+        content.unwrap_or_else(|failure| {
+            failed.replace(Some(failure));
+            None
+        })
+    };
+    let space = confluence::space_of(&found);
+    let names = confluence::Names::new(Some(client), std::slice::from_ref(&found));
+    let users = |key: &str| names.name(key);
+    let stored = Stored { storage: &old.body, base, space, attachment: &attachment, users: &users };
+    let (mut loss, mut gone, mut broken) = (None, None, BTreeSet::new());
+    let body = text.convert(|markdown, file, draw| {
+        let Changed { body, lost, removed, broken_links } =
+            change_storage(&stored, markdown, file, draw, macros, &theme::MARKUP)?;
+        loss = (!lost.is_empty()).then(|| lost.to_string());
+        gone = (!removed.is_empty()).then(|| removed.to_string());
+        broken = broken_links;
+        Ok(body)
+    });
+    if let Some(failure) = failed.take() {
+        return Err(failure);
+    }
+    let (body, old) = (&body?, &Old { loss, removed: gone, broken_links: broken, format: CHANGED_STORAGE, ..old });
+    let mut new_names = body.users.iter().filter(|user| !user.starts_with(USER_KEY));
+    if let (Some(failure), Some(name)) = (names.failure.take(), new_names.next()) {
+        let note = format!("so it is open if {} mentions [~{name}] already; {UNCHANGED}", old.name);
+        return Err(failure.and(&note));
+    }
+    let contents = || confluence::contents(client, &found);
+    let put = confluence::update(base, &found, &body.text, note);
+    printer.replace(old, replace, &put, body, contents, |client| {
+        confluence::refuse_unknown(client, printer.server, body)?;
+        let missing = confluence::missing(client, page, &body.images)?;
+        attach_missing(client, &confluence::attachments_url(base, page), &missing)
+    })
 }
 
 /// What `steps` gives for each of `issues`, which are keys or URLs. It must not change anything: if it refuses one issue,
@@ -395,8 +426,6 @@ fn each(issues: &[String], mut steps: impl FnMut(&str) -> Result<Steps, Failure>
 
 const FOR_GOOD: &str = "Nothing can bring it back.";
 
-type Convert<'a> = &'a dyn Fn(&str, &dyn Fn(&str) -> Option<Vec<u8>>, Draw<'_>) -> Result<Body, String>;
-
 /// A body in Markdown.
 struct Text {
     /// Where it is from.
@@ -418,6 +447,14 @@ fn read(file: &Path) -> Result<Text, Failure> {
 }
 
 impl Text {
+    fn to_wiki(&self) -> Result<Body, Failure> {
+        self.convert(|markdown, file, draw| markdown_to_wiki(markdown, file, draw, &theme::MARKUP))
+    }
+
+    fn to_storage(&self, macros: &Macros) -> Result<Body, Failure> {
+        self.convert(|markdown, file, draw| markdown_to_storage(markdown, file, draw, macros, &theme::MARKUP))
+    }
+
     /// The body in the format of the server.
     fn convert(
         &self,
