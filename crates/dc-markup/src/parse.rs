@@ -337,7 +337,10 @@ pub(crate) fn becomes_link(text: &str, is_image: bool) -> bool {
         is_image
             || url.starts_with('#')
             || attachment(url).is_some()
-            || scheme(url).is_some_and(|scheme| SCHEMES.contains(&scheme.as_str()))
+            // A page can have a link to an app, as in `slack://user`.
+            || scheme(url).is_some_and(|scheme| {
+                SCHEMES.contains(&scheme.as_str()) || url[scheme.len()..].starts_with("://")
+            })
     })
 }
 

@@ -109,6 +109,12 @@ fn one_word_changes_in_its_place() {
 }
 
 #[test]
+fn a_link_to_an_app_does_not_become_a_mention() {
+    let link = r#"<a href="slack://user?id=1">~kim</a>"#;
+    check(&format!("<p>{link} b</p>"), [" b", " c"], &format!("<p>{link} c</p>"), "");
+}
+
+#[test]
 fn the_colour_of_normal_text_can_go() {
     let text = |colour: &str| format!("<p><span style=\"color: {colour};\">one two</span> three</p>");
     let normal = text("var(--ds-text,#333333)");
