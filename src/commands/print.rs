@@ -3,7 +3,7 @@
 use std::borrow::Borrow;
 use std::collections::BTreeSet;
 
-use dc_markup::{Body, Image};
+use dc_markup::{Body, Changed, Image};
 use serde_json::{Value, json};
 use url::Url;
 
@@ -30,7 +30,7 @@ pub fn shown(what: &str, format: &str, body: &Body) -> String {
 /// What a change does that its text does not say.
 #[derive(Default)]
 pub struct Effects {
-    /// As in `Old`.
+    /// As in `dc_markup::Changed`.
     removed: Option<String>,
     broken_links: BTreeSet<String>,
     /// The images that nothing shows any more.
@@ -244,31 +244,31 @@ impl Printer<'_> {
         Ok(Output { text, note: None })
     }
 
-    /// Puts `body` in place of `old`, which is what the caller has read. `contents` gives what else is there, and `prepare`
-    /// does what comes before `request` and says if it attached images.
+    /// Puts the body of `changed` in place of `old`, which is what the caller has read. `contents` gives what else is
+    /// there, and `prepare` does what comes before `request` and says if it attached images.
     pub fn replace(
         &self,
         old: &Old,
         replace: &Replace,
         request: &Request,
-        body: &Body,
+        changed: &Changed,
         contents: impl Fn() -> Result<Contents, Failure>,
         prepare: impl Fn(&Client<'_>) -> Result<bool, Failure>,
     ) -> Result<Output, Failure> {
-        let name = &old.name;
-        let loss = match &old.loss {
-            None => String::new(),
-            Some(loss) if replace.allow_loss => format!("Removes what Markdown cannot hold: {loss}\n"),
-            Some(loss) => {
+        let (name, Changed { body, lost, removed, broken_links }) = (&old.name, changed);
+        let loss = match lost {
+            lost if lost.is_empty() => String::new(),
+            lost if replace.allow_loss => format!("Removes what Markdown cannot hold: {lost}\n"),
+            lost => {
                 return Err(Failure::refused(format!(
-                    "the change of {name} loses what Markdown cannot hold: {loss}; {UNCHANGED}; --allow-loss makes it \
+                    "the change of {name} loses what Markdown cannot hold: {lost}; {UNCHANGED}; --allow-loss makes it \
                      all the same"
                 )));
             }
         };
         let effects = &Effects {
-            removed: old.removed.clone(),
-            broken_links: old.broken_links.clone(),
+            removed: (!removed.is_empty()).then(|| removed.to_string()),
+            broken_links: broken_links.clone(),
             unshown: unshown(&old.body, &body.text, contents)?,
         };
         let (effects_text, new) = (effects.text(), shown("New body", old.format, body));

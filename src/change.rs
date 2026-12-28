@@ -1,7 +1,5 @@
 //! What a change finds on the server and what it is made of.
 
-use std::collections::BTreeSet;
-
 use dc_markup::own_images;
 use url::Url;
 
@@ -16,14 +14,6 @@ pub struct Old {
     pub body: String,
     /// What `body` is written in.
     pub format: &'static str,
-    /// What Markdown cannot hold of the parts of `body` that a change replaces.
-    pub loss: Option<String>,
-    /// What Markdown cannot hold and is gone together with its text.
-    pub removed: Option<String>,
-    /// As in `dc_markup::Changed`.
-    pub broken_links: BTreeSet<String>,
-    /// Who `body` mentions, as in `dc_markup::Body`. Empty for a page and its comments, where `change_storage` compares them.
-    pub users: BTreeSet<String>,
 }
 
 impl Old {

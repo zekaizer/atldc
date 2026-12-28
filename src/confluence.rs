@@ -554,7 +554,7 @@ pub fn named(client: &Client<'_>, page: &Page) -> Result<(String, String), Failu
     Ok((text(&found["id"]), name(&found)))
 }
 
-/// The page as it is, for a change of it. What is lost and who is new depend on the new text.
+/// The page as it is, for a change of it.
 pub fn old_page(client: &Client<'_>, page: &Page) -> Result<(Value, Old), Failure> {
     let found = find_page(client, page, "body.storage,version,space")?;
     let old = Old {
@@ -562,10 +562,6 @@ pub fn old_page(client: &Client<'_>, page: &Page) -> Result<(Value, Old), Failur
         url: page_link(client, &text(&found["id"])),
         body: stored(&found).to_owned(),
         format: change::STORAGE,
-        loss: None,
-        removed: None,
-        broken_links: BTreeSet::new(),
-        users: BTreeSet::new(),
     };
     Ok((found, old))
 }
@@ -579,10 +575,6 @@ pub fn old_comment(client: &Client<'_>, page: &Page, id: &str) -> Result<(Value,
         url: comment_link(client, &page, id),
         body: stored(&found).to_owned(),
         format: change::STORAGE,
-        loss: None,
-        removed: None,
-        broken_links: BTreeSet::new(),
-        users: BTreeSet::new(),
     };
     Ok((found, old))
 }

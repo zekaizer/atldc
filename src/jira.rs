@@ -3,7 +3,7 @@ mod value;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use dc_markup::{Image, is_user, wiki_to_markdown};
+use dc_markup::{Body, Changed, Image, Lost, is_user, wiki_to_markdown};
 use serde_json::{Map, Value, json};
 use url::Url;
 
@@ -650,16 +650,11 @@ pub fn name(issue: &Value) -> String {
 /// The issue, and its description as it is, for a change of it.
 pub fn old_issue(client: &Client<'_>, key: &str) -> Result<(Value, Old), Failure> {
     let issue = show(client, key)?;
-    let (loss, users) = held(&issue, description(&issue));
     let old = Old {
         name: name(&issue),
         url: client.url(&["browse", key]),
         body: description(&issue).to_owned(),
         format: change::WIKI,
-        loss,
-        removed: None,
-        broken_links: BTreeSet::new(),
-        users,
     };
     Ok((issue, old))
 }
@@ -719,24 +714,20 @@ pub fn old_comment(client: &Client<'_>, key: &str, id: &str) -> Result<(Value, O
         // The issue has all that the user can see, so this answer says what is wrong.
         None => wiki_of(&show_comment(client, key, id)?).to_owned(),
     };
-    let (loss, users) = held(&issue, &body);
     let old = Old {
         name: format!("comment {id} on {key}"),
         url: comment_link(client.base, key, id),
-        loss,
-        removed: None,
-        broken_links: BTreeSet::new(),
-        users,
         body,
         format: change::WIKI,
     };
     Ok((issue, old))
 }
 
-/// What Markdown cannot hold of `wiki`, a text of the issue, and who it mentions.
-fn held(issue: &Value, wiki: &str) -> (Option<String>, BTreeSet<String>) {
-    let markdown = wiki_to_markdown(wiki, &attachment_names(issue), &|_| None, &theme::MARKUP);
-    ((!markdown.lost.is_empty()).then(|| markdown.lost.to_string()), markdown.users)
+/// What it changes if `body` takes the place of `wiki`, a text of the issue. Nothing of that text stays.
+pub fn changed(issue: &Value, wiki: &str, mut body: Body) -> Changed {
+    let old = wiki_to_markdown(wiki, &attachment_names(issue), &|_| None, &theme::MARKUP);
+    body.users.retain(|user| !old.users.contains(user));
+    Changed { body, lost: old.lost, removed: Lost::default(), broken_links: BTreeSet::new() }
 }
 
 /// Refuses if the server lacks one of the users that a text is to mention: it would take the text and tell nobody.

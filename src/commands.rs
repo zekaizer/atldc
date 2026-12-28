@@ -4,12 +4,9 @@ mod print;
 mod send;
 
 use std::cell::{LazyCell, RefCell};
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use dc_markup::{
-    Body, Changed, Draw, Lost, Macros, Stored, USER_KEY, change_storage, markdown_to_storage, markdown_to_wiki,
-};
+use dc_markup::{Body, Draw, Lost, Macros, Stored, USER_KEY, change_storage, markdown_to_storage, markdown_to_wiki};
 use serde_json::{Map, Value, json};
 
 use crate::change::{Contents, Old, STORAGE, Steps, UNCHANGED, WIKI};
@@ -50,17 +47,18 @@ fn change_issue<'a>(
 ) -> Result<Output, Failure> {
     let base = printer.server.base;
     // The description of an issue or a comment on it.
-    let replace_text = |key: &str, (found, old): &(Value, Old), replace: &Replace, request: &Request, body: &Body| {
+    let replace_text = |key: &str, (found, old): &(Value, Old), replace: &Replace, request: &Request, body: Body| {
         old.check(&replace.body_hash)?;
+        let changed = &jira::changed(found, &old.body, body);
         printer.replace(
             old,
             replace,
             request,
-            body,
+            changed,
             || jira::contents(connected()?, found),
             |client| {
-                jira::refuse_unknown_users(client, body.users.difference(&old.users))?;
-                attach_missing(client, &jira::attachments_url(base, key), &jira::missing(found, &body.images))
+                jira::refuse_unknown_users(client, &changed.body.users)?;
+                attach_missing(client, &jira::attachments_url(base, key), &jira::missing(found, &changed.body.images))
             },
         )
     };
@@ -143,13 +141,13 @@ fn change_issue<'a>(
             let key = jira::key(issue)?;
             let body = read(&replace.body.body_file)?.to_wiki()?;
             let old = jira::old_issue(connected()?, &key)?;
-            replace_text(&key, &old, replace, &jira::update(base, &key, &body.text), &body)
+            replace_text(&key, &old, replace, &jira::update(base, &key, &body.text), body)
         }
         ChangeIssue::UpdateComment { issue, comment, replace, .. } => {
             let key = jira::key(issue)?;
             let body = read(&replace.body.body_file)?.to_wiki()?;
             let old = jira::old_comment(connected()?, &key, comment)?;
-            replace_text(&key, &old, replace, &jira::update_comment(base, &key, comment, &body.text), &body)
+            replace_text(&key, &old, replace, &jira::update_comment(base, &key, comment, &body.text), body)
         }
         ChangeIssue::Transition { issue, to, set, .. } => {
             let (client, boards) = (connected()?, Boards::default());
@@ -366,19 +364,15 @@ fn replace_content(
     let names = confluence::Names::new(Some(client), std::slice::from_ref(&found));
     let users = |key: &str| names.name(key);
     let stored = Stored { storage: &old.body, base, space, attachment: &attachment, users: &users };
-    let (mut loss, mut gone, mut broken) = (None, None, BTreeSet::new());
-    let body = text.convert(|markdown, file, draw| {
-        let Changed { body, lost, removed, broken_links } =
-            change_storage(&stored, markdown, file, draw, macros, &theme::MARKUP)?;
-        loss = (!lost.is_empty()).then(|| lost.to_string());
-        gone = (!removed.is_empty()).then(|| removed.to_string());
-        broken = broken_links;
-        Ok(body)
-    });
+    let changed = text.convert(
+        |markdown, file, draw| change_storage(&stored, markdown, file, draw, macros, &theme::MARKUP),
+        |changed| &changed.body,
+    );
     if let Some(failure) = failed.take() {
         return Err(failure);
     }
-    let (body, old) = (&body?, &Old { loss, removed: gone, broken_links: broken, format: CHANGED_STORAGE, ..old });
+    let (changed, old) = (&changed?, &Old { format: CHANGED_STORAGE, ..old });
+    let body = &changed.body;
     let mut new_names = body.users.iter().filter(|user| !user.starts_with(USER_KEY));
     if let (Some(failure), Some(name)) = (names.failure.take(), new_names.next()) {
         let note = format!("so it is open if {} mentions [~{name}] already; {UNCHANGED}", old.name);
@@ -386,7 +380,7 @@ fn replace_content(
     }
     let contents = || confluence::contents(client, &found);
     let put = confluence::update(base, &found, &body.text, note);
-    printer.replace(old, replace, &put, body, contents, |client| {
+    printer.replace(old, replace, &put, changed, contents, |client| {
         confluence::refuse_unknown(client, printer.server, body)?;
         let missing = confluence::missing(client, page, &body.images)?;
         attach_missing(client, &confluence::attachments_url(base, page), &missing)
@@ -448,26 +442,30 @@ fn read(file: &Path) -> Result<Text, Failure> {
 
 impl Text {
     fn to_wiki(&self) -> Result<Body, Failure> {
-        self.convert(|markdown, file, draw| markdown_to_wiki(markdown, file, draw, &theme::MARKUP))
+        self.convert(|markdown, file, draw| markdown_to_wiki(markdown, file, draw, &theme::MARKUP), |body| body)
     }
 
     fn to_storage(&self, macros: &Macros) -> Result<Body, Failure> {
-        self.convert(|markdown, file, draw| markdown_to_storage(markdown, file, draw, macros, &theme::MARKUP))
+        self.convert(
+            |markdown, file, draw| markdown_to_storage(markdown, file, draw, macros, &theme::MARKUP),
+            |body| body,
+        )
     }
 
-    /// The body in the format of the server.
-    fn convert(
+    /// What `convert` gives, which has the body in the format of the server where `body` says.
+    fn convert<T>(
         &self,
-        convert: impl FnOnce(&str, &dyn Fn(&str) -> Option<Vec<u8>>, Draw<'_>) -> Result<Body, String>,
-    ) -> Result<Body, Failure> {
+        convert: impl FnOnce(&str, &dyn Fn(&str) -> Option<Vec<u8>>, Draw<'_>) -> Result<T, String>,
+        body: impl FnOnce(&T) -> &Body,
+    ) -> Result<T, Failure> {
         let Self { name, markdown, folder } = self;
         let file = |path: &str| std::fs::read(folder.join(path)).ok();
-        let body = convert(markdown, &file, &mermaid::draw)
+        let converted = convert(markdown, &file, &mermaid::draw)
             .map_err(|e| Failure::refused(format!("cannot convert {name}: {e}")))?;
-        if body.text.trim().is_empty() {
+        if body(&converted).text.trim().is_empty() {
             return Err(Failure::refused(format!("the body from {name} is empty")));
         }
-        Ok(body)
+        Ok(converted)
     }
 }
 
