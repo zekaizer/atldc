@@ -368,10 +368,28 @@ pub fn way(transition: &Value) -> String {
     if name.eq_ignore_ascii_case(&status) { status } else { format!("{status} ({name})") }
 }
 
-fn comments(issue: &Value) -> (&[Value], u64) {
-    let comments = &issue["fields"]["comment"];
-    let shown = comments["comments"].as_array().map_or(&[][..], Vec::as_slice);
-    (shown, comments["total"].as_u64().unwrap_or(shown.len() as u64))
+/// A list in an answer of Jira, which can lack some of it.
+pub struct Listed<'a> {
+    pub given: &'a [Value],
+    /// How many there are, also those that the answer lacks.
+    pub total: u64,
+}
+
+impl<'a> Listed<'a> {
+    /// The list that `found` has in `name`, beside its total.
+    pub fn of(found: &'a Value, name: &str) -> Self {
+        let given = found[name].as_array().map_or(&[][..], Vec::as_slice);
+        Self { given, total: found["total"].as_u64().unwrap_or(given.len() as u64) }
+    }
+
+    /// How many the answer lacks.
+    pub fn missing(&self) -> u64 {
+        self.total.saturating_sub(self.given.len() as u64)
+    }
+}
+
+fn comments(issue: &Value) -> Listed<'_> {
+    Listed::of(&issue["fields"]["comment"], "comments")
 }
 
 pub fn show_text(client: &Client<'_>, issue: &Value, only: &[String]) -> Long {
@@ -381,9 +399,9 @@ pub fn show_text(client: &Client<'_>, issue: &Value, only: &[String]) -> Long {
         let (format, body) = quoted(wiki, &names);
         out += &format!("\n{name} ({format}):\n{body}\n");
     }
-    let (comments, total) = comments(issue);
-    out += &format!("\nComments: {total}, every line of a body starts with >\n");
-    for comment in comments {
+    let comments = comments(issue);
+    out += &format!("\nComments: {}, every line of a body starts with >\n", comments.total);
+    for comment in comments.given {
         let (format, body) = quoted(wiki_of(comment), &names);
         out += &format!("\n{} ({format})\n{body}\n", origin(comment));
     }
@@ -571,8 +589,8 @@ pub fn save(
     let description = wiki(&issue["fields"]["description"]);
     let mut texts: Vec<_> =
         description.map(|wiki| to_save("Description".to_owned(), file.to_owned(), wiki, &names)).into_iter().collect();
-    let (comments, total) = comments(issue);
-    for comment in comments.iter().filter(|_| with_comments) {
+    let comments = comments(issue);
+    for comment in comments.given.iter().filter(|_| with_comments) {
         let file = comment_file(file, comment)?;
         save::check(&file)?;
         texts.push(to_save(origin(comment), file, wiki_of(comment), &names));
@@ -591,7 +609,7 @@ pub fn save(
     if description.is_none() {
         out += &format!("Description: -, so {} was not made\n", file.display());
     }
-    let missing = total.saturating_sub(comments.len() as u64);
+    let (total, missing) = (comments.total, comments.missing());
     let note = match (with_comments, total) {
         (_, 0) => String::new(),
         (false, _) => ", not saved without --with-comments".to_owned(),
@@ -668,25 +686,25 @@ pub fn old_issue(client: &Client<'_>, key: &str) -> Result<(Value, Old), Failure
 
 /// What goes with an issue that is deleted.
 pub fn goes_with(issue: &Value) -> String {
-    format!("Comments that go with it: {}, attachments: {}", comments(issue).1, attachments(issue).len())
+    format!("Comments that go with it: {}, attachments: {}", comments(issue).total, attachments(issue).len())
 }
 
 /// The attachments of the issue and all its texts.
 pub fn contents(client: &Client<'_>, issue: &Value) -> Result<Contents, Failure> {
-    let incomplete = |given: usize, total: u64, what: &str| {
-        let problem = format!("the server gave {given} of {total} {what} of the issue");
+    let incomplete = |Listed { given, total }: Listed<'_>, what: &str| {
+        let problem = format!("the server gave {} of {total} {what} of the issue", given.len());
         let message = format!("{problem}, so it is not known which images are unused; nothing was changed");
         Failure::new(Failure::OTHER, message)
     };
-    let (shown, total) = comments(issue);
-    if (shown.len() as u64) < total {
-        return Err(incomplete(shown.len(), total, "comments"));
+    let comments = comments(issue);
+    if comments.missing() > 0 {
+        return Err(incomplete(comments, "comments"));
     }
     let attachment = |attachment: &Value| {
         let id = attachment["id"].as_str()?;
         Some(Attachment { url: attachment_url(client.base, id), name: attachment["filename"].as_str()?.to_owned() })
     };
-    let mut texts: Vec<_> = shown.iter().map(|comment| wiki_of(comment).to_owned()).collect();
+    let mut texts: Vec<_> = comments.given.iter().map(|comment| wiki_of(comment).to_owned()).collect();
     texts.push(description(issue).to_owned());
     // Any other field can have a text that shows an image too.
     let mut others = issue["fields"].clone();
@@ -694,13 +712,11 @@ pub fn contents(client: &Client<'_>, issue: &Value) -> Result<Contents, Failure>
         others[id].take();
     }
     // An issue has its first 20 work logs only.
-    let logs = |found: &Value| (found["worklogs"].as_array().map_or(0, Vec::len), found["total"].as_u64().unwrap_or(0));
-    let (given, total) = logs(&others["worklog"]);
-    if (given as u64) < total {
+    if worklog::entries(&others["worklog"]).missing() > 0 {
         others["worklog"] = worklog::get(client, &text(&issue["key"]))?;
-        let (given, total) = logs(&others["worklog"]);
-        if (given as u64) < total {
-            return Err(incomplete(given, total, "work logs"));
+        let logs = worklog::entries(&others["worklog"]);
+        if logs.missing() > 0 {
+            return Err(incomplete(logs, "work logs"));
         }
     }
     texts.push(others.to_string());
@@ -718,7 +734,7 @@ pub fn comment_url(base: &Url, key: &str, id: &str) -> Url {
 /// The issue, and a comment on it as it is, for a change of that.
 pub fn old_comment(client: &Client<'_>, key: &str, id: &str) -> Result<(Value, Old), Failure> {
     let issue = show(client, key)?;
-    let body = match comments(&issue).0.iter().find(|comment| comment["id"] == id) {
+    let body = match comments(&issue).given.iter().find(|comment| comment["id"] == id) {
         Some(comment) => wiki_of(comment).to_owned(),
         // The issue has all that the user can see, so this answer says what is wrong.
         None => wiki_of(&show_comment(client, key, id)?).to_owned(),

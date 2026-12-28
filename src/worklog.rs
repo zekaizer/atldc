@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use url::Url;
 
 use crate::http::{Client, Failure, Request, below};
-use crate::jira::{self, hours, or_dash, text};
+use crate::jira::{self, Listed, hours, or_dash, text};
 use crate::parts::Long;
 
 /// A time to log. Jira takes `1,5h` for 15 hours, and has a setting for what a number without a unit is.
@@ -83,14 +83,18 @@ pub fn get(client: &Client<'_>, key: &str) -> Result<Value, Failure> {
     client.get(&["rest", "api", "2", "issue", key, "worklog"], &[], "worklogs")
 }
 
+/// The entries in `found`, which is an answer of `get` or the field of an issue.
+pub fn entries(found: &Value) -> Listed<'_> {
+    Listed::of(found, "worklogs")
+}
+
 pub fn show(client: &Client<'_>, key: &str, found: &Value) -> Result<Long, Failure> {
     let issue = client.get(&["rest", "api", "2", "issue", key], &[("fields", "summary,attachment")], "key")?;
     let names = jira::attachment_names(&issue);
-    let logs = found["worklogs"].as_array().map_or(&[][..], Vec::as_slice);
-    let total = found["total"].as_u64().filter(|total| *total > logs.len() as u64);
-    let missing = total.map_or(String::new(), |total| format!(" of {total}"));
-    let mut body = format!("Work logs: {}{missing}, every line of a comment starts with >\n", logs.len());
-    for log in logs {
+    let logs = entries(found);
+    let of_total = if logs.missing() > 0 { format!(" of {}", logs.total) } else { String::new() };
+    let mut body = format!("Work logs: {}{of_total}, every line of a comment starts with >\n", logs.given.len());
+    for log in logs.given {
         body += &format!("\n[{}] {}, {}", text(&log["id"]), or_dash(&log["author"]), about(log));
         body += &match log["comment"].as_str().filter(|comment| !comment.trim().is_empty()) {
             Some(comment) => {
