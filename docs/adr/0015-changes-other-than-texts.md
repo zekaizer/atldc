@@ -58,7 +58,7 @@ Measured with Jira 9.12 and Confluence 7.19 and 9.2:
   project was made without a board. The API of the boards takes a sprint for every issue but a sub-task, which it leaves as
   it is with a 204.
 - The field for the epic works only if the edit screen has it too. The API of the boards takes an epic without that, and
-  answers 400 for a sub-task. Its documentation wants the right to edit the issue.
+  answers 400 for a sub-task and for an epic. Its documentation wants the right to edit the issue.
 - Two sprints can have the same name, and one sprint can be on several boards. A closed sprint takes no issue, and stays
   with those that it had.
 - Jira answers 201 to a request for a link that is there already, and makes nothing. The same link the other way round

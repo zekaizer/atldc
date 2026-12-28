@@ -70,6 +70,8 @@ const OFF_SCREEN: [&str; 3] = ["status", "project", "parent"];
 /// Kinds of custom field that Jira Software has. Their names depend on the language of the user.
 const SPRINT: &str = "com.pyxis.greenhopper.jira:gh-sprint";
 const EPIC: &str = "com.pyxis.greenhopper.jira:gh-epic-link";
+/// The name of an epic, which only an epic has.
+const EPIC_NAME: &str = "com.pyxis.greenhopper.jira:gh-epic-label";
 
 /// What JQL and the help call some fields in every language, by the id or the kind, and the name that atldc has for the
 /// summary.
@@ -684,6 +686,11 @@ impl Form<'_> {
     }
 
     fn epic(&self, name: &str, given: &str) -> Result<Known, Failure> {
+        let mut kinds = self.issue["schema"].as_object().into_iter().flatten();
+        if kinds.any(|(id, kind)| kind["custom"] == EPIC_NAME && !self.issue["fields"][id].is_null()) {
+            let key = text(&self.issue["key"]);
+            return Err(Failure::refused(format!("{name}: {key} is an epic, which cannot be in another one")));
+        }
         if !jira::is_key(given) {
             return Err(Failure::refused(format!("{name} takes the key of an epic, such as PROJ-123, not {given:?}")));
         }

@@ -897,6 +897,18 @@ fn an_epic_that_is_not_on_the_edit_screen_goes_by_the_board() {
     failed(&out, 1, &["answered 400: No", changed, left]);
 
     refused_of("PROJ-6", "board-epic-none", &["--set", "Epic Link=PROJ-2"], &["Epic Link: PROJ-2 is no epic"]);
+
+    // An epic is in no other one. That is known before the first change.
+    let with_epic = Server::by_line(|line, _| {
+        let mut issue = issue_without_epic();
+        issue["names"]["customfield_7"] = json!("Epic Name");
+        issue["schema"]["customfield_7"] = json!({"custom": "com.pyxis.greenhopper.jira:gh-epic-label"});
+        issue["fields"]["customfield_7"] = json!("Login");
+        if line.starts_with("GET /rest/api/2/issue/PROJ-6?") { ok(issue) } else { answer(line) }
+    });
+    let out = edit("board-epic-in-epic", &with_epic, "write", &["PROJ-1", "PROJ-6"], &["Epic Link=PROJ-9"]);
+    failed(&out, 2, &["nothing was changed", "PROJ-6: Epic Link: PROJ-6 is an epic, which cannot be in another one"]);
+    assert_eq!(changes_of(&with_epic), []);
     let sub_task = Server::by_line(|line, _| {
         let mut issue = sub_task();
         issue["editmeta"]["fields"].as_object_mut().expect("fields").remove("customfield_5");
