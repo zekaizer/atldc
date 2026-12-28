@@ -112,7 +112,8 @@ pub fn parse_with(
     let arena = Arena::new();
     let mut options = options();
     let resolve = |link: BrokenLinkReference<'_>| {
-        let label = link.original.strip_suffix(&sign)?.replace(&format!("{sign}{sign}\\"), "").replace(&sign, "");
+        let label = link.original.strip_suffix(&format!("\\{sign}"))?;
+        let label = label.replace(&format!("{sign}{sign}\\"), "").replace(&sign, "");
         // The first bracket of a label can be in code. The parser then takes one before it.
         marked.contains(&joined(&label)).then(|| ResolvedReference::new(format!("{sign}{label}"), ""))
     };
@@ -190,7 +191,8 @@ fn free_sign(source: &str) -> String {
 }
 
 /// Puts `sign` at the end of each label, and between it and what the parser would take together with it: the label of
-/// another link before or behind it, the colon of a definition, and words in parentheses.
+/// another link before or behind it, the colon of a definition, and words in parentheses. At the end a backslash is
+/// before it, as the mark of a format there ends the format only if a punctuation character follows, like the bracket.
 ///
 /// The parser takes no label with a bracket in it, so such a bracket gets a backslash behind two signs. `clean` takes it
 /// out. A label that stays text has `sign` behind its first bracket: one in the text of a link, which would be none, and
@@ -223,7 +225,7 @@ fn mark_labels(source: &str, sign: &str) -> (String, HashSet<String>) {
             from = at;
         }
         escaped += &label[from..];
-        text.extend([&*escaped, if is_linked { "\\" } else { sign }, "]"]);
+        text.extend([&*escaped, "\\", if is_linked { "" } else { sign }, "]"]);
         done = start + "[]".len() + label.len();
         text += if !is_linked && source[done..].starts_with(['[', ':', '(']) { sign } else { "" };
         if !is_linked {
@@ -1700,7 +1702,8 @@ impl Parser<'_> {
         for _ in text.chars().filter(|c| bad(*c)) {
             self.lost.add("control character");
         }
-        text.replace(bad, "").replace(&format!("{0}{0}\\", self.sign), "").replace(&self.sign, "")
+        let (bracket, end) = (format!("{0}{0}\\", self.sign), format!("\\{}", self.sign));
+        text.replace(bad, "").replace(&bracket, "").replace(&end, "").replace(&self.sign, "")
     }
 }
 
