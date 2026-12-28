@@ -492,6 +492,125 @@ fn a_name_that_is_the_id_of_another_is_refused() {
     failed(&try_all(like, "a.log (9)").0, 2, &[&words]);
 }
 
+/// One name in two forms of Unicode: with letters that have their accent, and with accents of their own, as from macOS.
+const COMPOSED: &str = "r\u{e9}sum\u{e9}.txt";
+const DECOMPOSED: &str = "re\u{301}sume\u{301}.txt";
+
+/// Finds a name in its own form only, as Confluence 9.2 does.
+fn with_page_files(names: &'static [&'static str]) -> Server {
+    let file = |(at, name): (usize, &&str)| {
+        let version = json!({"number": 1, "when": "2026-12-25", "by": {"username": "kim", "displayName": "Kim"}});
+        json!({"id": format!("att{at}"), "title": name, "extensions": {"mediaType": "text/plain", "fileSize": 4}, "version": version})
+    };
+    let all: Vec<_> = names.iter().enumerate().map(file).collect();
+    taking(move |line, _| {
+        if line.starts_with("GET /download/attachments/123/") {
+            return Some(Reply { body: b"text".into(), ..ok(Value::Null) });
+        }
+        if line.contains("/data") {
+            return Some(ok(json!({"id": "att0"})));
+        }
+        let query = line.strip_prefix("GET /rest/api/content/123/child/attachment?")?;
+        let of_name = |file: &&Value| {
+            let name = file["title"].as_str().expect("title").replace('\u{e9}', "%C3%A9").replace('\u{301}', "%CC%81");
+            query.starts_with(&format!("filename={name}&"))
+        };
+        let found: Vec<_> =
+            if query.starts_with("filename=") { all.iter().filter(of_name).collect() } else { all.iter().collect() };
+        Some(ok(json!({"results": found, "limit": 100, "_links": {}})))
+    })
+}
+
+#[test]
+fn a_file_of_a_page_is_found_in_any_form_of_its_name() {
+    let home = clean("page-forms");
+    let read = |server: &Server, name: &str| {
+        let _ = fs::remove_file(home.join("x.txt"));
+        run("page-forms", &lab(server), &["read", "page", "attachment", "123", name, "--save", "x.txt"])
+    };
+    let both: &[&str] = &[DECOMPOSED, COMPOSED];
+    let (composed, decomposed) = ("r%C3%A9sum%C3%A9.txt", "re%CC%81sume%CC%81.txt");
+    for (names, wanted, url, id) in [
+        (&[DECOMPOSED][..], COMPOSED, decomposed, "att0"),
+        (&[COMPOSED], DECOMPOSED, composed, "att0"),
+        // Its own form goes first.
+        (both, COMPOSED, composed, "att1"),
+        (both, DECOMPOSED, decomposed, "att0"),
+    ] {
+        let server = with_page_files(names);
+        done(&read(&server, wanted));
+        let last = server.lines().pop().expect("request");
+        assert_eq!(last, format!("GET /download/attachments/123/{url}?download=true"));
+        done(&delete("page-forms", &server, "write", "page", wanted));
+        assert_eq!(server.lines().pop().expect("request"), format!("DELETE /rest/api/content/{id}"));
+    }
+    let server = with_page_files(&[DECOMPOSED]);
+    failed(&read(&server, "r\u{e8}sum\u{e9}.txt"), 4, &["page 123 has no attachment"]);
+    // A name in ASCII has one form.
+    let server = with_page_files(&[DECOMPOSED]);
+    failed(&read(&server, "resume.txt"), 4, &["page 123 has no attachment"]);
+    assert!(server.lines().iter().all(|line| !line.contains("limit=")), "{:?}", server.lines());
+}
+
+/// Confluence would make a second file of the same name, or give the first one the other form.
+#[test]
+fn a_file_with_another_form_of_a_name_is_the_same_file() {
+    let home = clean("attach-forms");
+    for name in [COMPOSED, DECOMPOSED, "R\u{e9}sum\u{e9}.txt"] {
+        fs::write(home.join(name), "new").expect("file");
+    }
+    let attach = |options: &[&str]| {
+        let server = with_page_files(&[DECOMPOSED]);
+        (attach("attach-forms", &server, "write", "page", options), sent(&server))
+    };
+    let (out, files) = attach(&[COMPOSED]);
+    failed(&out, 2, &[&format!("page 123 Notes has {DECOMPOSED} already; --new-version")]);
+    assert_eq!(files, []);
+    let (out, files) = attach(&[COMPOSED, "--new-version"]);
+    done(&out);
+    let line = format!("Attachment {DECOMPOSED}: 4 bytes, version 1 -> 3 bytes, version 2\n");
+    assert!(out.stdout.ends_with(&line), "{}", out.stdout);
+    assert_eq!(files, [(format!("{TO_PAGE}/att0/data"), DECOMPOSED.to_owned(), b"new".to_vec())]);
+    let (out, files) = attach(&["R\u{e9}sum\u{e9}.txt", "--new-version"]);
+    failed(&out, 2, &[&format!("the name is {DECOMPOSED} there; rename the file")]);
+    assert_eq!(files, []);
+    let (out, _) = attach(&[COMPOSED, DECOMPOSED, "--new-version"]);
+    failed(&out, 2, &["two of the files have the name"]);
+}
+
+#[test]
+fn a_file_of_an_issue_is_found_in_any_form_of_its_name() {
+    let home = clean("issue-forms");
+    fs::write(home.join(COMPOSED), "new").expect("file");
+    let of = |id: &str, name: &str| file(id, name, json!("text/plain"), 4);
+    let try_all = |all: Value, wanted: &str| {
+        let server = taking(move |line, _| {
+            let issue = json!({"key": "PROJ-1", "fields": {"summary": "Login fails", "attachment": all}});
+            line.starts_with("GET /rest/api/2/issue/PROJ-1?").then(|| ok(issue))
+        });
+        let out = delete("issue-forms", &server, "write", "issue", wanted);
+        let shown = attach("issue-forms", &server, "preview", "issue", &[COMPOSED]).stdout;
+        (out, server.lines().into_iter().find(|line| line.starts_with("DELETE ")), shown)
+    };
+    let gone = |id: &str| Some(format!("DELETE /rest/api/2/attachment/{id}"));
+    let one = json!([of("5", DECOMPOSED)]);
+    let both = json!([of("5", COMPOSED), of("6", DECOMPOSED)]);
+    for (all, wanted, id) in [
+        (&one, COMPOSED.to_owned(), "5"),
+        (&one, format!("{COMPOSED} (5)"), "5"),
+        (&both, COMPOSED.to_owned(), "5"),
+        (&both, DECOMPOSED.to_owned(), "6"),
+    ] {
+        let (out, deleted, _) = try_all(all.clone(), &wanted);
+        done(&out);
+        assert_eq!(deleted, gone(id), "{wanted}");
+    }
+    let (_, _, shown) = try_all(both, "5");
+    assert!(shown.ends_with(": - -> 3 bytes, beside 2 others with this name\n"), "{shown}");
+    let twice = json!([of("5", DECOMPOSED), of("6", DECOMPOSED)]);
+    failed(&try_all(twice, COMPOSED).0, 2, &["has 2 attachments with the name", "6 (4 bytes", "5 (4 bytes"]);
+}
+
 /// Confluence deletes all versions at once.
 #[test]
 fn the_versions_that_go_along_are_counted() {

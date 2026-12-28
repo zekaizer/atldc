@@ -13,7 +13,7 @@ use crate::jira::{MOST_USERS, no_mention, one_line, quote};
 use crate::parts::Long;
 use crate::save::{self, Text};
 use crate::servers::Selected;
-use crate::theme;
+use crate::{attachments, theme};
 
 #[derive(Debug, PartialEq)]
 pub enum Page {
@@ -215,13 +215,20 @@ pub fn attachments_text(client: &Client<'_>, page: &Value, attached: &[Value]) -
     Long { what: "list of attachments", head: page_line(client, page), body: out, markdown: false }
 }
 
-/// The attachment `name` of the page. The server finds a name in any case.
+/// The attachment `name` of the page. The server finds a name in any case, but only in the Unicode form that it has there.
+/// If the page has none of that, one with another form is the one that is meant.
 pub fn attachment(client: &Client<'_>, page: &str, name: &str) -> Result<Option<Value>, Failure> {
     let path = ["rest", "api", "content", page, "child", "attachment"];
     let mut found = client.get(&path, &[("filename", name), ("expand", "version")], "results")?;
     // A blank name can count as none, and the server then gives any attachment.
-    let is_same = |found: &Value| found["title"].as_str().is_some_and(|it| it.to_lowercase() == name.to_lowercase());
-    Ok(found["results"].get_mut(0).map(Value::take).filter(is_same))
+    let any_form = |name: &str| attachments::composed(name).to_lowercase();
+    let is_same = |found: &Value| found["title"].as_str().is_some_and(|title| any_form(title) == any_form(name));
+    let found = found["results"].get_mut(0).map(Value::take).filter(is_same);
+    // ASCII has one form.
+    if found.is_some() || name.is_ascii() {
+        return Ok(found);
+    }
+    Ok(all_attachments(client, page)?.into_iter().find(is_same))
 }
 
 /// As `attachment`, but fails if the page has none of this name.

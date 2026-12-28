@@ -81,6 +81,9 @@ Measured with Jira 9.12 and Confluence 7.19 and 9.2:
   50 MB together, but for two pages with 1,100 files and 760 MB.
 - Confluence 9.2 deletes an attachment with all its versions at once. It can also delete one earlier version alone, so the
   number of the present one does not say how many there are.
+- Unicode has two forms of a name such as `é.pdf` or `보고.pdf`, and files from macOS come with the longer one. Confluence
+  9.2 stores a name in the form that it gets, and finds it by this form only. The same name in the other form makes a
+  second file, or gives the first one another name if it comes as a new version.
 - Both choose the type of an attached file by its name if the request says `application/octet-stream`. Jira then shows
   an image with a preview. A name without an ending gets `text/html` in Jira, which serves it as a download.
 - Jira says how large a file may be. It answers one that is a byte larger with a 404, and closes the connection while a
@@ -119,6 +122,7 @@ Measured with Jira 9.12 and Confluence 7.19 and 9.2:
    point 17, and `--allow-loss` moves it all the same.
 7. **`issue attach` and `page attach` send files as they are.** A page has one file of each name, so another one is
    refused without `--new-version`, which keeps the old one as an earlier version. An issue can have several.
+   A name in another Unicode form is the same one, and the file keeps the form that it has on the page.
    All files are read before the first is sent. A file that is too large for Jira is refused, and so is a name that
    the server would change.
 8. **`preview` asks the server** and shows each change as `old -> new`. With `--json` these lines are in `changes` beside
@@ -129,7 +133,8 @@ Measured with Jira 9.12 and Confluence 7.19 and 9.2:
 10. **`read issue attachments` and `read issue attachment` do for issues what ADR 12 decides for pages.** Several files
     of an issue can have one name. The newest is saved, as Jira shows that one in a text, and the output gives the ids
     of the others. An id can stand in place of the name. What is the name of one file and the id of another is refused,
-    and the refusal gives both as `NAME (ID)`, which the commands take too.
+    and the refusal gives both as `NAME (ID)`, which the commands take too. For both products, a name in another Unicode
+    form counts if no file has it in the given one.
 11. **`issue delete-attachment` and `page delete-attachment` take back what was attached.** They need `allow_delete`,
     as Jira has no trash. In 200 issues of the Apache Software Foundation with attachments, people had added 384 files
     and removed 38. If several files of an issue have the name, the refusal gives their ids. The preview shows

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use dc_markup::Image;
 use serde_json::Value;
+use unicode_normalization::UnicodeNormalization;
 
 use crate::change::{Steps, UNCHANGED};
 use crate::confluence::{self, Page};
@@ -21,6 +22,12 @@ pub fn is_kept(name: &str) -> bool {
     !name.is_empty()
         && !name.contains(|c: char| c.is_control() || matches!(c, '"' | '/'))
         && name.trim_matches(' ') == name
+}
+
+/// `name` in the one form that all its forms have in common. An `é` can be one character, or two as in the names from macOS,
+/// and nobody sees which.
+pub fn composed(name: &str) -> String {
+    name.nfc().collect()
 }
 
 /// Reads the files, each under the name that it has without its folder.
@@ -61,7 +68,8 @@ pub fn to_issue(client: &Client<'_>, key: &str, files: Vec<Image>) -> Result<Ste
     }
     let issue = jira::attached(client, key)?;
     let step = |file: Image| {
-        let has_name = |known: &&&Value| known["filename"] == file.name.as_str();
+        let name = composed(&file.name);
+        let has_name = |known: &&&Value| known["filename"].as_str().is_some_and(|known| composed(known) == name);
         let note = match jira::by_age(&issue).iter().filter(has_name).count() {
             0 => String::new(),
             1 => ", beside 1 other with this name".to_owned(),
@@ -78,13 +86,13 @@ pub fn to_issue(client: &Client<'_>, key: &str, files: Vec<Image>) -> Result<Ste
 pub fn to_page(client: &Client<'_>, page: &Page, files: Vec<Image>, new_version: bool) -> Result<Steps, Failure> {
     let mut names = HashSet::new();
     // Confluence finds a name in any case.
-    if let Some(twice) = files.iter().find(|file| !names.insert(file.name.to_lowercase())) {
+    if let Some(twice) = files.iter().find(|file| !names.insert(composed(&file.name).to_lowercase())) {
         let name = &twice.name;
         return Err(Failure::refused(format!("two of the files have the name {name}; {UNCHANGED}")));
     }
     let (id, name) = confluence::named(client, page)?;
     let (mut steps, mut taken) = (Vec::new(), Vec::new());
-    for file in files {
+    for mut file in files {
         let url = confluence::attachments_url(client.base, &id);
         let Some(old) = confluence::attachment(client, &id, &file.name)? else {
             let line = format!("Attachment {}: - -> {} bytes\n", file.name, file.content.len());
@@ -96,12 +104,15 @@ pub fn to_page(client: &Client<'_>, page: &Page, files: Vec<Image>, new_version:
             taken.push(known);
             continue;
         }
-        if old["title"] != file.name.as_str() {
+        let title = old["title"].as_str().unwrap_or_default();
+        if composed(title) != composed(&file.name) {
             let given = &file.name;
             return Err(Failure::refused(format!(
                 "{name} has {given} already, but the name is {known} there; rename the file; {UNCHANGED}"
             )));
         }
+        // With another form, Confluence would rename what the page shows by this one.
+        title.clone_into(&mut file.name);
         let number = old["version"]["number"].as_u64().unwrap_or_default();
         let (before, now) = (&old["extensions"]["fileSize"], file.content.len());
         let line =

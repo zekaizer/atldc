@@ -5,6 +5,7 @@ use dc_markup::{Image, wiki_to_markdown};
 use serde_json::{Map, Value, json};
 use url::Url;
 
+use crate::attachments::composed;
 use crate::change::{self, Attachment, Contents, Old, Steps};
 use crate::http::{Client, Failure, Request, below};
 use crate::parts::{Long, cut};
@@ -441,15 +442,21 @@ pub fn added(attachment: &Value) -> String {
 }
 
 /// The newest attachment with the name `wanted`, and the older ones. If there is none, that with the id `wanted`, or with
-/// both as in `a.log (9)`. Refuses what is the name of one and the id of another.
+/// both as in `a.log (9)`. Refuses what is the name of one and the id of another. A name in another Unicode form counts if
+/// the issue has none in that of `wanted`.
 pub fn named<'a>(issue: &'a Value, wanted: &str) -> Result<(&'a Value, Vec<&'a Value>), Failure> {
     let all = by_age(issue);
     let full = |one: &Value| format!("{} ({})", text(&one["filename"]), text(&one["id"]));
-    let has_name = |one: &Value| one["filename"] == wanted;
-    let has_id = |one: &Value| one["id"] == wanted || full(one) == wanted;
+    let is_wanted = |name: &str| composed(name) == composed(wanted);
+    let in_its_form = all.iter().any(|one| one["filename"] == wanted);
+    let has_name = |one: &Value| {
+        let name = one["filename"].as_str().unwrap_or_default();
+        if in_its_form { name == wanted } else { is_wanted(name) }
+    };
+    let has_id = |one: &Value| one["id"] == wanted || is_wanted(&full(one));
     let mut found: Vec<_> = all.iter().copied().filter(|one| has_name(one) || has_id(one)).collect();
     if found.len() > 1 && found.iter().any(|one| has_id(one)) {
-        let found: Vec<_> = found.iter().map(|one| format!("{:?}", full(one))).collect();
+        let found: Vec<_> = found.iter().map(|one| format!("\"{}\"", full(one))).collect();
         return Err(Failure::refused(format!(
             "{wanted:?} is the name and the id of different attachments of issue {}; give one of these: {}",
             text(&issue["key"]),
