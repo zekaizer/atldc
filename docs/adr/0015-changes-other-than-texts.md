@@ -102,8 +102,10 @@ Measured with Jira 9.12 and Confluence 7.19 and 9.2:
    A value can be given by its id too, and a name counts before an id. What two values fit, such as the name of one that
    is the id of the other, is refused with both as `NAME (id N)`, and in this form each is taken. `--remove` takes what
    the issue has, also if the field does not allow it any more.
-   The names of JQL work too, such as `due`. The watchers count as a field with several values, although Jira has
-   them apart, so that they need no command.
+   What JQL calls the fields of Jira itself works too, such as `due`, and so does `cf[10001]`. `Sprint`, `Epic Link` and
+   `Watchers` work whatever the language of the server is. The own name of a field comes before these. Of fields with one
+   name, the one on the edit screen is meant. If that leaves several, the refusal has their ids.
+   The watchers count as a field with several values, although Jira has them apart, so that they need no command.
    `issue create` takes `--set` too. It then asks the server for the fields of the new issue, also in a `preview`, and
    refuses if one is missing that has to be there. `--parent` makes a sub-task.
 3. **`issue transition --to` takes the name of the new status**, or the name or id of the transition. `read issue show`

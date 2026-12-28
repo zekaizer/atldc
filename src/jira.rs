@@ -133,7 +133,8 @@ pub fn show_with_web_links(client: &Client<'_>, key: &str, only: &[String]) -> R
     })?;
     issue["names"][WEB_LINKS] = json!("Web Links");
     issue["fields"][WEB_LINKS] = links;
-    if only.iter().any(|wanted| fields::is_called(fields::WATCHERS, &issue["names"][fields::WATCHERS], wanted)) {
+    let watchers_name = &issue["names"][fields::WATCHERS];
+    if only.iter().any(|wanted| fields::is_called(fields::WATCHERS, watchers_name, &Value::Null, wanted)) {
         issue["fields"][fields::WATCHERS]["watchers"] = watchers(client, &text(&issue["key"]))?;
     }
     Ok(issue)
@@ -296,7 +297,8 @@ pub fn head(client: &Client<'_>, issue: &Value) -> String {
 /// Fails if `issue` lacks one of the fields in `only`, which has names and ids.
 pub fn refuse_unknown(issue: &Value, only: &[String]) -> Result<(), Failure> {
     let known = |wanted: &str| {
-        issue["names"].as_object().into_iter().flatten().any(|(id, name)| fields::is_called(id, name, wanted))
+        let mut names = issue["names"].as_object().into_iter().flatten();
+        names.any(|(id, name)| fields::is_called(id, name, &issue["schema"][id]["custom"], wanted))
     };
     let unknown: Vec<_> = only.iter().map(|wanted| wanted.trim()).filter(|wanted| !known(wanted)).collect();
     if unknown.is_empty() {
@@ -314,12 +316,12 @@ pub fn refuse_unknown(issue: &Value, only: &[String]) -> Result<(), Failure> {
 fn fields_text<'a>(issue: &'a Value, only: &[String]) -> (String, Vec<(&'a str, &'a str)>) {
     let fields = &issue["fields"];
     let is_chosen = |id: &str, name: &Value| {
+        let kind = &issue["schema"][id]["custom"];
         if !only.is_empty() {
             let is_apart = ["description", "comment"].contains(&id);
-            return !is_apart && only.iter().any(|wanted| fields::is_called(id, name, wanted));
+            return !is_apart && only.iter().any(|wanted| fields::is_called(id, name, kind, wanted));
         }
-        let kind = issue["schema"][id]["custom"].as_str();
-        !APART.contains(&id) && !kind.is_some_and(|kind| INTERNAL.contains(&kind))
+        !APART.contains(&id) && !kind.as_str().is_some_and(|kind| INTERNAL.contains(&kind))
     };
     let mut out = format!("Body hash: {}\n", crate::body_hash(description(issue)));
     let mut names: Vec<(usize, &str, &str)> = issue["names"]
@@ -353,13 +355,8 @@ fn fields_text<'a>(issue: &'a Value, only: &[String]) -> (String, Vec<(&'a str, 
 
 /// Where `transitions` go to. `None` if there are none.
 pub fn reachable(transitions: &Value) -> Option<String> {
-    let all = transitions.as_array()?;
-    let ways: Vec<_> = all.iter().map(way).collect();
-    let shown = all.iter().zip(&ways).map(|(transition, way)| {
-        let is_only = ways.iter().filter(|other| *other == way).count() == 1;
-        if is_only { way.clone() } else { fields::with_id(way, &transition["id"]) }
-    });
-    Some(shown.collect::<Vec<_>>().join(", ")).filter(|all| !all.is_empty())
+    let all: Vec<_> = transitions.as_array()?.iter().map(|one| (way(one), one["id"].clone())).collect();
+    Some(fields::distinct(&all).join(", ")).filter(|all| !all.is_empty())
 }
 
 /// The status that `transition` goes to, with the name of the transition if that is another one.

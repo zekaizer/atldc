@@ -317,6 +317,106 @@ fn a_value_is_added_or_removed_and_the_others_stay() {
     assert_eq!(sent("add-version", &versions), expected);
 }
 
+/// As on a server in Korean.
+fn translate(issue: &mut Value) {
+    let levels = json!([{"id": "1", "name": "Staff"}]);
+    issue["editmeta"]["fields"]["security"] =
+        json!({"schema": {"type": "securitylevel"}, "operations": ["set"], "allowedValues": levels});
+    let names = [
+        ("watches", "지켜보는 사람"),
+        ("customfield_5", "에픽 링크"),
+        ("customfield_6", "스프린트"),
+        ("security", "보안 수준"),
+    ];
+    for (id, name) in names {
+        issue["names"][id] = json!(name);
+        if !issue["editmeta"]["fields"][id].is_null() {
+            issue["editmeta"]["fields"][id]["name"] = json!(name);
+        }
+    }
+}
+
+/// The help and JQL have the English names.
+#[test]
+fn a_field_has_the_same_names_in_every_language() {
+    let expected = [
+        ("Sprint=7", "customfield_6", json!(7)),
+        ("스프린트=7", "customfield_6", json!(7)),
+        ("epic link=PROJ-9", "customfield_5", json!("PROJ-9")),
+        ("cf[1]=3", "customfield_1", json!(3)),
+        ("level=Staff", "security", json!({"id": "1"})),
+    ];
+    for (at, (option, id, value)) in expected.into_iter().enumerate() {
+        let sent = sent_to(&server_with(translate), &format!("korean-{at}"), &["--set", option]);
+        assert_eq!(sent, json!({"fields": {id: value}}), "{option}");
+    }
+    for (at, name) in ["Watchers", "watcher", "지켜보는 사람", "watches"].into_iter().enumerate() {
+        let server = server_with(translate);
+        let out = edit(&format!("korean-watchers-{at}"), &server, "write", &["--add", &format!("{name}=lee")]);
+        done(&out);
+        assert!(out.stdout.ends_with("\n지켜보는 사람: Kim (kim) -> Kim (kim), Lee (lee)\n"), "{}", out.stdout);
+        assert_eq!(changes_of(&server), [("POST /rest/api/2/issue/PROJ-1/watchers".to_owned(), json!("lee"))]);
+    }
+    // The own name of another field is nearer.
+    let taken = server_with(|issue| {
+        translate(issue);
+        issue["editmeta"]["fields"]["customfield_9"]["name"] = json!("Sprint");
+    });
+    assert_eq!(sent_to(&taken, "korean-taken", &["--set", "Sprint=x"]), json!({"fields": {"customfield_9": "x"}}));
+
+    let server = Server::by_line(|line, _| {
+        let mut issue = issue();
+        translate(&mut issue);
+        match line {
+            "GET /rest/api/2/issue/PROJ-1/remotelink" => ok(json!([])),
+            line if line.starts_with("GET /rest/api/2/issue/PROJ-1?") => ok(issue),
+            line => answer(line),
+        }
+    });
+    let out =
+        run("korean-read", &lab(&server), &["read", "issue", "show", "PROJ-1", "--fields", "Sprint,watcher,cf[2]"]);
+    done(&out);
+    let shown = "\nTeam: -\n스프린트: Old (CLOSED), Sprint 1, a (ACTIVE)\n지켜보는 사람: Kim (kim)\n";
+    assert!(out.stdout.contains(shown), "{}", out.stdout);
+}
+
+/// Apps make fields with a name that Jira has too.
+#[test]
+fn of_fields_with_one_name_that_on_the_screen_is_meant() {
+    let server = || {
+        server_with(|issue| {
+            let text = |name: &str| json!({"name": name, "schema": {"type": "string"}, "operations": ["set"]});
+            let fields = issue["editmeta"]["fields"].as_object_mut().expect("fields");
+            fields.remove("priority");
+            fields.insert("customfield_11".to_owned(), text("Priority"));
+            fields.insert("customfield_14".to_owned(), text("Status"));
+        })
+    };
+    for (at, (option, id)) in [
+        ("Priority=x", "customfield_11"),
+        ("customfield_14=x", "customfield_14"),
+        ("Twice (id customfield_9)=x", "customfield_9"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let sent = sent_to(&server(), &format!("on-screen-{at}"), &["--set", option]);
+        assert_eq!(sent, json!({"fields": {id: "x"}}), "{option}");
+    }
+    let all = "Priority, Sprint, Status, Story Points, Summary, Team, Tester, Time Tracking, \
+               Twice (id customfield_10), Twice (id customfield_9), Watchers\n";
+    for (at, (option, words)) in [
+        ("priority=High", &["takes no field \"priority\"; it takes: ", all][..]),
+        ("Status=Done", &["several fields have the name \"Status\"; give the id: customfield_14, status\n"]),
+        ("status=Done", &["issue transition"]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        refused_by(&server(), "PROJ-1", &format!("off-screen-{at}"), &["--set", option], words);
+    }
+}
+
 /// The field need not offer it any more, and a label can have a comma.
 #[test]
 fn what_the_issue_has_can_be_removed() {

@@ -61,27 +61,44 @@ const ELSEWHERE: [(&str, &str); 5] = [
 /// The field with the number of those who get a message about each change.
 pub const WATCHERS: &str = "watches";
 
-/// What JQL calls some fields, and the name that atldc has for the summary.
-const OTHER_NAMES: [(&str, &str); 6] = [
+/// Fields that no screen has. A field of an app can have the name of one and be on the screen.
+const OFF_SCREEN: [&str; 3] = ["status", "project", "parent"];
+
+/// Kinds of custom field that Jira Software has. Their names depend on the language of the user.
+const SPRINT: &str = "com.pyxis.greenhopper.jira:gh-sprint";
+const EPIC: &str = "com.pyxis.greenhopper.jira:gh-epic-link";
+
+/// What JQL and the help call some fields in every language, by the id or the kind, and the name that atldc has for the
+/// summary.
+const OTHER_NAMES: [(&str, &str); 11] = [
     ("type", "issuetype"),
     ("due", "duedate"),
     ("fixVersion", "fixVersions"),
     ("affectedVersion", "versions"),
     ("component", "components"),
+    ("level", "security"),
     ("title", "summary"),
+    ("watcher", WATCHERS),
+    ("watchers", WATCHERS),
+    ("Sprint", SPRINT),
+    ("Epic Link", EPIC),
 ];
 
-/// If `wanted`, in capitals or not, is the id of a field, its name, or what it is called elsewhere.
-pub fn is_called(id: &str, name: &Value, wanted: &str) -> bool {
-    let is_same = |known: &str| known.to_lowercase() == wanted.trim().to_lowercase();
-    is_same(id)
-        || name.as_str().is_some_and(is_same)
-        || OTHER_NAMES.iter().any(|(known, of)| is_same(known) && *of == id)
+/// If `wanted`, in capitals or not, is the id of a field, its name, or what it is called elsewhere. `kind` is that of a
+/// custom field.
+pub fn is_called(id: &str, name: &Value, kind: &Value, wanted: &str) -> bool {
+    is_same(id, wanted) || name.as_str().is_some_and(|name| is_same(name, wanted)) || is_other_name(id, kind, wanted)
 }
 
-/// Kinds of custom field that Jira Software has.
-const SPRINT: &str = "com.pyxis.greenhopper.jira:gh-sprint";
-const EPIC: &str = "com.pyxis.greenhopper.jira:gh-epic-link";
+fn is_other_name(id: &str, kind: &Value, wanted: &str) -> bool {
+    let is_number = |number| is_same(&format!("cf[{number}]"), wanted);
+    OTHER_NAMES.iter().any(|(known, of)| is_same(known, wanted) && (*of == id || kind == of))
+        || id.strip_prefix("customfield_").is_some_and(is_number)
+}
+
+fn is_same(known: &str, wanted: &str) -> bool {
+    known.trim().to_lowercase() == wanted.trim().to_lowercase()
+}
 
 /// The boards of a project that can have sprints, and the active and future sprints on them.
 struct Sprints {
@@ -118,6 +135,15 @@ pub fn edit(client: &Client<'_>, boards: &Boards, key: &str, entries: &Entries) 
     let query = [("expand", "names,schema,editmeta")];
     let mut issue = client.get(&["rest", "api", "2", "issue", key], &query, "key")?;
     let mut fields = issue["editmeta"]["fields"].take();
+    let watchers = issue["names"][WATCHERS].clone();
+    if !watchers.is_null() {
+        let schema = json!({"type": "array", "items": "user"});
+        fields[WATCHERS] = json!({"name": watchers, "schema": schema, "operations": ["add", "remove"]});
+    }
+    if entries.add.iter().chain(&entries.remove).any(|e| is_called(WATCHERS, &watchers, &Value::Null, &e.field)) {
+        // An issue has only their number.
+        issue["fields"][WATCHERS] = jira::watchers(client, &text(&issue["key"]))?;
+    }
     // A board can have issues whose edit screen has no sprint. The API of the boards takes it for them.
     let kinds = issue["schema"].as_object().into_iter().flatten();
     let sprint = kinds.filter(|(_, kind)| kind["custom"] == SPRINT).map(|(id, _)| id.as_str());
@@ -128,14 +154,10 @@ pub fn edit(client: &Client<'_>, boards: &Boards, key: &str, entries: &Entries) 
     }
     let (project, place) = (project_of(&issue), format!("issue {key}"));
     let form = Form { client, boards, project: &project, place, issue: &issue, fields: &fields, options: &[] };
-    let is_watchers = |entry: &&Entry| is_called(WATCHERS, &issue["names"][WATCHERS], &entry.field);
-    if entries.set.iter().any(|entry| is_watchers(&entry)) {
-        return Err(Failure::refused("Watchers takes --add and --remove only".to_owned()));
-    }
-    let (watch, add): (Vec<_>, Vec<_>) = entries.add.iter().cloned().partition(|entry| is_watchers(&entry));
-    let (unwatch, remove): (Vec<_>, Vec<_>) = entries.remove.iter().cloned().partition(|entry| is_watchers(&entry));
-    let mut filled = form.fill(&entries.set, &add, &remove)?;
-    let watchers = if watch.is_empty() && unwatch.is_empty() { Vec::new() } else { form.watchers(&watch, &unwatch)? };
+    let mut changes = form.changes(&entries.set, &entries.add, &entries.remove)?;
+    let watchers: Vec<_> = changes.extract_if(.., |change| change.id == WATCHERS).collect();
+    let watchers = watchers.into_iter().flat_map(|change| form.watch(change));
+    let mut filled = form.fill(changes);
     let sprint = filled.fields.remove(by_board).map(|sprint| {
         let request = jira::to_sprint(client.base, &text(&issue["key"]), &sprint);
         (filled.take_lines(|id| id == by_board), request)
@@ -176,7 +198,7 @@ pub fn transition(client: &Client<'_>, boards: &Boards, key: &str, to: &str, set
     let (project, place) = (project_of(&issue), format!("the transition {}", text(&transition["name"])));
     let fields = &transition["fields"];
     let form = Form { client, boards, project: &project, place, issue: &issue, fields, options: &[] };
-    let mut filled = form.fill(set, &[], &[])?;
+    let mut filled = form.fill(form.changes(set, &[], &[])?);
     form.refuse_missing(&filled.fields)?;
     let changes = filled.take_lines(|_| true);
     let mut body = filled.body();
@@ -209,7 +231,7 @@ pub fn add_to_new(
     let place = format!("a new {kind} in project {project}");
     let (boards, issue) = (&Boards::default(), &Value::Null);
     let form = Form { client, boards, project, place, issue, fields: &fields, options: &jira::WITH_OPTION };
-    let mut filled = form.fill(set, &[], &[])?;
+    let mut filled = form.fill(form.changes(set, &[], &[])?);
     let lines = filled.take_lines(|_| true);
     for (id, value) in filled.fields {
         if !body["fields"][&id].is_null() {
@@ -244,8 +266,8 @@ pub struct Form<'a> {
 }
 
 impl Form<'_> {
-    /// What gives the fields these values.
-    pub fn fill(&self, set: &[Entry], add: &[Entry], remove: &[Entry]) -> Result<Filled, Failure> {
+    /// What `set`, `add` and `remove` mean, by field.
+    fn changes(&self, set: &[Entry], add: &[Entry], remove: &[Entry]) -> Result<Vec<Change<'_>>, Failure> {
         let mut changes: Vec<Change<'_>> = Vec::new();
         let all = set.iter().map(|e| ("--set", e)).chain(add.iter().map(|e| ("--add", e)));
         for (option, entry) in all.chain(remove.iter().map(|e| ("--remove", e))) {
@@ -259,9 +281,12 @@ impl Form<'_> {
                 let advice = "give all its values in one --set, or only --add and --remove";
                 return Err(Failure::refused(format!("{name} is given twice; {advice}")));
             }
-            let can_have_several = field["operations"].as_array().is_some_and(|all| all.contains(&json!("add")));
-            if option != "--set" && !can_have_several {
+            let takes = |operation| field["operations"].as_array().is_some_and(|all| all.contains(&json!(operation)));
+            if option != "--set" && !takes("add") {
                 return Err(Failure::refused(format!("{name} has one value only; use --set")));
+            }
+            if option == "--set" && takes("add") && !takes("set") {
+                return Err(Failure::refused(format!("{name} takes --add and --remove only")));
             }
             let old = &self.issue["fields"][id];
             let values = match option {
@@ -274,6 +299,11 @@ impl Form<'_> {
                 _ => change.remove.extend(values),
             }
         }
+        Ok(changes)
+    }
+
+    /// What makes `changes` in one request.
+    fn fill(&self, changes: Vec<Change<'_>>) -> Filled {
         let (mut fields, mut update, mut lines) = (Map::new(), Map::new(), Vec::new());
         for Change { id, field, set, add, remove } in changes {
             let (name, old) = (text(&field["name"]), &self.issue["fields"][id]);
@@ -297,7 +327,7 @@ impl Form<'_> {
             let old = if self.issue.is_null() { String::new() } else { format!("{} -> ", or_dash(old)) };
             lines.push((id.to_owned(), format!("{name}: {old}{new}\n")));
         }
-        Ok(Filled { fields, update, lines })
+        Filled { fields, update, lines }
     }
 
     /// Refuses if a field that has to be there has no value, neither in `given` by its id nor in the issue.
@@ -321,27 +351,29 @@ impl Form<'_> {
         Err(Failure::refused(format!("{} needs {}", self.place, missing.join(" and "))))
     }
 
-    /// The field with this id or name, in capitals or not. As in a search, `priority` is the field of Jira itself,
-    /// whatever other field has this name. Of those with one name, the one that is on the screen is meant.
+    /// The field that `wanted` means: by its id, its name in capitals or not, or what it is called elsewhere, in this
+    /// order. Of several with one name, one that is on the screen is meant, and of these that of Jira itself.
     fn find(&self, wanted: &str) -> Result<(&str, &Value), Failure> {
         let known = self.fields.as_object().into_iter().flatten().map(|(id, field)| (id.as_str(), &field["name"]));
         let others = self.issue["names"].as_object().into_iter().flatten().map(|(id, name)| (id.as_str(), name));
         let mut all: Vec<_> = known.chain(others.filter(|(id, _)| self.fields[id].is_null())).collect();
-        let is_same = |known: &str| known.to_lowercase() == wanted.to_lowercase();
-        let is_other = |id: &str| OTHER_NAMES.iter().any(|(known, of)| is_same(known) && *of == id);
-        let distance = |(id, name): &(&str, &Value)| match name.as_str() {
-            _ if is_same(id) => 0,
-            Some(name) if name == wanted => 1,
-            Some(name) if is_same(name) => 2,
-            _ if is_other(id) => 3,
-            _ => 4,
+        let distance = |(id, name): &(&str, &Value)| {
+            let (name, field) = (text(name), &self.fields[id]);
+            let is_there = !field.is_null();
+            let is_near = is_there || OFF_SCREEN.contains(id);
+            let kind = if is_there { &field["schema"]["custom"] } else { &self.issue["schema"][id]["custom"] };
+            match (is_same(id, wanted), is_same(&name, wanted)) {
+                _ if *id == wanted || with_id(&name, &json!(id)) == wanted => 0,
+                (true, _) if is_there => 1,
+                (is_id, is_name) if is_near && (is_id || is_name && name == wanted) => 2,
+                (_, true) if is_near => 3,
+                (true, _) | (_, true) => 4,
+                _ if is_other_name(id, kind, wanted) => 5 + u8::from(!is_near),
+                _ => u8::MAX,
+            }
         };
-        let nearest = all.iter().map(distance).min();
-        all.retain(|field| distance(field) < 4 && Some(distance(field)) == nearest);
-        let is_there = |(id, _): &(&str, &Value)| !self.fields[id].is_null();
-        if all.iter().any(is_there) {
-            all.retain(is_there);
-        }
+        let nearest = all.iter().map(distance).min().filter(|nearest| *nearest < u8::MAX);
+        all.retain(|field| Some(distance(field)) == nearest);
         if !self.issue.is_null() {
             // Only a sub-task has the field `parent`.
             self.refuse_fixed(all.first().map_or(&wanted.to_lowercase(), |(id, _)| id))?;
@@ -403,7 +435,7 @@ impl Form<'_> {
     fn names(&self) -> String {
         let fields = self.fields.as_object().into_iter().flatten();
         let own = fields.filter(|(id, _)| !ELSEWHERE.iter().chain(self.options).any(|(other, _)| other == id));
-        let mut names: Vec<_> = own.map(|(_, field)| text(&field["name"])).collect();
+        let mut names = distinct(&own.map(|(id, field)| (text(&field["name"]), json!(id))).collect::<Vec<_>>());
         names.sort_unstable();
         listed(&names, ", ")
     }
@@ -434,7 +466,7 @@ impl Form<'_> {
         let is_user = field["schema"]["items"] == "user";
         each_value(name, old, given, |part| {
             let wanted = if is_user { self.user(part)? } else { (Value::Null, one_line(part)) };
-            if old.as_array().into_iter().flatten().filter_map(plain).any(|value| value == wanted.1) {
+            if values_of(old).contains(&wanted.1) {
                 return Ok(wanted);
             }
             let message = format!("{name} of {} does not have {:?}; it has: {}", self.place, wanted.1, or_dash(old));
@@ -485,38 +517,29 @@ impl Form<'_> {
         }
     }
 
-    /// Adds and removes watchers. An issue has only their number, and each takes a request of its own.
-    fn watchers(&self, add: &[Entry], remove: &[Entry]) -> Result<Vec<(String, Request)>, Failure> {
-        let key = text(&self.issue["key"]);
-        let old = jira::watchers(self.client, &key)?;
-        let mut now: Vec<_> = old.as_array().into_iter().flatten().filter_map(plain).collect();
-        let field = json!({"schema": {"type": "array", "items": "user"}});
+    /// The requests for a change of the watchers, one for each.
+    fn watch(&self, Change { id, field, add, remove, .. }: Change<'_>) -> Vec<(String, Request)> {
+        let (name, mut now) = (text(&field["name"]), values_of(&self.issue["fields"][id]));
         let mut steps = Vec::new();
-        for (is_new, entry) in add.iter().map(|entry| (true, entry)).chain(remove.iter().map(|entry| (false, entry))) {
-            for (user, shown_user) in self.values(&field, "Watchers", &entry.value)? {
-                let before = shown(&now);
-                let mut url = below(&jira::issue_url(self.client.base, &key), &["watchers"]);
-                let request = match (now.iter().position(|known| *known == shown_user), is_new) {
-                    (Some(_), true) => continue,
-                    (None, true) => {
-                        now.push(shown_user);
-                        Request::act(url, user["name"].clone(), Value::is_null)
-                    }
-                    (Some(at), false) => {
-                        now.remove(at);
-                        url.query_pairs_mut().append_pair("username", &text(&user["name"]));
-                        Request::delete(url)
-                    }
-                    (None, false) => {
-                        let message =
-                            format!("Watchers of {} does not have {shown_user:?}; it has: {before}", self.place);
-                        return Err(Failure::refused(message));
-                    }
-                };
-                steps.push((format!("Watchers: {before} -> {}\n", shown(&now)), request));
+        for (is_new, (user, shown_user)) in
+            add.into_iter().map(|user| (true, user)).chain(remove.into_iter().map(|user| (false, user)))
+        {
+            if now.contains(&shown_user) == is_new {
+                continue;
             }
+            let before = shown(&now);
+            let mut url = below(&jira::issue_url(self.client.base, &text(&self.issue["key"])), &["watchers"]);
+            let request = if is_new {
+                now.push(shown_user);
+                Request::act(url, user["name"].clone(), Value::is_null)
+            } else {
+                now.retain(|known| *known != shown_user);
+                url.query_pairs_mut().append_pair("username", &text(&user["name"]));
+                Request::delete(url)
+            };
+            steps.push((format!("{name}: {before} -> {}\n", shown(&now)), request));
         }
-        Ok(steps)
+        steps
     }
 
     /// The active or future sprint with this name on a board of the project, or any that is not closed by its id.
@@ -644,7 +667,13 @@ fn meant<'a>(all: &[&'a Value], names: impl Fn(&Value) -> Vec<String>, given: &s
     found
 }
 
-pub fn with_id(name: &str, id: &Value) -> String {
+/// The names in `all`, with the ids of those that have the same one.
+pub fn distinct(all: &[(String, Value)]) -> Vec<String> {
+    let is_only = |name: &String| all.iter().filter(|(other, _)| other == name).count() == 1;
+    all.iter().map(|(name, id)| if is_only(name) { name.clone() } else { with_id(name, id) }).collect()
+}
+
+fn with_id(name: &str, id: &Value) -> String {
     plain(id).map_or(name.trim().to_owned(), |id| format!("{} (id {id})", name.trim()))
 }
 
@@ -703,9 +732,13 @@ fn each_value(
     Ok(values)
 }
 
+fn values_of(field: &Value) -> Vec<String> {
+    field.as_array().into_iter().flatten().filter_map(plain).collect()
+}
+
 /// The values in `old` with `add` and without `remove`.
 fn changed(old: &Value, add: &[Known], remove: &[Known]) -> String {
-    let mut values: Vec<_> = old.as_array().into_iter().flatten().filter_map(plain).collect();
+    let mut values = values_of(old);
     values.retain(|value| remove.iter().all(|(_, gone)| gone != value));
     let new = add.iter().map(|(_, new)| new).filter(|new| !values.contains(new)).cloned().collect::<Vec<_>>();
     values.extend(new);
