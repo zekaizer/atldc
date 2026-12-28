@@ -84,8 +84,16 @@ pub struct Parsed {
     pub missing: BTreeSet<String>,
 }
 
-/// By name: an anchor, or what a heading says and how many earlier headings say the same.
-type Targets = HashMap<String, Option<(String, usize)>>;
+type Targets = HashMap<String, Goal>;
+
+/// What a link goes to by a name.
+#[derive(Clone)]
+enum Goal {
+    /// An anchor of this name.
+    Anchor,
+    /// As in `Target::Heading`.
+    Heading { text: String, earlier: usize },
+}
 
 /// As `parse`. An image that is attached already stays the attachment that it is: one that the text shows by a path, as a
 /// saved text does, and one that is drawn from the same code block. A link of the old text stays without its target.
@@ -1144,7 +1152,7 @@ impl<'s> Parser<'s> {
     fn heading(&mut self, text: &str) {
         let earlier = self.headings.entry(text.to_owned()).or_default();
         for name in [self.slugs.anchorize(text), text.to_owned()] {
-            self.found.entry(name).or_insert_with(|| Some((text.to_owned(), *earlier)));
+            self.found.entry(name).or_insert_with(|| Goal::Heading { text: text.to_owned(), earlier: *earlier });
         }
         *earlier += 1;
     }
@@ -1454,26 +1462,26 @@ impl<'s> Parser<'s> {
         let without_space = |text: &str| text.split_whitespace().collect::<String>();
         let find = |targets: &Targets| {
             let is_alike = |(text, _): &(&String, _)| without_space(text) == without_space(name);
-            let alike = || targets.iter().filter(is_alike).min_by_key(|(text, _)| *text).map(|(_, target)| target);
+            let alike = || targets.iter().filter(is_alike).min_by_key(|(text, _)| *text).map(|(_, goal)| goal);
             let alike = || self.input.present.and_then(|_| alike());
             targets.get(name).or_else(alike).cloned()
         };
-        let to = |target: Option<(String, usize)>| match target {
-            Some((text, earlier)) => (Target::Heading { text: text.clone(), earlier }, text),
-            None => (Target::Anchor(name.to_owned()), name.to_owned()),
+        let to = |goal: Goal| match goal {
+            Goal::Heading { text, earlier } => (Target::Heading { text: text.clone(), earlier }, text),
+            Goal::Anchor => (Target::Anchor(name.to_owned()), name.to_owned()),
         };
         let old = self.input.present.and_then(|present| present.old);
         let went_nowhere = old.is_some_and(|old| old.missing.contains(raw));
         let is_itself = self.input.present.is_some_and(|present| present.old.is_none());
         let known = find(&self.targets);
         let is_missing = known.is_none();
-        let goes_there = |target: &Option<(String, usize)>| match target {
-            Some((text, earlier)) => *earlier == 0 && without_space(text) == without_space(raw),
-            None => true,
+        let goes_there = |goal: &Goal| match goal {
+            Goal::Heading { text, earlier } => *earlier == 0 && without_space(text) == without_space(raw),
+            Goal::Anchor => true,
         };
         // A link that went nowhere stays as it is, also if there is now what it names.
-        if let Some(target) = known.filter(|target| !went_nowhere || !goes_there(target)) {
-            return Ok(to(target));
+        if let Some(goal) = known.filter(|goal| !went_nowhere || !goes_there(goal)) {
+            return Ok(to(goal));
         }
         if went_nowhere || is_itself {
             if is_missing {
@@ -1481,9 +1489,9 @@ impl<'s> Parser<'s> {
             }
             return Ok((Target::Anchor(raw.to_owned()), raw.to_owned()));
         }
-        let target = old.and_then(|old| find(&old.targets)).ok_or("link to a missing heading")?;
+        let goal = old.and_then(|old| find(&old.targets)).ok_or("link to a missing heading")?;
         self.missing.insert(name.to_owned());
-        Ok(to(target))
+        Ok(to(goal))
     }
 
     fn image(&mut self, node: Node<'_>, link: &NodeLink, content: &mut Content) {
@@ -1671,7 +1679,7 @@ impl<'s> Parser<'s> {
                         content.push(Inline::Text(line));
                     }
                     content.push(Inline::Anchor(name.to_owned()));
-                    self.found.insert(name.to_owned(), None);
+                    self.found.insert(name.to_owned(), Goal::Anchor);
                     line = rest.to_owned();
                 }
                 None => line.extend(["{#", part]),
