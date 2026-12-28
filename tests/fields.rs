@@ -554,7 +554,7 @@ fn a_status_that_cannot_be_reached_is_refused_with_those_that_can() {
     let all = "In Progress (Start), Done, Closed (Reject), Closed (Give up)";
     for (at, (options, words)) in [
         (&["Nope"][..], &["issue PROJ-1 is Open", "\"Nope\"", all][..]),
-        (&["Closed"], &["Closed", "Reject, Give up"]),
+        (&["Closed"], &["several transitions fit \"Closed\"", "Closed (Reject) (id 41), Closed (Give up) (id 42)\n"]),
         (&["Done"], &["Done", "needs", "--set \"Resolution=", "Fixed, Won't Do"]),
         (&["Done", "--set", "Resolution="], &["needs", "Resolution"]),
         (&["Done", "--set", "resolution=x"], &["Resolution", "\"x\"", "Fixed, Won't Do"]),
@@ -568,6 +568,49 @@ fn a_status_that_cannot_be_reached_is_refused_with_those_that_can() {
             failed(&transition(&format!("unreachable-{at}"), &server, grade, options), 2, words);
             assert!(server.lines().iter().all(|line| line.starts_with("GET ")), "{:?}", server.lines());
         }
+    }
+}
+
+/// A caller copies what a refusal or `read issue show` lists, so each of these has to be taken.
+#[test]
+fn a_transition_is_given_as_it_is_listed() {
+    let ways = [
+        ("5", "Done", "Done"),
+        ("6", "Done", "Done"),
+        ("7", "Next", "A"),
+        ("8", "Next", "B"),
+        ("9", "Reject", "Closed"),
+        ("10", "Closed", "Archived"),
+        ("11", "Review", "Review"),
+        ("12", "Skip", "Review"),
+    ];
+    let all = ways.map(|(id, name, to)| json!({"id": id, "name": name, "to": {"name": to}, "fields": {}}));
+    let server = || {
+        let found = json!({"transitions": all});
+        Server::by_line(move |line, _| if line.contains("/transitions?") { ok(found.clone()) } else { answer(line) })
+    };
+    let listed =
+        "Done (id 5), Done (id 6), A (Next), B (Next), Closed (Reject), Archived (Closed), Review, Review (Skip)";
+    let several = "Closed (Reject) (id 9), Archived (Closed) (id 10)";
+    let ids = ["5", "6", "7", "8", "9", "10", "11", "12", "9", "10"];
+    for (at, (to, id)) in listed.split(", ").chain(several.split(", ")).zip(ids).enumerate() {
+        for to in [to, id] {
+            let server = server();
+            done(&transition(&format!("listed-{at}"), &server, "write", &[to]));
+            let sent = [("POST /rest/api/2/issue/PROJ-1/transitions".to_owned(), json!({"transition": {"id": id}}))];
+            assert_eq!(changes_of(&server), sent, "{to}");
+        }
+    }
+    let refused = [
+        ("Nope", format!("it can go to: {listed}\n")),
+        ("closed", format!("several transitions fit \"closed\"; give one of: {several}\n")),
+        ("Next", "give one of: A (Next) (id 7), B (Next) (id 8)\n".to_owned()),
+        ("Done", "give one of: Done (id 5), Done (id 6)\n".to_owned()),
+    ];
+    for (at, (to, list)) in refused.iter().enumerate() {
+        let server = server();
+        failed(&transition(&format!("not-listed-{at}"), &server, "write", &[to]), 2, &[list]);
+        assert_eq!(changes_of(&server), []);
     }
 }
 

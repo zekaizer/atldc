@@ -351,14 +351,21 @@ fn fields_text<'a>(issue: &'a Value, only: &[String]) -> (String, Vec<(&'a str, 
     (out, bodies)
 }
 
-/// The statuses that `transitions` go to, each with the name of the transition if that is another one. `None` if there are
-/// none.
+/// Where `transitions` go to. `None` if there are none.
 pub fn reachable(transitions: &Value) -> Option<String> {
-    let all = transitions.as_array()?.iter().map(|transition| {
-        let (name, status) = (text(&transition["name"]), text(&transition["to"]["name"]));
-        if name.eq_ignore_ascii_case(&status) { status } else { format!("{status} ({name})") }
+    let all = transitions.as_array()?;
+    let ways: Vec<_> = all.iter().map(way).collect();
+    let shown = all.iter().zip(&ways).map(|(transition, way)| {
+        let is_only = ways.iter().filter(|other| *other == way).count() == 1;
+        if is_only { way.clone() } else { fields::with_id(way, &transition["id"]) }
     });
-    Some(all.collect::<Vec<_>>().join(", ")).filter(|all| !all.is_empty())
+    Some(shown.collect::<Vec<_>>().join(", ")).filter(|all| !all.is_empty())
+}
+
+/// The status that `transition` goes to, with the name of the transition if that is another one.
+pub fn way(transition: &Value) -> String {
+    let (name, status) = (text(&transition["name"]), text(&transition["to"]["name"]));
+    if name.eq_ignore_ascii_case(&status) { status } else { format!("{status} ({name})") }
 }
 
 fn comments(issue: &Value) -> (&[Value], u64) {

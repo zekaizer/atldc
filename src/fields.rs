@@ -150,26 +150,27 @@ pub fn edit(client: &Client<'_>, boards: &Boards, key: &str, entries: &Entries) 
     })
 }
 
-/// Moves the issue `key` to the status `to`, or by the transition of this name, and gives fields a value on the way.
+/// Moves the issue `key` to the status `to`, or by the transition with this name or id, and gives fields a value on the way.
 pub fn transition(client: &Client<'_>, boards: &Boards, key: &str, to: &str, set: &[Entry]) -> Result<Steps, Failure> {
     let issue = client.get(&["rest", "api", "2", "issue", key], &[("expand", "names")], "key")?;
     let path = ["rest", "api", "2", "issue", key, "transitions"];
     let found = client.get(&path, &[("expand", "transitions.fields")], "transitions")?;
-    let all = found["transitions"].as_array().map_or(&[][..], Vec::as_slice);
-    let named = |name: fn(&Value) -> &Value| {
-        let is = |one: &&Value| name(one).as_str().is_some_and(|name| name.to_lowercase() == to.to_lowercase());
-        all.iter().filter(is).collect::<Vec<_>>()
-    };
-    let by_status = named(|one| &one["to"]["name"]);
-    let by_name = named(|one| &one["name"]);
+    let all: Vec<_> = found["transitions"].as_array().into_iter().flatten().collect();
+    let names = |one: &Value| vec![jira::way(one), text(&one["to"]["name"]), text(&one["name"])];
+    let mut fitting = meant(&all, names, to.trim());
+    // Of several, the one that `read` lists exactly like this.
+    let is_listed_so = |one: &&&Value| jira::way(one).to_lowercase() == to.trim().to_lowercase();
+    if let [listed] = fitting.iter().filter(is_listed_so).copied().collect::<Vec<_>>()[..] {
+        fitting = vec![listed];
+    }
     let status = or_dash(&issue["fields"]["status"]);
-    let [transition] = (if by_status.len() == 1 || by_name.is_empty() { &by_status } else { &by_name })[..] else {
-        return Err(Failure::refused(if by_status.is_empty() {
+    let [transition] = fitting[..] else {
+        return Err(Failure::refused(if fitting.is_empty() {
             let reachable = jira::reachable(&found["transitions"]).unwrap_or_else(|| "no other status".to_owned());
             format!("issue {key} is {status} and cannot go to {to:?} from there; it can go to: {reachable}")
         } else {
-            let names: Vec<_> = by_status.iter().map(|one| text(&one["name"])).collect();
-            format!("several transitions go to {to}; give the name of one with --to: {}", names.join(", "))
+            let ways: Vec<_> = fitting.iter().map(|one| with_id(&jira::way(one), &one["id"])).collect();
+            format!("several transitions fit {to:?}; give one of: {}", ways.join(", "))
         }));
     };
     let (project, place) = (project_of(&issue), format!("the transition {}", text(&transition["name"])));
@@ -652,7 +653,7 @@ fn meant<'a>(all: &[&'a Value], names: impl Fn(&Value) -> Vec<String>, given: &s
     found
 }
 
-fn with_id(name: &str, id: &Value) -> String {
+pub fn with_id(name: &str, id: &Value) -> String {
     format!("{} (id {})", name.trim(), or_dash(id))
 }
 

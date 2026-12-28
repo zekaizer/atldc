@@ -470,7 +470,7 @@ pub enum ChangeIssue {
         /// Issue keys or URLs
         #[arg(required = true)]
         issue: Vec<String>,
-        /// The new status, or the name of the transition
+        /// The new status as read shows it, or the name or id of the transition
         #[arg(long, value_name = "STATUS")]
         to: String,
         /// Give a field, by name or id, this value on the way
