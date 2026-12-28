@@ -6,7 +6,8 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use dc_markup::{
-    Body, Changed, Draw, Image, Stored, USER_KEY, change_storage, markdown_to_storage, markdown_to_wiki, own_images,
+    Body, Changed, Draw, Image, Lost, Stored, USER_KEY, change_storage, markdown_to_storage, markdown_to_wiki,
+    own_images,
 };
 use serde_json::{Map, Value, json};
 use url::Url;
@@ -184,13 +185,17 @@ pub fn run<'a>(
                 more.insert("parent".to_owned(), json!({"key": parent}));
             }
             let mut post = jira::create(base, project, kind, title, body.as_ref().map(|body| body.text.as_str()), more);
-            if !set.is_empty() {
-                shown_more += &fields::add_to_new(connected()?, project, kind, set, &mut post.body)?;
-            }
+            let (lines, lost) = if set.is_empty() {
+                <(String, Lost)>::default()
+            } else {
+                fields::add_to_new(connected()?, project, kind, set, &mut post.body)?
+            };
+            shown_more += &lines;
             let description = body.as_ref().map_or(String::new(), |body| shown("Description", WIKI, body));
             let about =
                 format!("New issue\nProject: {project}\nType: {kind}\nTitle: {title}\n{shown_more}{description}");
-            let body = body.unwrap_or_default();
+            let mut body = body.unwrap_or_default();
+            body.lost.extend(lost);
             let send = |client: &Client<'_>| {
                 jira::refuse_unknown_users(client, &body.users)?;
                 create_then_attach(client, &post, &body.images, "issue", "key", jira::attachments_url).map_err(

@@ -125,7 +125,7 @@ impl Lost {
         self.0.retain(|_, count| *count > 0);
     }
 
-    fn extend(&mut self, more: Lost) {
+    pub fn extend(&mut self, more: Lost) {
         for (what, count) in more.0 {
             *self.0.entry(what).or_default() += count;
         }

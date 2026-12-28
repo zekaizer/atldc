@@ -5,7 +5,7 @@ use std::io::{ErrorKind, Read};
 use std::thread::sleep;
 use std::time::Duration;
 
-use dc_markup::Image;
+use dc_markup::{Image, Lost};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Serialize, Serializer};
 use serde_json::{Value, json};
@@ -78,6 +78,9 @@ pub struct Request {
     /// What a POST attaches, in place of a body.
     #[serde(skip_serializing_if = "Option::is_none", serialize_with = "name_and_size")]
     file: Option<Image>,
+    /// What the body lost in the conversion from Markdown. It is shown and not sent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    simplified: Option<String>,
     /// Says if an answer, which is null if it is empty, names what was changed.
     #[serde(skip)]
     names: fn(&Value) -> bool,
@@ -85,7 +88,7 @@ pub struct Request {
 
 impl Request {
     pub fn post(url: Url, body: Value) -> Self {
-        Self { method: Method::Post, url, body, file: None, names: has_id }
+        Self { method: Method::Post, url, body, file: None, simplified: None, names: has_id }
     }
 
     /// A POST that makes nothing with an id, so that `is_done` has to know its answer.
@@ -99,11 +102,15 @@ impl Request {
     }
 
     pub fn put(url: Url, body: Value) -> Self {
-        Self { method: Method::Put, url, body, file: None, names: |made| made.is_null() || has_id(made) }
+        Self { method: Method::Put, names: |made| made.is_null() || has_id(made), ..Self::post(url, body) }
     }
 
     pub fn delete(url: Url) -> Self {
-        Self { method: Method::Delete, url, body: Value::Null, file: None, names: Value::is_null }
+        Self { method: Method::Delete, names: Value::is_null, ..Self::post(url, Value::Null) }
+    }
+
+    pub fn simplified(self, lost: &Lost) -> Self {
+        Self { simplified: (!lost.is_empty()).then(|| lost.to_string()), ..self }
     }
 }
 

@@ -104,6 +104,8 @@ Measured with Jira 9.12 and Confluence 7.19 and 9.2:
    the issue has, also if the field does not allow it any more. Refused is what the output could not show as it is: the
    value `-`, which stands for an empty field, an empty value beside a comma or in `--add` and `--remove`, and a value to
    add and to remove in one call.
+   A field with several lines of text takes Markdown. What the text loses in the conversion stands in the line of the
+   change as `simplified: …`, and with `--json` also in the requests of a `preview`.
    What JQL calls the fields of Jira itself works too, such as `due`, and so does `cf[10001]`. `Sprint`, `Epic Link` and
    `Watchers` work whatever the language of the server is. The own name of a field comes before these. Of fields with one
    name, the one on the edit screen is meant. If that leaves several, the refusal has their ids.

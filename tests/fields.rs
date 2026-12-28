@@ -317,6 +317,38 @@ fn a_value_is_added_or_removed_and_the_others_stay() {
     assert_eq!(sent("add-version", &versions), expected);
 }
 
+/// A text of several lines is Markdown, and the wiki markup of Jira cannot hold all of it.
+#[test]
+fn what_a_text_loses_is_named() {
+    let notes = &["--set", "Notes=see ![p](p.png) <span>x</span>", "--set", "Priority=High"][..];
+    let lost = "<span>, image p.png not found or not readable";
+    let lines = [format!("Notes: - -> see p x; simplified: {lost}"), "Priority: Low -> High".to_owned()];
+    for grade in ["preview", "write"] {
+        let out = edit("loses", &server(), grade, notes);
+        done(&out);
+        assert!(out.stdout.ends_with(&format!("\n{}\n", lines.join("\n"))), "{}", out.stdout);
+    }
+    let json = [notes, &["--json"]].concat();
+    let preview = json_of(&edit("loses", &server(), "preview", &json));
+    assert_eq!(preview["requests"][0]["simplified"], lost);
+    let server = server();
+    assert_eq!(json_of(&edit("loses", &server, "write", &json))["changed"], json!(lines));
+    let body = json!({"fields": {"customfield_7": "see p x", "priority": {"id": "1"}}});
+    assert_eq!(changes_of(&server), [("PUT /rest/api/2/issue/PROJ-1".to_owned(), body)]);
+
+    let server = Server::by_line(|line, _| {
+        if !line.contains("/transitions?") {
+            return answer(line);
+        }
+        let notes = json!({"name": "Notes", "schema": {"type": "string", "custom": TEXT}, "operations": ["set"]});
+        ok(
+            json!({"transitions": [{"id": "5", "name": "Done", "to": {"name": "Done"}, "fields": {"customfield_7": notes}}]}),
+        )
+    });
+    let out = transition("loses-moving", &server, "preview", &["Done", "--set", "Notes=<span>x</span>", "--json"]);
+    assert_eq!(json_of(&out)["requests"][0]["simplified"], "<span>");
+}
+
 /// Else the output would show something other than what is sent.
 #[test]
 fn an_option_that_can_mean_two_things_is_refused() {

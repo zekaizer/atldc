@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::str::FromStr;
 
-use dc_markup::markdown_to_wiki;
+use dc_markup::{Lost, markdown_to_wiki};
 use serde_json::{Map, Value, json};
 
 use crate::change::Steps;
@@ -44,6 +44,8 @@ struct Change<'a> {
     set: Option<Vec<Known>>,
     add: Vec<Known>,
     remove: Vec<Known>,
+    /// What the new value lost in the conversion from Markdown.
+    lost: Lost,
 }
 
 /// More names or values than this are only counted.
@@ -116,12 +118,14 @@ pub struct Filled {
     update: Map<String, Value>,
     /// The id of each field, and its change as a line.
     lines: Vec<(String, String)>,
+    lost: Lost,
 }
 
 impl Filled {
-    fn body(self) -> Map<String, Value> {
+    /// What `of` makes of the body.
+    fn request(self, of: impl FnOnce(Map<String, Value>) -> Request) -> Request {
         let parts = [("fields", self.fields), ("update", self.update)].into_iter().filter(|(_, part)| !part.is_empty());
-        parts.map(|(name, part)| (name.to_owned(), Value::Object(part))).collect()
+        of(parts.map(|(name, part)| (name.to_owned(), Value::Object(part))).collect()).simplified(&self.lost)
     }
 
     /// Takes the lines out of the fields for which `is_wanted` holds.
@@ -163,8 +167,10 @@ pub fn edit(client: &Client<'_>, boards: &Boards, key: &str, entries: &Entries) 
         (filled.take_lines(|id| id == by_board), request)
     });
     let lines = filled.take_lines(|_| true);
-    let put = (!lines.is_empty())
-        .then(|| (lines, Request::put(jira::issue_url(client.base, key), Value::Object(filled.body()))));
+    let put = (!lines.is_empty()).then(|| {
+        let url = jira::issue_url(client.base, key);
+        (lines, filled.request(|body| Request::put(url, Value::Object(body))))
+    });
     Ok(Steps {
         name: jira::name(&issue),
         url: client.url(&["browse", key]),
@@ -201,26 +207,23 @@ pub fn transition(client: &Client<'_>, boards: &Boards, key: &str, to: &str, set
     let mut filled = form.fill(form.changes(set, &[], &[])?);
     form.refuse_missing(&filled.fields)?;
     let changes = filled.take_lines(|_| true);
-    let mut body = filled.body();
-    body.insert("transition".to_owned(), json!({"id": transition["id"]}));
-    let url = below(client.base, &path);
+    let request = filled.request(|mut body| {
+        body.insert("transition".to_owned(), json!({"id": transition["id"]}));
+        Request::act(below(client.base, &path), Value::Object(body), Value::is_null)
+    });
     let changes = format!("Status: {status} -> {}\n{changes}", or_dash(&transition["to"]));
-    Ok(Steps {
-        name: jira::name(&issue),
-        url: client.url(&["browse", key]),
-        steps: vec![(changes, Request::act(url, Value::Object(body), Value::is_null))],
-    })
+    Ok(Steps { name: jira::name(&issue), url: client.url(&["browse", key]), steps: vec![(changes, request)] })
 }
 
-/// Adds the fields in `set` to `body`, which makes a new issue of the type `kind`. Gives a line for each. Refuses if `body`
-/// then lacks a field that has to be there.
+/// Adds the fields in `set` to `body`, which makes a new issue of the type `kind`. Gives a line for each, and what they lost
+/// in the conversion from Markdown. Refuses if `body` then lacks a field that has to be there.
 pub fn add_to_new(
     client: &Client<'_>,
     project: &str,
     kind: &str,
     set: &[Entry],
     body: &mut Value,
-) -> Result<String, Failure> {
+) -> Result<(String, Lost), Failure> {
     let found = jira::new_fields(client, project, kind)?;
     let by_id = found.as_array().into_iter().flatten().map(|field| (text(&field["fieldId"]), field.clone()));
     let mut fields = Value::Object(by_id.collect());
@@ -241,7 +244,7 @@ pub fn add_to_new(
         body["fields"][&id] = value;
     }
     form.refuse_missing(body["fields"].as_object().unwrap_or(&Map::new()))?;
-    Ok(lines)
+    Ok((lines, filled.lost))
 }
 
 /// The key of the project that has `issue`.
@@ -274,7 +277,14 @@ impl Form<'_> {
             let (id, field) = self.find(&entry.field)?;
             let at = changes.iter().position(|change| change.id == id).unwrap_or(changes.len());
             if at == changes.len() {
-                changes.push(Change { id, field, set: None, add: Vec::new(), remove: Vec::new() });
+                changes.push(Change {
+                    id,
+                    field,
+                    set: None,
+                    add: Vec::new(),
+                    remove: Vec::new(),
+                    lost: Lost::default(),
+                });
             }
             let (change, name) = (&mut changes[at], text(&field["name"]));
             if change.set.is_some() {
@@ -293,6 +303,13 @@ impl Form<'_> {
                 (_, "") => return Err(takes_no(field, "empty value")),
                 ("--remove", given) => self.present(field, old, given)?,
                 (_, "-") => return Err(takes_no(field, "\"-\", which stands for an empty field")),
+                (_, given) if is_text(field) => {
+                    let body = markdown_to_wiki(given, &|_| None, &|_| None, &theme::MARKUP);
+                    let body = body.map_err(|e| Failure::refused(format!("cannot convert {name}: {e}")))?;
+                    jira::refuse_unknown_users(self.client, &body.users)?;
+                    change.lost = body.lost;
+                    vec![(json!(body.text), one_line(&body.text))]
+                }
                 (_, given) => self.values(field, &name, given)?,
             };
             match option {
@@ -312,8 +329,8 @@ impl Form<'_> {
 
     /// What makes `changes` in one request.
     fn fill(&self, changes: Vec<Change<'_>>) -> Filled {
-        let (mut fields, mut update, mut lines) = (Map::new(), Map::new(), Vec::new());
-        for Change { id, field, set, add, remove } in changes {
+        let (mut fields, mut update, mut lines, mut all_lost) = (Map::new(), Map::new(), Vec::new(), Lost::default());
+        for Change { id, field, set, add, remove, lost } in changes {
             let (name, old) = (text(&field["name"]), &self.issue["fields"][id]);
             let new = match set {
                 Some(values) => {
@@ -333,9 +350,11 @@ impl Form<'_> {
                 }
             };
             let old = if self.issue.is_null() { String::new() } else { format!("{} -> ", or_dash(old)) };
-            lines.push((id.to_owned(), format!("{name}: {old}{new}\n")));
+            let note = if lost.is_empty() { String::new() } else { format!("; simplified: {lost}") };
+            lines.push((id.to_owned(), format!("{name}: {old}{new}{}\n", one_line(&note))));
+            all_lost.extend(lost);
         }
-        Filled { fields, update, lines }
+        Filled { fields, update, lines, lost: all_lost }
     }
 
     /// Refuses if a field that has to be there has no value, neither in `given` by its id nor in the issue.
@@ -477,20 +496,12 @@ impl Form<'_> {
     }
 
     fn value(&self, field: &Value, name: &str, kind: &str, given: &str) -> Result<Known, Failure> {
-        let schema = &field["schema"];
-        let is_wiki = schema["custom"] == jira::TEXT || schema["system"] == "environment";
         let own = |value: Value| Ok((value, one_line(given)));
         match kind {
             "number" => given
                 .parse::<serde_json::Number>()
                 .map(|number| (Value::Number(number), given.to_owned()))
                 .map_err(|_| Failure::refused(format!("{name} takes a number, not {given:?}"))),
-            "string" if is_wiki => {
-                let body = markdown_to_wiki(given, &|_| None, &|_| None, &theme::MARKUP);
-                let body = body.map_err(|e| Failure::refused(format!("cannot convert {name}: {e}")))?;
-                jira::refuse_unknown_users(self.client, &body.users)?;
-                Ok((json!(body.text), one_line(&body.text)))
-            }
             "string" if is_list(field) && given.contains(char::is_whitespace) => {
                 Err(Failure::refused(format!("{name} takes values without a space in them, not {given:?}")))
             }
@@ -642,6 +653,11 @@ fn takes_no(field: &Value, what: &str) -> Failure {
     let name = text(&field["name"]);
     let advice = if takes(field, "set") { format!("; --set \"{name}=\" empties it") } else { String::new() };
     Failure::refused(format!("{name} takes no {what}{advice}"))
+}
+
+/// If the field has a text of several lines, which Jira shows as wiki markup.
+fn is_text(field: &Value) -> bool {
+    field["schema"]["custom"] == jira::TEXT || field["schema"]["system"] == "environment"
 }
 
 fn is_list(field: &Value) -> bool {

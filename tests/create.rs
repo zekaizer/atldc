@@ -31,6 +31,9 @@ fn fields(kind: &str) -> Value {
     let mut sprint = field("customfield_4", "Sprint", "array", false);
     sprint["schema"]["custom"] = json!("com.pyxis.greenhopper.jira:gh-sprint");
     all.push(sprint);
+    let mut notes = field("customfield_5", "Notes", "string", false);
+    notes["schema"]["custom"] = json!("com.atlassian.jira.plugin.system.customfieldtypes:textarea");
+    all.push(notes);
     if kind == "Bug" {
         let mut cause = field("customfield_1", "Root cause", "option", true);
         cause["allowedValues"] = json!([{"id": "7", "value": "Code"}, {"id": "8", "value": "Config"}]);
@@ -126,6 +129,27 @@ fn fields_by_name_go_with_all_other_options() {
     created("parent", "Sub-task", &options, fields, "Parent: OPS-7\nLabels: a\n");
 }
 
+#[test]
+fn what_the_texts_lose_is_named() {
+    let body = file("loses-body", "<span>now</span>");
+    let options = ["--body-file", &body, "--set", "Notes=<span>x</span> ![p](p.png)"];
+    let lost = "<span> (2), image p.png not found or not readable";
+    let call = |grade: &str, more: &[&str]| {
+        let server = Server::by_line(|line, _| answer(line));
+        let out = create("loses", &server, grade, "Sub-task", &[&options[..], &["--parent", "OPS-7"], more].concat());
+        done(&out);
+        out
+    };
+    let shown = call("preview", &[]).stdout;
+    assert!(shown.contains("\nNotes: x p; simplified: <span>, image p.png not found or not readable\n"), "{shown}");
+    assert!(shown.contains("\nDescription (Jira wiki markup; simplified: <span>):\n"), "{shown}");
+    let made = call("write", &[]).stdout;
+    assert!(made.ends_with(&format!("\nsimplified: {lost}\n")), "{made}");
+    for grade in ["preview", "write"] {
+        assert_eq!(json_of(&call(grade, &["--json"]))["simplified"], lost);
+    }
+}
+
 /// Jira would name them too, but only once it was asked to make the issue.
 #[test]
 fn a_required_field_that_is_missing_is_named() {
@@ -158,7 +182,7 @@ fn a_field_that_a_new_issue_cannot_get_so_is_refused() {
         ("Linked Issues=OPS-1", &["issue link"]),
         ("Checklist=x", &["Checklist, which is a checklist; --fields-file takes the form of the REST API for it"]),
         ("Priority=Urgent", &["Priority has no value \"Urgent\"", "High, Low"]),
-        ("Nope=x", &["a new Bug in project OPS takes no field \"Nope\"; it takes: Checklist, Epic Link, Labels, Priority, Reporter, Root cause, Sprint\n"]),
+        ("Nope=x", &["a new Bug in project OPS takes no field \"Nope\"; it takes: Checklist, Epic Link, Labels, Notes, Priority, Reporter, Root cause, Sprint\n"]),
     ]
     .into_iter()
     .enumerate()
