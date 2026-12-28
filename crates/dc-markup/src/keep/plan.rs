@@ -185,6 +185,8 @@ pub fn plan(
         Same(usize),
         Alike(usize),
         Moved(usize),
+        /// The same as an old one that cannot be moved.
+        Again,
         Nothing,
     }
     let is_same = |i: usize, j: usize| old[i].keys.contains(&new[j].keys[0]);
@@ -201,7 +203,6 @@ pub fn plan(
     for i in (0..old.len()).rev().filter(|i| !is_used[*i]) {
         old[i].keys.iter().for_each(|key| by_key.entry(key).or_default().push(i));
     }
-    let mut is_moved = vec![false; new.len()];
     for j in 0..new.len() {
         if from[j] != Match::Nothing {
             continue;
@@ -212,19 +213,19 @@ pub fn plan(
                 continue;
             }
             is_used[i] = true;
-            is_moved[j] = true;
-            if is_bound(i) || origins[i].places.len() != 1 {
+            from[j] = if is_bound(i) || origins[i].places.len() != 1 {
                 counts[i] = true;
+                Match::Again
             } else {
-                from[j] = Match::Moved(i);
-            }
+                Match::Moved(i)
+            };
             break;
         }
     }
     let (mut next_old, mut next_new) = (0, 0);
     for (i, j) in pairs.iter().copied().chain([(old.len(), new.len())]) {
         let olds: Vec<_> = (next_old..i).filter(|i| !is_used[*i]).collect();
-        let news: Vec<_> = (next_new..j).filter(|j| !is_moved[*j]).collect();
+        let news: Vec<_> = (next_new..j).filter(|j| from[*j] == Match::Nothing).collect();
         (next_old, next_new) = (i + 1, j + 1);
         if olds.is_empty() || news.is_empty() {
             continue;
@@ -284,7 +285,7 @@ pub fn plan(
             Match::Same(i) => Step::Keep(*i),
             Match::Alike(i) => Step::Change(*i, j),
             Match::Moved(i) => Step::Move(*i, j),
-            Match::Nothing => Step::Add(j),
+            Match::Again | Match::Nothing => Step::Add(j),
         });
     }
     steps.extend((next..old.len()).map(gone));
