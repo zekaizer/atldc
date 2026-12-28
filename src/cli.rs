@@ -441,10 +441,10 @@ fn id(text: &str) -> Result<String, &'static str> {
 
 impl Cli {
     pub fn call(&self) -> Call {
-        let (writes, deletes, (product, target, common)) = match &self.grade {
-            Grade::Read(read) => (false, false, read.parts()),
-            Grade::Preview(change) => (false, false, change.parts()),
-            Grade::Write(change) => (true, change.deletes(), change.parts()),
+        let (writes, (deletes, (product, target, common))) = match &self.grade {
+            Grade::Read(read) => (false, (false, read.parts())),
+            Grade::Preview(change) => (false, (false, change.parts().1)),
+            Grade::Write(change) => (true, change.parts()),
         };
         Call { product, target: target.cloned(), server: common.server.clone(), writes, deletes, json: common.json }
     }
@@ -472,37 +472,33 @@ impl Read {
 }
 
 impl Change {
-    fn deletes(&self) -> bool {
-        matches!(
-            self,
-            Change::Issue(
-                ChangeIssue::Delete { .. } | ChangeIssue::DeleteComment { .. } | ChangeIssue::DeleteUnusedImages { .. }
-            ) | Change::Page(
-                ChangePage::Delete { .. } | ChangePage::DeleteComment { .. } | ChangePage::DeleteUnusedImages { .. }
-            )
-        )
-    }
-
-    fn parts(&self) -> Parts<'_> {
+    /// If the command deletes, and its parts.
+    fn parts(&self) -> (bool, Parts<'_>) {
         match self {
-            Change::Issue(ChangeIssue::Create { common, .. }) => (Product::Jira, None, common),
+            Change::Issue(ChangeIssue::Create { common, .. }) => (false, (Product::Jira, None, common)),
             Change::Issue(
                 ChangeIssue::Comment { issue, common, .. }
                 | ChangeIssue::Update { issue, common, .. }
-                | ChangeIssue::UpdateComment { issue, common, .. }
-                | ChangeIssue::Delete { issue, common, .. }
+                | ChangeIssue::UpdateComment { issue, common, .. },
+            ) => (false, (Product::Jira, Some(issue), common)),
+            Change::Issue(
+                ChangeIssue::Delete { issue, common, .. }
                 | ChangeIssue::DeleteComment { issue, common, .. }
                 | ChangeIssue::DeleteUnusedImages { issue, common },
-            ) => (Product::Jira, Some(issue), common),
-            Change::Page(ChangePage::Create { parent, common, .. }) => (Product::Confluence, parent.as_ref(), common),
+            ) => (true, (Product::Jira, Some(issue), common)),
+            Change::Page(ChangePage::Create { parent, common, .. }) => {
+                (false, (Product::Confluence, parent.as_ref(), common))
+            }
             Change::Page(
                 ChangePage::Comment { page, common, .. }
                 | ChangePage::Update { page, common, .. }
-                | ChangePage::UpdateComment { page, common, .. }
-                | ChangePage::Delete { page, common, .. }
+                | ChangePage::UpdateComment { page, common, .. },
+            ) => (false, (Product::Confluence, Some(page), common)),
+            Change::Page(
+                ChangePage::Delete { page, common, .. }
                 | ChangePage::DeleteComment { page, common, .. }
                 | ChangePage::DeleteUnusedImages { page, common },
-            ) => (Product::Confluence, Some(page), common),
+            ) => (true, (Product::Confluence, Some(page), common)),
         }
     }
 }
