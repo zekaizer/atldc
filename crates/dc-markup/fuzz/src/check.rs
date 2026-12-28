@@ -308,8 +308,10 @@ fn is_name(before: &str, after: &str) -> bool {
     });
     // What is between the type and the data has no meaning for an SVG.
     let is_part = is_part || is_target && line.contains("data:image/svg");
-    // The target of such a link can be in a definition.
-    let is_part = is_part || line.trim_start().starts_with('[') && line.contains("]:") && after.contains("![");
+    // The target of such a link can be in a definition, also in one in a quote or a list.
+    let is_mark = |c: char| c.is_whitespace() || c.is_ascii_digit() || ">-*+.)".contains(c);
+    let is_definition = |line: &str| line.trim_start_matches(is_mark).starts_with('[') && line.contains("]:");
+    let is_part = is_part || line.lines().any(is_definition) && after.contains("![");
     is_note || is_part || is_label && (before.contains("][") || after.contains("]:"))
 }
 
