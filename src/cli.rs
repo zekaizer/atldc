@@ -29,7 +29,8 @@ Commands:
                                      Write one of them to a new file, as it is. NAME can also be its id. If several have
                                      the name, it is the newest
   atldc read issue history <ISSUE>   Who changed which field and when, with the old and the new value
-  atldc read issue search <JQL>
+  atldc read issue search <JQL> [--fields <NAME,...>]
+                                     Key, status, assignee and summary. For others name them: --fields status,priority,due
   atldc read issue fields --project <KEY> --type <TYPE>
                                      The fields that a new issue can have, and which it needs
   atldc read page show <PAGE> [--version <N>]
@@ -103,7 +104,8 @@ Options:
                        kind add .bin, as in build.sh.bin
   --with-comments      With --save: also write each comment to a file of its own beside FILE.md
   --fields <NAME,...>  Of the fields, show only these, by name or id, also if they are empty. The description and the
-                       comments are shown all the same
+                       comments of an issue are shown all the same. A search takes the names of JQL too, always shows key
+                       and summary, and gives these fields with --json as well
   --limit <N>          Most results a search returns, 20 if not given
   --json               Print JSON instead of text, always in full
   --body-file <FILE>   Read the body from FILE, or from stdin with -. It is always Markdown: storage format and wiki markup
@@ -230,6 +232,9 @@ pub enum ReadIssue {
     Search {
         #[arg(value_name = "JQL")]
         query: String,
+        /// Show these fields in place of status and assignee, by name, by id or as JQL calls them
+        #[arg(long, value_name = "NAME,...", value_delimiter = ',')]
+        fields: Vec<String>,
         #[command(flatten)]
         paging: Paging,
         #[command(flatten)]

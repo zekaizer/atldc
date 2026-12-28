@@ -96,9 +96,10 @@ fn read(command: &Read, client: &Client<'_>, macros: &Macros, json: bool) -> Res
             let shown = parts::choose(&history::show(client, &found), parts.part.as_ref());
             (found, shown)
         }
-        Read::Issue(ReadIssue::Search { query, paging, .. }) => {
-            let found = jira::search(client, query, paging.limit)?;
-            let shown = whole(jira::search_text(client, &found, paging.limit));
+        Read::Issue(ReadIssue::Search { query, fields, paging, .. }) => {
+            let columns = jira::columns(client, fields)?;
+            let found = jira::search(client, query, paging.limit, &columns)?;
+            let shown = whole(jira::search_text(client, &found, paging.limit, &columns));
             (found, shown)
         }
         Read::Issue(ReadIssue::Fields { project, kind, .. }) => {

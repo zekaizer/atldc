@@ -7,7 +7,7 @@ use url::Url;
 use crate::change::{self, Attachment, Contents, Old};
 use crate::fields;
 use crate::http::{Client, Failure, Request, below};
-use crate::parts::Long;
+use crate::parts::{Long, cut};
 use crate::save::{self, Text};
 use crate::theme;
 
@@ -39,22 +39,77 @@ fn is_key(text: &str) -> bool {
     })
 }
 
-pub fn search(client: &Client<'_>, jql: &str, limit: u32) -> Result<Value, Failure> {
-    let query = [("jql", jql), ("maxResults", &limit.to_string()), ("fields", "summary,status,assignee")];
+/// The id and the name of a field that a search shows.
+pub type Column = (String, String);
+
+/// The fields for the names, ids or JQL names in `wanted`, or the usual ones if it has none. Those that a search always
+/// shows are left out.
+pub fn columns(client: &Client<'_>, wanted: &[String]) -> Result<Vec<Column>, Failure> {
+    if wanted.is_empty() {
+        return Ok([("status", "Status"), ("assignee", "Assignee")].map(|(id, name)| (id.into(), name.into())).into());
+    }
+    // A search ignores a field that it does not know.
+    let known = client.any(&["rest", "api", "2", "field"], &[])?;
+    let known = known.as_array().map_or(&[][..], Vec::as_slice);
+    let mut found = Vec::new();
+    for wanted in wanted.iter().map(|wanted| wanted.trim()) {
+        found.push(column(client, known, wanted)?);
+    }
+    found.retain(|(id, _)| !["issuekey", "summary"].contains(&id.as_str()));
+    Ok(found)
+}
+
+fn column(client: &Client<'_>, known: &[Value], wanted: &str) -> Result<Column, Failure> {
+    let wanted_lower = wanted.to_lowercase();
+    let is_same = |name: &Value| name.as_str().is_some_and(|name| name.to_lowercase() == wanted_lower);
+    let jql = |field: &Value| field["clauseNames"].as_array().is_some_and(|names| names.iter().any(is_same));
+    // As in JQL, `priority` is the field of Jira itself, whatever other field has this name.
+    let ways: [&dyn Fn(&Value) -> bool; 3] = [&|field| is_same(&field["id"]), &|field| is_same(&field["name"]), &jql];
+    let found = ways.iter().map(|is| known.iter().filter(|field| is(field)).collect::<Vec<_>>());
+    match found.into_iter().find(|found| !found.is_empty()).as_deref() {
+        Some([field]) => Ok((text(&field["id"]), text(&field["name"]))),
+        Some(several) => {
+            let ids: Vec<_> = several.iter().map(|field| text(&field["id"])).collect();
+            Err(Failure::refused(format!("several fields have the name {wanted:?}; give the id: {}", ids.join(", "))))
+        }
+        None => {
+            let is_like = |name: &String| {
+                let name = name.to_lowercase();
+                !wanted.is_empty() && (name.contains(&wanted_lower) || wanted_lower.contains(&name))
+            };
+            let like: Vec<_> = known.iter().map(|field| text(&field["name"])).filter(is_like).collect();
+            let advice = match like.len().saturating_sub(MOST_VALUES) {
+                _ if like.is_empty() => "read issue show prints those of an issue".to_owned(),
+                0 => format!("similar names: {}", like.join(", ")),
+                more => format!("similar names: {}, and {more} more", like[..MOST_VALUES].join(", ")),
+            };
+            let message = format!("server {} has no field {wanted:?}; {advice}", client.server);
+            Err(Failure::new(Failure::NOT_FOUND, message))
+        }
+    }
+}
+
+pub fn search(client: &Client<'_>, jql: &str, limit: u32, columns: &[Column]) -> Result<Value, Failure> {
+    let fields: Vec<_> = ["summary"].into_iter().chain(columns.iter().map(|(id, _)| id.as_str())).collect();
+    let (limit, fields) = (limit.to_string(), fields.join(","));
+    let query = [("jql", jql), ("maxResults", &limit), ("fields", &fields), ("expand", "names")];
     client.get(&["rest", "api", "2", "search"], &query, "issues")
 }
 
-pub fn search_text(client: &Client<'_>, found: &Value, limit: u32) -> String {
+pub fn search_text(client: &Client<'_>, found: &Value, limit: u32, columns: &[Column]) -> String {
     let issues = found["issues"].as_array().map_or(&[][..], Vec::as_slice);
     let mut out = crate::count(issues.len(), &found["total"], limit, &found["maxResults"], "issue", client.server);
     if !issues.is_empty() {
-        out += "KEY | STATUS | ASSIGNEE | SUMMARY\n";
+        let names: String = columns.iter().map(|(_, name)| format!("{} | ", name.to_uppercase())).collect();
+        out += &format!("KEY | {names}SUMMARY\n");
     }
     for issue in issues {
         let fields = &issue["fields"];
-        let [key, status, assignee, summary] =
-            [&issue["key"], &fields["status"], &fields["assignee"], &fields["summary"]].map(or_dash);
-        out += &format!("{key} | {status} | {assignee} | {summary}\n");
+        out += &format!("{} | ", or_dash(&issue["key"]));
+        for (id, _) in columns {
+            out += &format!("{} | ", field_text(id, &fields[id]).map_or("-".to_owned(), |value| cut(&value, 0)));
+        }
+        out += &format!("{}\n", or_dash(&fields["summary"]));
     }
     out
 }

@@ -210,6 +210,12 @@ The pages below a page move along. Confluence takes no parent in another space.
 atldc write page label 123456 --add api,release --remove draft
 ```
 
+A search shows the status and the assignee of each issue, or the fields that you name:
+
+```bash
+atldc read issue search 'sprint in openSprints()' --fields status,priority,due,labels --server corp
+```
+
 This lists who changed which field of an issue, with the old and the new value, the newest change first:
 
 ```bash

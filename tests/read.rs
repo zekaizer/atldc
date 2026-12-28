@@ -68,7 +68,9 @@ fn issue_search_lists_the_issues_and_the_total() {
     done(&out);
     assert_eq!(
         server.lines(),
-        ["GET /rest/api/2/search?jql=project+%3D+PROJ+%26+x&maxResults=2&fields=summary%2Cstatus%2Cassignee"]
+        [
+            "GET /rest/api/2/search?jql=project+%3D+PROJ+%26+x&maxResults=2&fields=summary%2Cstatus%2Cassignee&expand=names"
+        ]
     );
     assert!(server.requests.lock().expect("requests")[0].head.contains(&format!("Bearer {TOKEN}\r\n")));
     let lines: Vec<&str> = out.stdout.lines().collect();
@@ -81,6 +83,95 @@ fn issue_search_lists_the_issues_and_the_total() {
             "PROJ-2 | Open | - | Login | fails"
         ]
     );
+}
+
+/// Some fields as Jira lists them, and an issue that has them.
+fn issue_fields(path: &str) -> Reply {
+    if path.starts_with("/rest/api/2/search?") {
+        let fields = json!({
+            "summary": "Login fails", "status": {"name": "Open"}, "priority": {"name": "High"}, "duedate": null,
+            "labels": ["a", "b"], "timespent": 5400, "customfield_1": "x".repeat(201) + "\nPROJ-2 | FORGED",
+            "issuetype": {"name": "Bug"}
+        });
+        return ok(json!({"maxResults": 20, "total": 1, "issues": [{"key": "PROJ-1", "fields": fields}]}));
+    }
+    assert_eq!(path, "/rest/api/2/field");
+    let field = |id: &str, name: &str, jql: &[&str]| json!({"id": id, "name": name, "clauseNames": jql});
+    ok(json!([
+        field("customfield_2", "Priority", &["cf[2]"]),
+        field("priority", "Priority", &["priority"]),
+        field("issuekey", "Key", &["id", "issue", "issuekey", "key"]),
+        field("summary", "Summary", &["summary"]),
+        field("status", "Status", &["status"]),
+        field("duedate", "Due Date", &["due", "duedate"]),
+        field("issuetype", "Issue Type", &["issuetype", "type"]),
+        field("labels", "Labels", &["labels"]),
+        field("timespent", "Time Spent", &["timespent"]),
+        field("customfield_1", "Notes", &["cf[1]", "Notes"]),
+        field("customfield_3", "Severity", &["cf[3]", "Severity"]),
+        field("customfield_4", "Severity", &["cf[4]", "Severity"])
+    ]))
+}
+
+#[test]
+fn a_search_shows_the_named_fields() {
+    let long = format!("{}[characters cut: 17]", "x".repeat(200));
+    for (at, (fields, ids, head, row)) in [
+        ("priority,Due Date", "priority%2Cduedate", "PRIORITY | DUE DATE", "High | -".to_owned()),
+        // One of another app has this name too.
+        ("Priority", "priority", "PRIORITY", "High".to_owned()),
+        ("key, type ,LABELS,summary", "issuetype%2Clabels", "ISSUE TYPE | LABELS", "Bug | a, b".to_owned()),
+        ("due,timespent", "duedate%2Ctimespent", "DUE DATE | TIME SPENT", "- | 1h 30m".to_owned()),
+        ("cf[1]", "customfield_1", "NOTES", long),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let server = Server::start(|path, _| issue_fields(path));
+        let args = ["read", "issue", "search", "x", "--fields", fields];
+        let out = run(&format!("search-fields-{at}"), &lab(&server), &args);
+        done(&out);
+        let expected = format!("1 issue on server lab\nKEY | {head} | SUMMARY\nPROJ-1 | {row} | Login fails\n");
+        assert_eq!(out.stdout, expected, "{fields}");
+        let search = format!("GET /rest/api/2/search?jql=x&maxResults=20&fields=summary%2C{ids}&expand=names");
+        assert_eq!(server.lines(), ["GET /rest/api/2/field".to_owned(), search]);
+    }
+}
+
+#[test]
+fn a_search_for_the_key_and_the_summary_shows_no_more() {
+    let server = Server::start(|path, _| issue_fields(path));
+    let out = run("key-summary", &lab(&server), &["read", "issue", "search", "x", "--fields", "Key,Summary"]);
+    done(&out);
+    assert_eq!(out.stdout, "1 issue on server lab\nKEY | SUMMARY\nPROJ-1 | Login fails\n");
+}
+
+#[test]
+fn a_search_for_a_field_that_is_not_clear_is_not_sent() {
+    for (at, (fields, code, words)) in [
+        ("severity", 2, &["\"severity\"", "customfield_3, customfield_4"][..]),
+        ("status,Date", 4, &["server lab has no field \"Date\"", "Due Date"]),
+        ("Issue Types", 4, &["\"Issue Types\"", "Issue Type"]),
+        ("nope", 4, &["\"nope\"", "read issue show"]),
+        ("status,", 4, &["no field \"\"", "read issue show"]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let server = Server::start(|path, _| issue_fields(path));
+        let args = ["read", "issue", "search", "x", "--fields", fields];
+        failed(&run(&format!("unclear-{at}"), &lab(&server), &args), code, words);
+        assert_eq!(server.lines(), ["GET /rest/api/2/field"]);
+    }
+}
+
+/// A field of the server has no name but its number.
+#[test]
+fn json_of_a_search_has_the_fields_and_their_names() {
+    let server = Server::start(|path, _| issue_fields(path));
+    let out = run("search-json", &lab(&server), &["read", "issue", "search", "x", "--fields", "Notes", "--json"]);
+    done(&out);
+    assert!(server.lines()[1].ends_with("&fields=summary%2Ccustomfield_1&expand=names"), "{:?}", server.lines());
 }
 
 /// Jira returns 1000 issues at most, whatever the limit in the request.
