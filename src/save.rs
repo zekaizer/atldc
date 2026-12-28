@@ -4,15 +4,28 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{ErrorKind, Write};
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
 
 use dc_markup::{Converted, File, Files, has_image_ending, is_image};
 
 use crate::http::Failure;
 
-/// Refuses what `save` could not write, before a request. Only a new file that ends in .md is made: users allow
-/// `atldc read` without a look at each call, so it must neither change a file nor make one that a program runs.
-pub fn check(file: &Path) -> Result<(), Failure> {
+/// The name of a file that `atldc read` may make. Only `check` and `check_original` give one: users allow `atldc read`
+/// without a look at each call, so it must neither change a file nor make one that a program runs.
+#[derive(Clone)]
+pub struct NewFile(PathBuf);
+
+impl Deref for NewFile {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+/// Refuses what `save` could not write, before a request. Only a new file that ends in .md is made.
+pub fn check(file: &Path) -> Result<NewFile, Failure> {
     check_new(file, |ending| ending == "md", "give the name of a Markdown file, such as page.md")
 }
 
@@ -21,7 +34,7 @@ const HARMLESS: [&str; 16] =
     ["txt", "md", "log", "csv", "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "zip", "gz", "tar", "7z", "bin"];
 
 /// As `check`, for the file of an attachment. Anyone who can write in the wiki chooses what is in it.
-pub fn check_original(file: &Path) -> Result<(), Failure> {
+pub fn check_original(file: &Path) -> Result<NewFile, Failure> {
     let is_harmless = |ending: &str| {
         HARMLESS.iter().any(|known| known.eq_ignore_ascii_case(ending)) || has_image_ending(&format!("a.{ending}"))
     };
@@ -33,18 +46,18 @@ pub fn check_original(file: &Path) -> Result<(), Failure> {
     check_new(file, is_harmless, &advice)
 }
 
-fn check_new(file: &Path, is_taken: impl Fn(&str) -> bool, advice: &str) -> Result<(), Failure> {
+fn check_new(file: &Path, is_taken: impl Fn(&str) -> bool, advice: &str) -> Result<NewFile, Failure> {
     let has_ending = file.extension().and_then(|ending| ending.to_str()).is_some_and(is_taken);
     if !has_ending || file.as_os_str().as_encoded_bytes().ends_with(b"/") {
         return Err(Failure::refused(format!("cannot save to {}; {advice}", file.display())));
     }
     // Also finds a link whose target does not exist.
-    if file.symlink_metadata().is_ok() { Err(taken(file)) } else { Ok(()) }
+    if file.symlink_metadata().is_ok() { Err(taken(file)) } else { Ok(NewFile(file.to_owned())) }
 }
 
 /// Writes what `copy` gives to the function that it gets to the new `file`. A failure leaves no file behind.
 pub fn original(
-    file: &Path,
+    file: &NewFile,
     copy: impl FnOnce(&mut dyn FnMut(&[u8]) -> Result<(), Failure>) -> Result<(), Failure>,
 ) -> Result<(), Failure> {
     make_folder(file.parent().unwrap_or(Path::new("")))?;
@@ -59,7 +72,7 @@ type Convert<'a> = Box<dyn Fn(Files<'_>) -> Result<Converted, String> + 'a>;
 pub struct Text<'a> {
     /// The name of the body.
     pub what: String,
-    pub file: PathBuf,
+    pub file: NewFile,
     pub convert: Convert<'a>,
 }
 
@@ -116,7 +129,7 @@ pub fn save(
             }
         }
         used.extend(markdown.files);
-        files.push((text.file.clone(), (markdown.text + "\n").into_bytes()));
+        files.push((text.file.to_path_buf(), (markdown.text + "\n").into_bytes()));
     }
     let used = images.into_iter().filter(|(name, _)| used.contains(name));
     let mut all: Vec<_> = used.filter_map(|(name, content)| Some((folder.join(name), content?))).collect();

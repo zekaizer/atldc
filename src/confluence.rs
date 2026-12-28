@@ -13,7 +13,7 @@ use crate::change::{self, Attachment, Contents, Old};
 use crate::http::{Client, Failure, Request, below};
 use crate::jira::{one_line, quote};
 use crate::parts::Long;
-use crate::save::{self, Text};
+use crate::save::{self, NewFile, Text};
 use crate::{attachments, theme};
 
 pub use target::{Page, page};
@@ -180,7 +180,7 @@ pub fn known_attachment(client: &Client<'_>, page: &str, name: &str) -> Result<V
 }
 
 /// Writes the attachment `name` of the page to `file` as it is.
-pub fn save_attachment(client: &Client<'_>, page: &Page, name: &str, file: &Path) -> Result<String, Failure> {
+pub fn save_attachment(client: &Client<'_>, page: &Page, name: &str, file: &NewFile) -> Result<String, Failure> {
     let page = page_id(Some(client), page)?;
     let found = known_attachment(client, &page, name)?;
     let name = found["title"].as_str().unwrap_or(name);
@@ -341,7 +341,7 @@ fn comment_link(client: &Client<'_>, page: &str, id: &str) -> Url {
 pub fn save(
     client: &Client<'_>,
     page: &Value,
-    file: &Path,
+    file: &NewFile,
     macros: &Macros,
     names: &Names<'_>,
 ) -> Result<String, Failure> {
@@ -351,7 +351,7 @@ pub fn save(
 pub fn save_comment(
     client: &Client<'_>,
     comment: &Value,
-    file: &Path,
+    file: &NewFile,
     macros: &Macros,
     names: &Names<'_>,
 ) -> Result<String, Failure> {
@@ -364,7 +364,7 @@ fn save_body(
     client: &Client<'_>,
     content: &Value,
     id: &str,
-    file: &Path,
+    file: &NewFile,
     macros: &Macros,
     names: &Names<'_>,
 ) -> Result<String, Failure> {
@@ -376,7 +376,7 @@ fn save_body(
         client.download(&attachment_file(client, id, name))
     };
     let convert = Box::new(|image: Files<'_>| markdown(client, content, image, macros, &|key| names.name(key)));
-    let body = Text { what: "Body".to_owned(), file: file.to_owned(), convert };
+    let body = Text { what: "Body".to_owned(), file: file.clone(), convert };
     let saved = save::save(file.parent().unwrap_or(Path::new("")), &[body], download)?;
     Ok(names.text() + &saved)
 }

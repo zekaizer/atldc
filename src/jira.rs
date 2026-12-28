@@ -11,7 +11,7 @@ use crate::attachments::composed;
 use crate::change::{self, Attachment, Contents, Old, Steps};
 use crate::http::{Client, Failure, Request, below};
 use crate::parts::{Long, cut};
-use crate::save::{self, Text};
+use crate::save::{self, NewFile, Text};
 use crate::theme;
 use crate::{fields, worklog};
 
@@ -479,7 +479,7 @@ pub fn named<'a>(issue: &'a Value, wanted: &str) -> Result<(&'a Value, Vec<&'a V
 }
 
 /// Writes the attachment `wanted`, which is a name or an id, to `file` as it is.
-pub fn save_attachment(client: &Client<'_>, key: &str, wanted: &str, file: &Path) -> Result<String, Failure> {
+pub fn save_attachment(client: &Client<'_>, key: &str, wanted: &str, file: &NewFile) -> Result<String, Failure> {
     let issue = attached(client, key)?;
     let (found, others) = named(&issue, wanted)?;
     let [name, id] = [&found["filename"], &found["id"]].map(text);
@@ -530,7 +530,7 @@ pub fn comment_text(client: &Client<'_>, key: &str, comment: &Value) -> Result<L
     Ok(Long { what: "comment", head, body: markdown.text + "\n", markdown: true })
 }
 
-pub fn save_comment(client: &Client<'_>, key: &str, comment: &Value, file: &Path) -> Result<String, Failure> {
+pub fn save_comment(client: &Client<'_>, key: &str, comment: &Value, file: &NewFile) -> Result<String, Failure> {
     let issue = with_attachments(client, key)?;
     let names = attachment_names(&issue);
     let body = to_save("Body".to_owned(), file.to_owned(), wiki_of(comment), &names);
@@ -539,7 +539,7 @@ pub fn save_comment(client: &Client<'_>, key: &str, comment: &Value, file: &Path
 }
 
 /// A text of the issue to save. `names` are those of its attachments.
-fn to_save<'a>(what: String, file: PathBuf, wiki: &'a str, names: &'a [&'a str]) -> Text<'a> {
+fn to_save<'a>(what: String, file: NewFile, wiki: &'a str, names: &'a [&'a str]) -> Text<'a> {
     Text { what, file, convert: Box::new(|image| Ok(wiki_to_markdown(wiki, names, image, &theme::MARKUP))) }
 }
 
@@ -562,18 +562,17 @@ pub fn save(
     client: &Client<'_>,
     issue: &Value,
     only: &[String],
-    file: &Path,
+    file: &NewFile,
     with_comments: bool,
 ) -> Result<String, Failure> {
     let key = text(&issue["key"]);
     let names = attachment_names(issue);
     let description = wiki(&issue["fields"]["description"]);
     let mut texts: Vec<_> =
-        description.map(|wiki| to_save("Description".to_owned(), file.to_owned(), wiki, &names)).into_iter().collect();
+        description.map(|wiki| to_save("Description".to_owned(), file.clone(), wiki, &names)).into_iter().collect();
     let comments = comments(issue);
     for comment in comments.given.iter().filter(|_| with_comments) {
-        let file = comment_file(file, comment)?;
-        save::check(&file)?;
+        let file = save::check(&comment_file(file, comment)?)?;
         texts.push(to_save(origin(comment), file, wiki_of(comment), &names));
     }
     if texts.is_empty() {

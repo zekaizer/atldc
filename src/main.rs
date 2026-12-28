@@ -68,10 +68,10 @@ fn read(command: &Read, client: &Client<'_>, macros: &Macros, json: bool) -> Res
     let (response, shown) = match command {
         Read::Issue(ReadIssue::Show { issue, fields, with_comments, cut, .. }) => {
             let key = jira::key(issue)?;
-            cut.save.as_deref().map_or(Ok(()), save::check)?;
+            let file = cut.save.as_deref().map(save::check).transpose()?;
             let found = jira::show_with_web_links(client, &key, fields)?;
             jira::refuse_unknown(&found, fields)?;
-            let shown = match &cut.save {
+            let shown = match &file {
                 Some(file) => whole(jira::save(client, &found, fields, file, *with_comments)?),
                 None => parts::choose(&jira::show_text(client, &found, fields), cut.parts.part.as_ref()),
             };
@@ -79,9 +79,9 @@ fn read(command: &Read, client: &Client<'_>, macros: &Macros, json: bool) -> Res
         }
         Read::Issue(ReadIssue::Comment { issue, comment, cut, .. }) => {
             let key = jira::key(issue)?;
-            cut.save.as_deref().map_or(Ok(()), save::check)?;
+            let file = cut.save.as_deref().map(save::check).transpose()?;
             let found = jira::show_comment(client, &key, comment)?;
-            let shown = match &cut.save {
+            let shown = match &file {
                 Some(file) => whole(jira::save_comment(client, &key, &found, file)?),
                 None => parts::choose(&jira::comment_text(client, &key, &found)?, cut.parts.part.as_ref()),
             };
@@ -94,8 +94,8 @@ fn read(command: &Read, client: &Client<'_>, macros: &Macros, json: bool) -> Res
         }
         Read::Issue(ReadIssue::Attachment { issue, name, save, .. }) => {
             let key = jira::key(issue)?;
-            save::check_original(save)?;
-            (Value::Null, whole(jira::save_attachment(client, &key, name, save)?))
+            let file = save::check_original(save)?;
+            (Value::Null, whole(jira::save_attachment(client, &key, name, &file)?))
         }
         Read::Issue(ReadIssue::History { issue, parts, .. }) => {
             let found = history::get(client, &jira::key(issue)?)?;
@@ -121,13 +121,13 @@ fn read(command: &Read, client: &Client<'_>, macros: &Macros, json: bool) -> Res
         }
         Read::Page(ReadPage::Show { page, version, cut, .. }) => {
             let page = confluence::page(page, client.base)?;
-            cut.save.as_deref().map_or(Ok(()), save::check)?;
+            let file = cut.save.as_deref().map(save::check).transpose()?;
             let found = match version {
                 Some(number) => confluence::show_version(client, &page, *number)?,
                 None => confluence::show(client, &page)?,
             };
             let names = Names::new(asked, from_ref(&found));
-            let shown = match &cut.save {
+            let shown = match &file {
                 Some(file) => whole(confluence::save(client, &found, file, macros, &names)?),
                 None => parts::choose(&confluence::show_text(client, &found, macros, &names), cut.parts.part.as_ref()),
             };
@@ -147,8 +147,8 @@ fn read(command: &Read, client: &Client<'_>, macros: &Macros, json: bool) -> Res
         }
         Read::Page(ReadPage::Attachment { page, name, save, .. }) => {
             let page = confluence::page(page, client.base)?;
-            save::check_original(save)?;
-            (Value::Null, whole(confluence::save_attachment(client, &page, name, save)?))
+            let file = save::check_original(save)?;
+            (Value::Null, whole(confluence::save_attachment(client, &page, name, &file)?))
         }
         Read::Page(ReadPage::Comments { page, parts, .. }) => {
             let page = confluence::page(page, client.base)?;
@@ -160,10 +160,10 @@ fn read(command: &Read, client: &Client<'_>, macros: &Macros, json: bool) -> Res
         }
         Read::Page(ReadPage::Comment { page, comment, cut, .. }) => {
             let page = confluence::page(page, client.base)?;
-            cut.save.as_deref().map_or(Ok(()), save::check)?;
+            let file = cut.save.as_deref().map(save::check).transpose()?;
             let found = confluence::show_comment(client, &page, comment)?;
             let names = Names::new(asked, from_ref(&found));
-            let shown = match &cut.save {
+            let shown = match &file {
                 Some(file) => whole(confluence::save_comment(client, &found, file, macros, &names)?),
                 None => {
                     parts::choose(&confluence::comment_text(client, &found, macros, &names), cut.parts.part.as_ref())
