@@ -82,8 +82,12 @@ enum Part {
     Blocks(Vec<Block>),
 }
 
-/// `None` is fixed width.
-type Mark = Option<Style>;
+/// What two marks make of the text between them.
+#[derive(Clone, Copy, PartialEq)]
+enum Mark {
+    Style(Style),
+    FixedWidth,
+}
 
 fn char_of(piece: &Piece) -> Option<char> {
     match piece {

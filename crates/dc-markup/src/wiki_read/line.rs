@@ -483,14 +483,14 @@ fn dashes(pieces: Vec<Piece>) -> Vec<Piece> {
 
 /// The marks of each format. The order does not matter, as each looks only for its own.
 const MARKS: &[(&str, &str, Mark)] = &[
-    ("??", "??", Some(Style::Emphasis)),
-    ("*", "*", Some(Style::Strong)),
-    ("_", "_", Some(Style::Emphasis)),
-    ("^", "^", Some(Style::Superscript)),
-    ("~", "~", Some(Style::Subscript)),
-    ("+", "+", Some(Style::Underlined)),
-    ("-", "-", Some(Style::Deleted)),
-    ("{{", "}}", None),
+    ("??", "??", Mark::Style(Style::Emphasis)),
+    ("*", "*", Mark::Style(Style::Strong)),
+    ("_", "_", Mark::Style(Style::Emphasis)),
+    ("^", "^", Mark::Style(Style::Superscript)),
+    ("~", "~", Mark::Style(Style::Subscript)),
+    ("+", "+", Mark::Style(Style::Underlined)),
+    ("-", "-", Mark::Style(Style::Deleted)),
+    ("{{", "}}", Mark::FixedWidth),
 ];
 
 /// Finds the marks of a format. Next to a letter `*a*` is text, and `{*}a{*}` is not.
@@ -585,7 +585,7 @@ fn build(pieces: Vec<Piece>) -> Vec<Part> {
                 let mut again = Vec::new();
                 while let Some((last, before)) = open.pop() {
                     let inner = std::mem::replace(&mut parts, before);
-                    format(&last, inner, &mut parts);
+                    format(last, inner, &mut parts);
                     if last == mark {
                         break;
                     }
@@ -613,14 +613,14 @@ fn add_char(c: char, parts: &mut Vec<Part>) {
 }
 
 /// Puts a format around what it can have inside.
-fn format(mark: &Mark, inner: Vec<Part>, parts: &mut Vec<Part>) {
+fn format(mark: Mark, inner: Vec<Part>, parts: &mut Vec<Part>) {
     let mut line = Vec::new();
     let end = |line: &mut Vec<Inline>, parts: &mut Vec<Part>| {
         let line = take(line);
         match mark {
             _ if line.is_empty() => {}
-            Some(style) => parts.push(Part::Inline(Inline::Styled(*style, line))),
-            None => parts.extend(fixed_width(line).into_iter().map(Part::Inline)),
+            Mark::Style(style) => parts.push(Part::Inline(Inline::Styled(style, line))),
+            Mark::FixedWidth => parts.extend(fixed_width(line).into_iter().map(Part::Inline)),
         }
     };
     for part in inner {
