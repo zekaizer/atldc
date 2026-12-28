@@ -1230,7 +1230,7 @@ impl Writer<'_, '_> {
         let lines = [("line-through", Style::Deleted), ("underline", Style::Underlined)];
         let lines = lines.into_iter().filter(|(line, _)| decoration.split_whitespace().any(|word| word == *line));
         let marked = self.is_marked(element).then_some(Style::Marked);
-        element.style().into_iter().chain(lines.map(|(_, style)| style)).chain(marked).collect()
+        Style::of_tag(&element.name).into_iter().chain(lines.map(|(_, style)| style)).chain(marked).collect()
     }
 
     fn is_marked(&self, element: &Element) -> bool {
@@ -1309,7 +1309,7 @@ impl Writer<'_, '_> {
             "a" | "abbr" | "bdi" | "big" | "blockquote" | "br" | "caption" | "code" | "dd" | "dl" | "dt" | "font"
             | "hr" | "kbd" | "label" | "li" | "ol" | "pre" | "samp" | "span" | "table" | "td" | "th" | "tr" | "tt"
             | "ul" | "wbr" => {}
-            _ if element.style().is_some() || element.children.iter().any(Node::is_block) => {}
+            _ if Style::of_tag(&element.name).is_some() || element.children.iter().any(Node::is_block) => {}
             name => self.lost.add(&format!("<{name}>")),
         }
     }

@@ -170,6 +170,23 @@ pub enum Style {
     Marked,
 }
 
+impl Style {
+    /// That of an element of HTML, which the storage format has too.
+    pub fn of_tag(name: &str) -> Option<Self> {
+        match name {
+            "strong" | "b" => Some(Style::Strong),
+            "em" | "i" => Some(Style::Emphasis),
+            "del" | "s" | "strike" => Some(Style::Deleted),
+            "u" | "ins" => Some(Style::Underlined),
+            "sub" => Some(Style::Subscript),
+            "sup" => Some(Style::Superscript),
+            "small" => Some(Style::Small),
+            "mark" => Some(Style::Marked),
+            _ => None,
+        }
+    }
+}
+
 /// A macro of Confluence without a body, as `[macro NAME: KEY=VALUE, KEY=VALUE]` shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Macro {

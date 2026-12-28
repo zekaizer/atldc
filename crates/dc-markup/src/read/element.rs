@@ -7,7 +7,7 @@ use quick_xml::XmlVersion;
 use quick_xml::escape::resolve_html5_entity;
 use quick_xml::events::{BytesStart, Event};
 
-use crate::model::{Align, Kind, Macro, Style};
+use crate::model::{Align, Kind, Macro};
 use crate::parse::is_notation;
 
 pub enum Node {
@@ -199,21 +199,6 @@ impl Element {
 
     pub fn has_code(&self) -> bool {
         matches!(self.name.as_str(), "code" | "samp" | "kbd" | "tt")
-    }
-
-    /// That of its tag.
-    pub fn style(&self) -> Option<Style> {
-        match self.name.as_str() {
-            "strong" | "b" => Some(Style::Strong),
-            "em" | "i" => Some(Style::Emphasis),
-            "del" | "s" | "strike" => Some(Style::Deleted),
-            "u" | "ins" => Some(Style::Underlined),
-            "sub" => Some(Style::Subscript),
-            "sup" => Some(Style::Superscript),
-            "small" => Some(Style::Small),
-            "mark" => Some(Style::Marked),
-            _ => None,
-        }
     }
 
     /// How its text is aligned.

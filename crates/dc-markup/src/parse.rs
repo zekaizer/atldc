@@ -977,16 +977,10 @@ impl<'s> Parser<'s> {
     /// Whether this took what is inside. If not, only the tags are lost.
     fn element(&mut self, tag: &Tag, inside: &[Piece<'_>], place: Place, content: &mut Content) -> bool {
         let lost = format!("<{}>", tag.name);
-        let style = match tag.name {
-            "b" | "strong" => Some(Style::Strong),
-            "i" | "em" => Some(Style::Emphasis),
-            "s" | "strike" | "del" => Some(Style::Deleted),
-            "u" | "ins" => Some(Style::Underlined),
-            "sub" => Some(Style::Subscript),
-            "sup" => Some(Style::Superscript),
-            "small" => Some(Style::Small),
-            "mark" => Some(Style::Marked),
-            "code" | "kbd" | "samp" | "tt" => None,
+        let style = Style::of_tag(tag.name);
+        match tag.name {
+            _ if style.is_some() => {}
+            "code" | "kbd" | "samp" | "tt" => {}
             "details" if place != Place::Line => {
                 self.attributes(tag);
                 content.end_line(place);
@@ -1001,7 +995,7 @@ impl<'s> Parser<'s> {
                 self.lost.add(&lost);
                 return false;
             }
-        };
+        }
         content.settle();
         let (blocks, start) = (content.blocks.len(), content.line.len());
         self.read(inside, place, content);
