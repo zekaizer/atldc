@@ -344,7 +344,11 @@ impl<'a> Writer<'a> {
                 }
                 Inline::Macro(shown) => {
                     self.new_macros.push(NewMacro { shown: shown.clone(), before: None });
-                    let tag = format!("ac:structured-macro ac:name=\"{}\"", escape(&shown.name));
+                    let mut tag = format!("ac:structured-macro ac:name=\"{}\"", escape(&shown.name));
+                    // Without it Confluence looks for the parameters of the first version, and shows an error.
+                    if shown.name == "contentbylabel" {
+                        tag += " ac:schema-version=\"3\"";
+                    }
                     if shown.parameters.is_empty() {
                         self.text += &format!("<{tag} />");
                     } else {

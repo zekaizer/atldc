@@ -50,6 +50,8 @@ Measured with Confluence 9.2:
    refusal has all problems at once, with what the server knows and, for a macro with a body, the Markdown that makes it.
    What was there before is not asked for. `preview` does not ask, as in ADR 10.
 6. **What the description calls required is not checked**, nor is whether a number is one.
+7. **`contentbylabel` gets the version of its parameters.** Without one, Confluence takes it for the first version, which
+   had other parameters, and shows an error. All other macros of Confluence 9.2 work without it.
 
 ## Consequences
 

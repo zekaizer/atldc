@@ -726,6 +726,12 @@
     "lost": ""
   },
   {
+    "name": "macro-with-a-version",
+    "markdown": "[macro contentbylabel: cql=label = \"a\"]",
+    "storage": "<p><ac:structured-macro ac:name=\"contentbylabel\" ac:schema-version=\"3\"><ac:parameter ac:name=\"cql\">label = &quot;a&quot;</ac:parameter></ac:structured-macro></p>",
+    "lost": ""
+  },
+  {
     "name": "macro-in-a-link",
     "markdown": "[see [macro toc]](https://a.b) [**[macro status: title=B]**][r]\n\n> [!expand] A [macro status: title=B]\n> c\n\n[r]: https://a.b",
     "storage": "<p><a href=\"https://a.b\">see [macro toc]</a> <a href=\"https://a.b\"><strong>[macro status: title=B]</strong></a></p><ac:structured-macro ac:name=\"expand\"><ac:parameter ac:name=\"title\">A [macro status: title=B]</ac:parameter><ac:rich-text-body><p>c</p></ac:rich-text-body></ac:structured-macro>",
