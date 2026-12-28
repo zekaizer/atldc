@@ -842,6 +842,17 @@ Here
     }
 }
 
+/// The server has pages and comments at the same place.
+#[test]
+fn a_comment_does_not_pass_for_a_page() {
+    for command in [&["show"][..], &["show", "--version", "3"], &["history"], &["attachments"], &["comments"]] {
+        let server = Server::start(|path, _| commented(path));
+        let out = run("no-page", &lab(&server), &[&["read", "page"], command, &["778"]].concat());
+        failed(&out, 4, &["778 is no page; its type is comment"]);
+        assert_eq!(server.lines().len(), 1);
+    }
+}
+
 #[test]
 fn one_comment_of_an_issue_is_shown() {
     let server = Server::start(|path, _| match path {

@@ -45,7 +45,7 @@ pub fn search_text(client: &Client<'_>, found: &Value, limit: u32) -> String {
 }
 
 pub fn show(client: &Client<'_>, page: &Page) -> Result<Value, Failure> {
-    find(client, page, "body.storage,version,space,ancestors,metadata.labels,children.attachment")
+    find_page(client, page, "body.storage,version,space,ancestors,metadata.labels,children.attachment")
 }
 
 /// The page as it was at the version `number`. An old one has the status `historical`. It comes without a parent, labels
@@ -70,7 +70,8 @@ pub fn old_version(client: &Client<'_>, id: &str, number: u32) -> Result<Value, 
     })
 }
 
-fn find(client: &Client<'_>, page: &Page, expand: &str) -> Result<Value, Failure> {
+/// The page or blog post. Refuses anything else: a comment has an id too.
+pub fn find_page(client: &Client<'_>, page: &Page, expand: &str) -> Result<Value, Failure> {
     let expand = ("expand", expand);
     let refused = |failure: Failure| {
         if failure.status != Some(403) {
@@ -84,16 +85,21 @@ fn find(client: &Client<'_>, page: &Page, expand: &str) -> Result<Value, Failure
             "the server refuses the page to the REST API, which does not mean that it is missing; a browser may show it at {url}"
         ))
     };
-    match page {
-        Page::Id(id) => client.get(&["rest", "api", "content", id], &[expand], "id").map_err(refused),
+    let found = match page {
+        Page::Id(id) => client.get(&["rest", "api", "content", id], &[expand], "id").map_err(refused)?,
         Page::Titled { space, title } => {
             let query = [("spaceKey", space.as_str()), ("title", title), expand];
             let mut found = client.get(&["rest", "api", "content"], &query, "results").map_err(refused)?;
             let first = found["results"].get_mut(0).map(Value::take);
             let message = format!("no page {title:?} in space {space} on server {}", client.server);
-            first.ok_or_else(|| Failure::new(Failure::NOT_FOUND, message))
+            first.ok_or_else(|| Failure::new(Failure::NOT_FOUND, message))?
         }
+    };
+    let (id, kind) = (text(&found["id"]), text(&found["type"]));
+    if !["page", "blogpost"].contains(&kind.as_str()) {
+        return Err(Failure::new(Failure::NOT_FOUND, format!("{id} is no page; its type is {kind}")));
     }
+    Ok(found)
 }
 
 /// What a request for a comment is to expand.
@@ -102,21 +108,21 @@ const COMMENT: &str =
 
 /// The page, without its body, and all its comments with the replies.
 pub fn comments(client: &Client<'_>, page: &Page) -> Result<(Value, Vec<Value>), Failure> {
-    let page = find(client, page, "space")?;
+    let page = find_page(client, page, "space")?;
     let comments = all_comments(client, &text(&page["id"]), COMMENT)?;
     Ok((page, comments))
 }
 
 /// The page, without its body, and all that is attached to it.
 pub fn attachments(client: &Client<'_>, page: &Page) -> Result<(Value, Vec<Value>), Failure> {
-    let page = find(client, page, "space")?;
+    let page = find_page(client, page, "space")?;
     let attached = all_attachments(client, &text(&page["id"]))?;
     Ok((page, attached))
 }
 
 /// The page, without its body, and all its versions, the newest first.
 pub fn history(client: &Client<'_>, page: &Page) -> Result<(Value, Vec<Value>), Failure> {
-    let page = find(client, page, "space")?;
+    let page = find_page(client, page, "space")?;
     let versions = versions(client, &text(&page["id"]))?;
     Ok((page, versions))
 }
@@ -490,7 +496,7 @@ pub fn page_link(client: &Client<'_>, id: &str) -> Url {
 pub fn page_id(client: Option<&Client<'_>>, page: &Page) -> Result<String, Failure> {
     match (page, client) {
         (Page::Id(id), _) => Ok(id.clone()),
-        (Page::Titled { .. }, Some(client)) => Ok(text(&find(client, page, "space")?["id"])),
+        (Page::Titled { .. }, Some(client)) => Ok(text(&find_page(client, page, "space")?["id"])),
         (Page::Titled { space, title }, None) => {
             Ok(format!("(write looks up the id of page {title:?} in space {space})"))
         }
@@ -500,7 +506,7 @@ pub fn page_id(client: Option<&Client<'_>>, page: &Page) -> Result<String, Failu
 /// As `page_id`, for the parent of a new page in `space`.
 pub fn parent_id(client: Option<&Client<'_>>, page: &Page, space: &str) -> Result<String, Failure> {
     let Some(client) = client else { return page_id(None, page) };
-    let found = find(client, page, "space")?;
+    let found = find_page(client, page, "space")?;
     refuse_other_space(&found, space)?;
     Ok(text(&found["id"]))
 }
@@ -531,16 +537,6 @@ pub fn comment(base: &Url, page: &str, answered: Option<&Value>, body: &str) -> 
         comment["ancestors"] = json!([{"id": answered["id"]}]);
     }
     Request::post(below(base, &["rest", "api", "content"]), comment)
-}
-
-/// As `find`, but for a page or a blog post only: a comment has an id too.
-pub fn find_page(client: &Client<'_>, page: &Page, expand: &str) -> Result<Value, Failure> {
-    let found = find(client, page, expand)?;
-    let (id, kind) = (text(&found["id"]), text(&found["type"]));
-    if !["page", "blogpost"].contains(&kind.as_str()) {
-        return Err(Failure::new(Failure::NOT_FOUND, format!("{id} is no page; its type is {kind}")));
-    }
-    Ok(found)
 }
 
 /// What a change calls the page.
@@ -602,7 +598,7 @@ pub fn contents(client: &Client<'_>, content: &Value) -> Result<Contents, Failur
     let comments = all_comments(client, page, "body.storage")?;
     let mut texts: Vec<_> = comments.iter().map(|comment| stored(comment).to_owned()).collect();
     texts.push(if content["type"] == "comment" {
-        stored(&find(client, &Page::Id(page.to_owned()), "body.storage")?).to_owned()
+        stored(&find_page(client, &Page::Id(page.to_owned()), "body.storage")?).to_owned()
     } else {
         stored(content).to_owned()
     });
