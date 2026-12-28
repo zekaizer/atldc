@@ -8,7 +8,7 @@ use serde_json::{Map, Value, json};
 use url::Url;
 
 use crate::cli::{Change, ChangeIssue, ChangePage};
-use crate::http::{Client, Failure, Post};
+use crate::http::{Client, Failure, Method, Request};
 use crate::parts::Output;
 use crate::servers::Selected;
 use crate::{confluence, jira, mermaid};
@@ -122,16 +122,16 @@ fn read_fields(file: &Path) -> Result<Map<String, Value>, Failure> {
     }
 }
 
-fn create(client: &Client<'_>, post: &Post) -> Result<Value, Failure> {
+fn create(client: &Client<'_>, post: &Request) -> Result<Value, Failure> {
     let note = "it may have been created all the same, so check the server before you send it again";
-    client.post(post).map_err(|failure| failure.if_unsure(note))
+    client.send(post).map_err(|failure| failure.if_unsure(note))
 }
 
 /// Publishes the page once it has its images, so that nobody sees it without them. With collaborative editing off,
 /// Confluence takes the draft and its images, but answers 404 when it is to publish them. The page then comes first.
-fn create_page(client: &Client<'_>, post: &Post, images: &[Image]) -> Result<Value, Failure> {
+fn create_page(client: &Client<'_>, post: &Request, images: &[Image]) -> Result<Value, Failure> {
     let note = "a draft of the page may have been created all the same, so look for it before you send it again";
-    let draft = client.post(&confluence::draft(post)).map_err(|failure| failure.if_unsure(note))?;
+    let draft = client.send(&confluence::draft(post)).map_err(|failure| failure.if_unsure(note))?;
     let id = draft["id"].as_str().unwrap_or("-");
     let left = format!(
         "the page is not published: finish or delete its draft {id} before you send it again, as that makes another"
@@ -140,9 +140,9 @@ fn create_page(client: &Client<'_>, post: &Post, images: &[Image]) -> Result<Val
     attach(client, &attachments, images).map_err(|failure| failure.and(&left))?;
     let url = confluence::of_draft(confluence::page_url(client.base, id));
     let unsure = format!("page {id} may have been published all the same, so check it before you send it again");
-    match client.put(&url, &confluence::published(post)) {
+    match client.send(&confluence::publish(post, url.clone())) {
         Err(failure) if failure.status == Some(404) => {
-            client.delete(&url).map_err(|failure| failure.and(&left))?;
+            client.send(&Request::delete(url)).map_err(|failure| failure.and(&left))?;
             create_then_attach(client, post, images, "page", "id", confluence::attachments_url)
         }
         answer => answer.map_err(|failure| {
@@ -156,7 +156,7 @@ fn create_page(client: &Client<'_>, post: &Post, images: &[Image]) -> Result<Val
 /// for the images of what has this name.
 fn create_then_attach(
     client: &Client<'_>,
-    post: &Post,
+    post: &Request,
     images: &[Image],
     kind: &str,
     field: &str,
@@ -174,7 +174,12 @@ fn create_then_attach(
 }
 
 /// `missing` are the images of the comment that are not at `attachments` yet.
-fn create_comment(client: &Client<'_>, post: &Post, attachments: &Url, missing: &[&Image]) -> Result<Value, Failure> {
+fn create_comment(
+    client: &Client<'_>,
+    post: &Request,
+    attachments: &Url,
+    missing: &[&Image],
+) -> Result<Value, Failure> {
     let note = "the comment was not created; to send it again is safe, as images that are attached are skipped";
     attach(client, attachments, missing).map_err(|failure| failure.and(note))?;
     create(client, post).map_err(|failure| match failure.unsure {
@@ -220,7 +225,7 @@ impl Printer<'_> {
     /// `about` is the text of a preview, `send` sends `post` with the images, and `made` gives the text for its answer.
     fn finish(
         &self,
-        post: &Post,
+        post: &Request,
         lost: &Lost,
         images: &[Image],
         about: &str,
@@ -232,7 +237,12 @@ impl Printer<'_> {
         let answer = self.client.map(send).transpose()?;
         let text = match (answer, self.json) {
             (None, true) => {
-                let request = json!({"method": "POST", "url": post.url, "body": post.body});
+                let method = match post.method {
+                    Method::Post => "POST",
+                    Method::Put => "PUT",
+                    Method::Delete => "DELETE",
+                };
+                let request = json!({"method": method, "url": post.url, "body": post.body});
                 let images = images.iter().map(|image| match image.media_type {
                     "image/svg+xml" => json!({"name": image.name, "content": String::from_utf8_lossy(&image.content)}),
                     _ => json!({"name": image.name, "bytes": image.content.len()}),

@@ -57,10 +57,33 @@ impl Failure {
     }
 }
 
-/// A POST with a JSON body, as `write` sends it and `preview` shows it.
-pub struct Post {
+#[derive(Clone, Copy)]
+pub enum Method {
+    Post,
+    Put,
+    Delete,
+}
+
+/// A change, as `write` sends it and `preview` shows it.
+pub struct Request {
+    pub method: Method,
     pub url: Url,
+    /// Null for a DELETE, which has none.
     pub body: Value,
+}
+
+impl Request {
+    pub fn post(url: Url, body: Value) -> Self {
+        Self { method: Method::Post, url, body }
+    }
+
+    pub fn put(url: Url, body: Value) -> Self {
+        Self { method: Method::Put, url, body }
+    }
+
+    pub fn delete(url: Url) -> Self {
+        Self { method: Method::Delete, url, body: Value::Null }
+    }
 }
 
 /// Talks to one product on one server, with the token of that pair.
@@ -111,7 +134,7 @@ impl<'a> Client<'a> {
         if !query.is_empty() {
             url.query_pairs_mut().extend_pairs(query);
         }
-        self.named(self.ask(|| self.send(&url))?, name)
+        self.named(self.ask(|| self.fetch(&url))?, name)
     }
 
     /// All of a list that the server gives in parts, each with some of it in `name`.
@@ -183,26 +206,17 @@ impl<'a> Client<'a> {
         self.answer(response)
     }
 
-    /// Creates what `post` has.
-    pub fn post(&self, post: &Post) -> Result<Value, Failure> {
-        self.change(
-            || self.agent.post(post.url.as_str()).content_type("application/json"),
-            post.body.to_string().as_bytes(),
-            has_id,
-        )
-    }
-
-    pub fn put(&self, url: &Url, body: &Value) -> Result<Value, Failure> {
-        self.change(
-            || self.agent.put(url.as_str()).content_type("application/json"),
-            body.to_string().as_bytes(),
-            has_id,
-        )
-    }
-
-    pub fn delete(&self, url: &Url) -> Result<(), Failure> {
-        let response = self.send_change(|| self.signed(self.agent.delete(url.as_str())).call())?;
-        self.content(response).map(drop)
+    /// Makes the change. The answer is null if the server has nothing to say about it.
+    pub fn send(&self, request: &Request) -> Result<Value, Failure> {
+        let (url, body) = (request.url.as_str(), request.body.to_string());
+        let with_body = |request: RequestBuilder<WithBody>| {
+            self.signed(request.content_type("application/json")).send(body.as_bytes())
+        };
+        match request.method {
+            Method::Post => self.change(|| with_body(self.agent.post(url)), has_id),
+            Method::Put => self.change(|| with_body(self.agent.put(url)), |made| made.is_null() || has_id(made)),
+            Method::Delete => self.change(|| self.signed(self.agent.delete(url)).call(), Value::is_null),
+        }
     }
 
     /// Attaches `image` to what has its attachments at `url`.
@@ -215,25 +229,26 @@ impl<'a> Client<'a> {
         let request = || {
             // Without this header the servers take the request for one that a web page forged.
             let request = while_it_moves(self.agent.post(url.as_str())).header("X-Atlassian-Token", "no-check");
-            request.content_type(format!("multipart/form-data; boundary={boundary}"))
+            self.signed(request.content_type(format!("multipart/form-data; boundary={boundary}"))).send(&body)
         };
         // Jira gives a list, and Confluence one in `results`.
-        self.change(request, &body, |made| made.is_array() || made["results"].is_array())
+        self.change(request, |made| made.is_array() || made["results"].is_array())
     }
 
-    /// `names` says if an answer names what was made.
+    /// `names` says if an answer, which is null if it is empty, names what was changed.
     fn change(
         &self,
-        request: impl Fn() -> RequestBuilder<WithBody>,
-        body: &[u8],
+        send: impl Fn() -> Result<Response<Body>, ureq::Error>,
         names: fn(&Value) -> bool,
     ) -> Result<Value, Failure> {
-        let response = self.send_change(|| self.signed(request()).send(body))?;
+        let response = self.send_change(send)?;
+        let status = response.status().as_u16();
         // A 5xx can come from a proxy that did not wait for the server, or from a step after the change.
-        let unsure = matches!(response.status().as_u16(), 200..300 | 500..);
-        let made = self.answer(response).map_err(|failure| Failure { unsure, ..failure })?;
+        let unsure = matches!(status, 200..300 | 500..);
+        let made = if status == 204 { Ok(Value::Null) } else { self.answer(response) };
+        let made = made.map_err(|failure| Failure { unsure, ..failure })?;
         if !names(&made) {
-            let message = format!("the answer of server {} does not name what was created", self.server);
+            let message = format!("the answer of server {} does not name what was changed", self.server);
             return Err(Failure { unsure: true, ..Failure::new(Failure::OTHER, message) });
         }
         Ok(made)
@@ -243,7 +258,7 @@ impl<'a> Client<'a> {
     /// asked after a change, as a failure would then hide that it worked.
     fn send_change(&self, send: impl Fn() -> Result<Response<Body>, ureq::Error>) -> Result<Response<Body>, Failure> {
         if !self.known.get() {
-            self.ask(|| self.send(&self.me()))?;
+            self.ask(|| self.fetch(&self.me()))?;
             self.known.set(true);
         }
         self.patiently(|| {
@@ -277,7 +292,7 @@ impl<'a> Client<'a> {
         }
     }
 
-    fn send(&self, url: &Url) -> Result<Response<Body>, Failure> {
+    fn fetch(&self, url: &Url) -> Result<Response<Body>, Failure> {
         self.signed(self.agent.get(url.as_str())).call().map_err(|e| self.unreachable(&e))
     }
 
@@ -304,7 +319,7 @@ impl<'a> Client<'a> {
         if header(response, "X-AUSERNAME").is_some_and(|user| user != "anonymous") {
             return Ok(true);
         }
-        let me = self.patiently(|| self.send(&self.me()))?;
+        let me = self.patiently(|| self.fetch(&self.me()))?;
         let user = match me.status().as_u16() {
             401 | 403 => return Ok(false),
             404 => Value::Null,

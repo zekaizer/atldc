@@ -6,7 +6,7 @@ use percent_encoding::percent_decode_str;
 use serde_json::{Value, json};
 use url::Url;
 
-use crate::http::{Client, Failure, Post, below};
+use crate::http::{Client, Failure, Request, below};
 use crate::jira::{one_line, quote};
 use crate::parts::Long;
 use crate::save;
@@ -286,17 +286,17 @@ pub fn parent_id(client: Option<&Client<'_>>, page: &Page, space: &str) -> Resul
     Ok(id)
 }
 
-pub fn create(base: &Url, space: &str, title: &str, parent: Option<&str>, body: &str) -> Post {
+pub fn create(base: &Url, space: &str, title: &str, parent: Option<&str>, body: &str) -> Request {
     let mut page = json!({"type": "page", "title": title, "space": {"key": space}, "body": storage(body)});
     if let Some(id) = parent {
         page["ancestors"] = json!([{"id": id}]);
     }
-    Post { url: below(base, &["rest", "api", "content"]), body: page }
+    Request::post(below(base, &["rest", "api", "content"]), page)
 }
 
-pub fn comment(base: &Url, page: &str, body: &str) -> Post {
+pub fn comment(base: &Url, page: &str, body: &str) -> Request {
     let comment = json!({"type": "comment", "container": {"id": page, "type": "page"}, "body": storage(body)});
-    Post { url: below(base, &["rest", "api", "content"]), body: comment }
+    Request::post(below(base, &["rest", "api", "content"]), comment)
 }
 
 /// Refuses if the server lacks one of the macros in `used`. It would take a body with it all the same and show a
@@ -334,19 +334,20 @@ pub fn refuse_taken(client: &Client<'_>, space: &str, title: &str) -> Result<(),
 }
 
 /// The page of `post` as a draft, which only its author sees.
-pub fn draft(post: &Post) -> Post {
+pub fn draft(post: &Request) -> Request {
     let mut page = post.body.clone();
     page["status"] = json!("draft");
-    Post { url: post.url.clone(), body: page }
+    Request::post(post.url.clone(), page)
 }
 
-/// What a PUT to the draft publishes. Without a parent here, the page keeps the one of the draft.
-pub fn published(post: &Post) -> Value {
+/// Publishes the page of `post` in place of its draft at `url`. Without a parent here, the page keeps the one of the draft.
+pub fn publish(post: &Request, url: Url) -> Request {
     let page = &post.body;
-    json!({
+    let published = json!({
         "type": page["type"], "title": page["title"], "space": page["space"], "body": page["body"],
         "status": "current", "version": {"number": 1}
-    })
+    });
+    Request::put(url, published)
 }
 
 pub fn page_url(base: &Url, id: &str) -> Url {

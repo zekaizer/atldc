@@ -4,7 +4,7 @@ use dc_markup::{Image, wiki_to_markdown};
 use serde_json::{Map, Value, json};
 use url::Url;
 
-use crate::http::{Client, Failure, Post, below};
+use crate::http::{Client, Failure, Request, below};
 use crate::parts::Long;
 use crate::save;
 
@@ -345,7 +345,7 @@ pub fn create(
     title: &str,
     description: Option<&str>,
     mut fields: Map<String, Value>,
-) -> Post {
+) -> Request {
     fields.extend([
         ("project".to_owned(), json!({"key": project})),
         ("issuetype".to_owned(), json!({"name": kind})),
@@ -354,11 +354,11 @@ pub fn create(
     if let Some(description) = description {
         fields.insert("description".to_owned(), json!(description));
     }
-    Post { url: below(base, &["rest", "api", "2", "issue"]), body: json!({"fields": fields}) }
+    Request::post(below(base, &["rest", "api", "2", "issue"]), json!({"fields": fields}))
 }
 
-pub fn comment(base: &Url, key: &str, body: &str) -> Post {
-    Post { url: below(base, &["rest", "api", "2", "issue", key, "comment"]), body: json!({"body": body}) }
+pub fn comment(base: &Url, key: &str, body: &str) -> Request {
+    Request::post(below(base, &["rest", "api", "2", "issue", key, "comment"]), json!({"body": body}))
 }
 
 pub fn attachments_url(base: &Url, key: &str) -> Url {
