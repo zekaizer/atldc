@@ -361,14 +361,16 @@ pub fn update(base: &Url, old: &Value, body: &str) -> Request {
     Request::put(url_of(base, old), new)
 }
 
-/// What is attached to the page, and its body and those of its comments, but the one of `without` that is about to change.
-pub fn contents(client: &Client<'_>, page: &str, without: Option<&str>) -> Result<Contents, Failure> {
+/// What is attached to the page that `content` is or is a comment on, and its body and those of its comments.
+pub fn contents(client: &Client<'_>, content: &Value) -> Result<Contents, Failure> {
+    let page = page_of(content);
     let mut all = all_comments(client, page, "body.storage")?;
-    if without != Some(page) {
-        all.push(find(client, &Page::Id(page.to_owned()), "body.storage")?);
-    }
-    let texts = all.iter().filter(|content| content["id"].as_str() != without).map(stored);
-    let texts = texts.collect::<Vec<_>>().join("\n");
+    all.push(if content["type"] == "comment" {
+        find(client, &Page::Id(page.to_owned()), "body.storage")?
+    } else {
+        content.clone()
+    });
+    let texts = all.iter().map(|content| stored(content).to_owned()).collect();
     let path = ["rest", "api", "content", page, "child", "attachment"];
     let attached = client.all(&path, &[("limit", "100")], "results")?;
     let attachment = |attachment: &Value| {

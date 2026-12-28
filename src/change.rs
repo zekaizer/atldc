@@ -49,26 +49,32 @@ pub struct Attachment {
 #[derive(Default)]
 pub struct Contents {
     pub attachments: Vec<Attachment>,
-    /// One after the other, in the format of the server or in JSON. Neither changes the name of an image of atldc.
-    pub texts: String,
+    /// In the format of the server or in JSON. Neither changes the name of an image of atldc.
+    pub texts: Vec<String>,
 }
 
 impl Contents {
     /// The images that atldc attached and that no text has.
     fn unused(self) -> Vec<Attachment> {
         let is_own = |name: &str| own_images(name).contains(name);
-        self.attachments.into_iter().filter(|a| is_own(&a.name) && !self.texts.contains(&a.name)).collect()
+        let is_shown = |name: &str| self.texts.iter().any(|text| text.contains(name));
+        self.attachments.into_iter().filter(|a| is_own(&a.name) && !is_shown(&a.name)).collect()
     }
 }
 
-/// The names of the images that nothing shows any more once `new` is in the place of `old`. `contents` gives what else is
-/// there, and is asked only if there can be such an image.
+/// The names of the images that nothing shows any more once `new` is in the place of `old`. `contents` gives what is
+/// there now, and is asked only if there can be such an image.
 fn unshown(old: &str, new: &str, contents: impl Fn() -> Result<Contents, Failure>) -> Result<Vec<String>, Failure> {
     let gone: Vec<_> = own_images(old).into_iter().filter(|name| !new.contains(name)).collect();
     if gone.is_empty() {
         return Ok(Vec::new());
     }
-    let unused = contents()?.unused();
+    let mut contents = contents()?;
+    // A text that somebody has just changed is not `old` any more, and what it shows stays.
+    if let Some(at) = contents.texts.iter().position(|text| text == old) {
+        contents.texts.swap_remove(at);
+    }
+    let unused = contents.unused();
     Ok(gone.into_iter().filter(|name| unused.iter().any(|image| image.name == *name)).collect())
 }
 
@@ -89,10 +95,21 @@ pub fn run<'a>(
     let printer = Printer { server, client, json };
     let to_storage: Convert<'_> =
         &|markdown, file, draw| markdown_to_storage(markdown, file, draw, server.confluence_macros);
-    // Of a page or a comment on one.
+    // The description of an issue or a comment on it.
+    let replace_text = |key: &str, (found, old): &(Value, Old), replace: &Replace, request: &Request, body: &Body| {
+        printer.replace(
+            old,
+            replace,
+            request,
+            body,
+            || jira::contents(base, found),
+            |client| attach_missing(client, &jira::attachments_url(base, key), &jira::missing(found, &body.images)),
+        )
+    };
+    // A page or a comment on it.
     let replace_content = |(found, old): &(Value, Old), replace: &Replace, body: &Body| {
         let page = confluence::page_of(found);
-        let contents = || confluence::contents(connected()?, page, found["id"].as_str());
+        let contents = || confluence::contents(connected()?, found);
         printer.replace(old, replace, &confluence::update(base, found, &body.text), body, contents, |client| {
             confluence::refuse_unknown(client, server, &body.macros)?;
             let missing = confluence::missing(client, page, &body.images)?;
@@ -126,7 +143,8 @@ pub fn run<'a>(
             let post = jira::comment(base, &key, &body.text);
             let about = format!("New comment\nIssue: {key}\n{}", shown("Body", WIKI, &body));
             let send = |client: &Client<'_>| {
-                let missing = jira::missing(client, &key, &body.images)?;
+                let issue = if body.images.is_empty() { Value::Null } else { jira::with_attachments(client, &key)? };
+                let missing = jira::missing(&issue, &body.images);
                 create_comment(client, &post, &jira::attachments_url(base, &key), &missing)
             };
             let made = |made: &Value| jira::made_comment_text(base, &key, made);
@@ -135,22 +153,14 @@ pub fn run<'a>(
         Change::Issue(ChangeIssue::Update { issue, replace, .. }) => {
             let key = jira::key(issue)?;
             let body = read(&replace.body.body_file, &markdown_to_wiki)?;
-            let (found, old) = jira::old_issue(connected()?, &key)?;
-            let contents = || jira::contents(base, &found, Some(jira::Without::Description));
-            let request = jira::update(base, &key, &body.text);
-            printer.replace(&old, replace, &request, &body, contents, |client| {
-                attach_missing(client, &jira::attachments_url(base, &key), &jira::missing(client, &key, &body.images)?)
-            })
+            let old = jira::old_issue(connected()?, &key)?;
+            replace_text(&key, &old, replace, &jira::update(base, &key, &body.text), &body)
         }
         Change::Issue(ChangeIssue::UpdateComment { issue, comment, replace, .. }) => {
             let key = jira::key(issue)?;
             let body = read(&replace.body.body_file, &markdown_to_wiki)?;
-            let (found, old) = jira::old_comment(connected()?, &key, comment)?;
-            let contents = || jira::contents(base, &found, Some(jira::Without::Comment(comment)));
-            let request = jira::update_comment(base, &key, comment, &body.text);
-            printer.replace(&old, replace, &request, &body, contents, |client| {
-                attach_missing(client, &jira::attachments_url(base, &key), &jira::missing(client, &key, &body.images)?)
-            })
+            let old = jira::old_comment(connected()?, &key, comment)?;
+            replace_text(&key, &old, replace, &jira::update_comment(base, &key, comment, &body.text), &body)
         }
         Change::Issue(ChangeIssue::Delete { issue, body_hash, .. }) => {
             let key = jira::key(issue)?;
@@ -161,13 +171,13 @@ pub fn run<'a>(
         Change::Issue(ChangeIssue::DeleteComment { issue, comment, body_hash, .. }) => {
             let key = jira::key(issue)?;
             let (found, old) = jira::old_comment(connected()?, &key, comment)?;
-            let contents = || jira::contents(base, &found, Some(jira::Without::Comment(comment)));
+            let contents = || jira::contents(base, &found);
             printer.delete(&old, body_hash, jira::comment_url(base, &key, comment), FOR_GOOD, contents)
         }
         Change::Issue(ChangeIssue::DeleteUnusedImages { issue, .. }) => {
             let key = jira::key(issue)?;
             let (found, old) = jira::old_issue(connected()?, &key)?;
-            let unused = jira::contents(base, &found, None)?.unused();
+            let unused = jira::contents(base, &found)?.unused();
             printer.delete_images(&old.name, "Nothing can bring them back.", &unused)
         }
         Change::Page(ChangePage::Create { space, title, parent, body, .. }) => {
@@ -224,14 +234,14 @@ pub fn run<'a>(
         Change::Page(ChangePage::DeleteComment { page, comment, body_hash, .. }) => {
             let page = confluence::page(page, base)?;
             let (found, old) = confluence::old_comment(connected()?, &page, comment, server.confluence_macros)?;
-            let contents = || confluence::contents(connected()?, confluence::page_of(&found), Some(comment));
+            let contents = || confluence::contents(connected()?, &found);
             let effect = format!("{FOR_GOOD} The replies to it stay.");
             printer.delete(&old, body_hash, confluence::url_of(base, &found), &effect, contents)
         }
         Change::Page(ChangePage::DeleteUnusedImages { page, .. }) => {
             let page = confluence::page(page, base)?;
             let (found, old) = confluence::old_page(connected()?, &page, server.confluence_macros)?;
-            let unused = confluence::contents(connected()?, confluence::page_of(&found), None)?.unused();
+            let unused = confluence::contents(connected()?, &found)?.unused();
             let space = found["space"]["key"].as_str().unwrap_or("-");
             let effect = format!(
                 "They go to the trash of space {space}. Old versions of the page and other pages lose them too."

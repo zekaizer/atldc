@@ -473,6 +473,21 @@ fn the_images_that_nothing_shows_any_more_are_named() {
             assert_eq!(serde_json::from_str::<Value>(&out.stdout).expect("JSON")["unshown"], json!([name]));
         }
     }
+    // Another text that is the same shows the image all the same.
+    let (page, issue) =
+        ("<ac:image><ri:attachment ri:filename=\"a-0000000000000001.svg\" /></ac:image>", "!a-0000000000000001.svg!");
+    let same = || Bodies {
+        page,
+        page_comment: page,
+        issue: json!(issue),
+        issue_comment: issue,
+        attached: &[("1", "a-0000000000000001.svg")],
+    };
+    for command in UPDATES {
+        let out = update("unshown", &same().serve(), "write", command, &same().hash(command), &["--allow-loss"]);
+        done(&out);
+        assert!(!out.stdout.contains("no longer shown"), "{}", out.stdout);
+    }
     // What is refused asks for no more than the text.
     let server = drawn().serve();
     failed(&update("unshown", &server, "write", UPDATES[0], &hash("Older"), &[]), 2, &["read it again"]);
@@ -558,6 +573,38 @@ fn an_image_is_unused_only_if_no_text_has_it() {
     });
     failed(&clean("used", &server, "write", UNUSED[1].0, &[]), 1, &["1 of 2 comments", "nothing was changed"]);
     assert_eq!(changes(&server), [""; 0]);
+}
+
+#[test]
+fn nothing_is_asked_for_twice() {
+    let body = file("once", &format!("One\n\n{SVG}\n"));
+    let issue = "GET /rest/api/2/issue/PROJ-1";
+    let page = "GET /rest/api/content/123";
+    let (comments, attached) = (&format!("{page}/child/comment"), &format!("{page}/child/attachment"));
+    let update = |command: &'static [&'static str]| {
+        let hash = drawn().hash(command);
+        (command, vec!["--body-file".to_owned(), body.clone(), "--body-hash".to_owned(), hash])
+    };
+    let delete = |command: &'static [&'static str]| (command, vec!["--body-hash".to_owned(), drawn().hash(command)]);
+    for ((command, more), expected) in [
+        (update(UPDATES[0]), vec![page, comments, attached, attached]),
+        (update(UPDATES[1]), vec!["GET /rest/api/content/778", comments, page, attached, attached]),
+        (update(UPDATES[2]), vec![issue]),
+        (update(UPDATES[3]), vec![issue]),
+        (delete(DELETES[3]), vec![issue]),
+        ((UNUSED[0].0, vec![]), vec![page, comments, attached]),
+        ((UNUSED[1].0, vec![]), vec![issue]),
+    ] {
+        let server = drawn().serve();
+        let more: Vec<_> = more.iter().map(String::as_str).collect();
+        done(&clean("once", &server, "write", command, &[&more[..], &["--allow-loss"][..more.len() / 4]].concat()));
+        let lines = server.lines();
+        let paths =
+            lines.iter().filter(|line| line.starts_with("GET ")).map(|line| line.split('?').next().expect("path"));
+        let paths: Vec<_> =
+            paths.filter(|path| !path.ends_with("/myself") && !path.ends_with("/user/current")).collect();
+        assert_eq!(paths, expected, "{command:?}");
+    }
 }
 
 #[test]

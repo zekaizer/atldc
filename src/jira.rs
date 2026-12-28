@@ -283,7 +283,7 @@ pub fn show_comment(client: &Client<'_>, key: &str, id: &str) -> Result<Value, F
 }
 
 /// The issue `key` with its attachments only.
-fn with_attachments(client: &Client<'_>, key: &str) -> Result<Value, Failure> {
+pub fn with_attachments(client: &Client<'_>, key: &str) -> Result<Value, Failure> {
     client.get(&["rest", "api", "2", "issue", key], &[("fields", "attachment")], "key")
 }
 
@@ -395,8 +395,8 @@ pub fn goes_with(issue: &Value) -> String {
     format!("Comments that go with it: {}, attachments: {}", comments(issue).1, attachments(issue).len())
 }
 
-/// The attachments of the issue and all its texts, but the description or the comment `without` that is about to change.
-pub fn contents(base: &Url, issue: &Value, without: Option<Without<'_>>) -> Result<Contents, Failure> {
+/// The attachments of the issue and all its texts.
+pub fn contents(base: &Url, issue: &Value) -> Result<Contents, Failure> {
     let (shown, total) = comments(issue);
     if (shown.len() as u64) < total {
         let problem = format!("the server gave {} of {total} comments of the issue", shown.len());
@@ -408,24 +408,15 @@ pub fn contents(base: &Url, issue: &Value, without: Option<Without<'_>>) -> Resu
         let url = below(base, &["rest", "api", "2", "attachment", id]);
         Some(Attachment { url, name: attachment["filename"].as_str()?.to_owned() })
     };
-    // Any field can have a text that shows an image.
-    let mut fields = issue["fields"].clone();
-    fields["attachment"].take();
-    match without {
-        Some(Without::Description) => drop(fields["description"].take()),
-        Some(Without::Comment(id)) => {
-            if let Some(comments) = fields["comment"]["comments"].as_array_mut() {
-                comments.retain(|comment| comment["id"] != id);
-            }
-        }
-        None => {}
+    let mut texts: Vec<_> = shown.iter().map(|comment| wiki_of(comment).to_owned()).collect();
+    texts.push(description(issue).to_owned());
+    // Any other field can have a text that shows an image too.
+    let mut others = issue["fields"].clone();
+    for id in ["attachment", "comment", "description"] {
+        others[id].take();
     }
-    Ok(Contents { attachments: attachments(issue).iter().filter_map(attachment).collect(), texts: fields.to_string() })
-}
-
-pub enum Without<'a> {
-    Description,
-    Comment(&'a str),
+    texts.push(others.to_string());
+    Ok(Contents { attachments: attachments(issue).iter().filter_map(attachment).collect(), texts })
 }
 
 pub fn issue_url(base: &Url, key: &str) -> Url {
@@ -438,14 +429,18 @@ pub fn comment_url(base: &Url, key: &str, id: &str) -> Url {
 
 /// The issue, and a comment on it as it is, for a change of that.
 pub fn old_comment(client: &Client<'_>, key: &str, id: &str) -> Result<(Value, Old), Failure> {
-    let (comment, issue) = (show_comment(client, key, id)?, show(client, key)?);
-    let body = wiki_of(&comment);
+    let issue = show(client, key)?;
+    let body = match comments(&issue).0.iter().find(|comment| comment["id"] == id) {
+        Some(comment) => wiki_of(comment).to_owned(),
+        // The issue has all that the user can see, so this answer says what is wrong.
+        None => wiki_of(&show_comment(client, key, id)?).to_owned(),
+    };
     let old = Old {
         name: format!("comment {id} on {key}"),
         url: comment_link(client.base, key, id),
-        body: body.to_owned(),
+        loss: loss(&issue, &body),
+        body,
         format: change::WIKI,
-        loss: loss(&issue, body),
     };
     Ok((issue, old))
 }
@@ -470,13 +465,9 @@ pub fn attachments_url(base: &Url, key: &str) -> Url {
 }
 
 /// The images that the issue does not have. What has the same name has the same content.
-pub fn missing<'a>(client: &Client<'_>, key: &str, images: &'a [Image]) -> Result<Vec<&'a Image>, Failure> {
-    if images.is_empty() {
-        return Ok(Vec::new());
-    }
-    let issue = with_attachments(client, key)?;
-    let has = |image: &Image| attachments(&issue).iter().any(|known| known["filename"] == image.name.as_str());
-    Ok(images.iter().filter(|image| !has(image)).collect())
+pub fn missing<'a>(issue: &Value, images: &'a [Image]) -> Vec<&'a Image> {
+    let has = |image: &Image| attachments(issue).iter().any(|known| known["filename"] == image.name.as_str());
+    images.iter().filter(|image| !has(image)).collect()
 }
 
 /// The new issue and its URL. The answer does not have the title.
