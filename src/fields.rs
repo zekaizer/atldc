@@ -138,7 +138,7 @@ impl Filled {
 pub fn edit(client: &Client<'_>, boards: &Boards, key: &str, entries: &Entries) -> Result<Steps, Failure> {
     let query = [("expand", "names,schema,editmeta")];
     let mut issue = client.get(&["rest", "api", "2", "issue", key], &query, "key")?;
-    let mut fields = issue["editmeta"]["fields"].take();
+    let mut fields = issue["editmeta"]["fields"].clone();
     let watchers = issue["names"][WATCHERS].clone();
     if !watchers.is_null() {
         let schema = json!({"type": "array", "items": "user"});
@@ -419,8 +419,22 @@ impl Form<'_> {
                 let ids = all.iter().map(|(id, _)| *id).collect::<Vec<_>>().join(", ");
                 Err(Failure::refused(format!("several fields have the name {wanted:?}; give the id: {ids}")))
             }
-            _ => Err(Failure::refused(format!("{} takes no field {wanted:?}; it takes: {}", self.place, self.names()))),
+            _ => Err(self.takes_no_field(wanted)),
         }
+    }
+
+    fn takes_no_field(&self, wanted: &str) -> Failure {
+        let (place, names) = (&self.place, self.names());
+        let is_empty = |fields: &Value| fields.as_object().is_some_and(Map::is_empty);
+        Failure::refused(if is_empty(&self.issue["editmeta"]["fields"]) {
+            let reason = "that depends on the rights of the user and on the status of the issue";
+            let only = if names.is_empty() { names } else { format!("; it takes only: {names}") };
+            format!("{place} takes no field {wanted:?}, as this token cannot edit it: {reason}{only}")
+        } else if is_empty(self.fields) {
+            format!("{place} takes no fields")
+        } else {
+            format!("{place} takes no field {wanted:?}; it takes: {names}")
+        })
     }
 
     /// Refuses a field that Jira does not change by REST. A new project or parent is answered with a 204 and changes

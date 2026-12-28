@@ -317,6 +317,26 @@ fn a_value_is_added_or_removed_and_the_others_stay() {
     assert_eq!(sent("add-version", &versions), expected);
 }
 
+/// Jira gives no fields then. The watchers and the sprint have rights of their own.
+#[test]
+fn an_issue_that_cannot_be_edited_says_so() {
+    let server = || server_with(|issue| issue["editmeta"]["fields"] = json!({}));
+    let words = "issue PROJ-1 takes no field \"Summary\", as this token cannot edit it: that depends on the rights of the \
+                 user and on the status of the issue; it takes only: Sprint, Watchers\n";
+    refused_by(&server(), "PROJ-1", "no-edit", &["--set", "Summary=x"], &[words]);
+    let of_server = server();
+    done(&edit("no-edit-but", &of_server, "write", &["--set", "Sprint=7", "--add", "Watchers=lee"]));
+    let lines: Vec<_> = changes_of(&of_server).into_iter().map(|(line, _)| line).collect();
+    assert_eq!(lines, ["POST /rest/agile/1.0/sprint/7/issue", "POST /rest/api/2/issue/PROJ-1/watchers"]);
+
+    let bare = server_with(|issue| {
+        issue["editmeta"]["fields"] = json!({});
+        issue["names"] = json!({"summary": "Summary"});
+        issue["schema"] = json!({});
+    });
+    refused_by(&bare, "PROJ-1", "no-edit-bare", &["--set", "Summary=x"], &["and on the status of the issue\n"]);
+}
+
 /// A text of several lines is Markdown, and the wiki markup of Jira cannot hold all of it.
 #[test]
 fn what_a_text_loses_is_named() {
@@ -772,7 +792,11 @@ fn a_status_that_cannot_be_reached_is_refused_with_those_that_can() {
         (&["Done"], &["Done", "needs", "--set \"Resolution=", "Fixed, Won't Do"]),
         (&["Done", "--set", "Resolution="], &["needs", "Resolution"]),
         (&["Done", "--set", "resolution=x"], &["Resolution", "\"x\"", "Fixed, Won't Do"]),
-        (&["Start", "--set", "Summary=x"], &["the transition Start", "Summary", "takes no field"]),
+        (&["Start", "--set", "Resolution=Fixed"], &["error: the transition Start takes no fields\n"]),
+        (
+            &["Done", "--set", "Summary=x"],
+            &["the transition Done takes no field \"Summary\"; it takes: Priority, Resolution\n"],
+        ),
     ]
     .into_iter()
     .enumerate()

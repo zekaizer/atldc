@@ -124,7 +124,8 @@ Measured with Jira 9.12 and Confluence 7.19 and 9.2:
    Apps make such links too, as Confluence does for a page that mentions the issue. These have an id and a relationship
    that `link-url` cannot give, so atldc says that an app made them, and does not advise to remove one for another title.
 5. **A value that the server does not know is refused with those that it has**: fields, options, statuses, relations and
-   users. There are no commands that only list them.
+   users. There are no commands that only list them. Jira gives no fields at all for an issue that the token cannot edit,
+   and the refusal then says that.
 6. **`page rename`, `page move` and `page label`** change the title, the parent and the labels, and never the body.
    They need no hash, as no text is lost. A title that the space has already and a place that a page cannot have are
    refused before anything is sent, with the reason that the server does not give. A label is shown in small letters, as
