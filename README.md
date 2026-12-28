@@ -138,15 +138,21 @@ it is.
 Confluence and Jira cannot mix checkboxes with other items in one list. atldc splits such a list where the kind
 changes, so that the checkboxes stay checkboxes, and names it as `simplified`.
 
-This lists the versions of a page, and saves an old one. To bring it back, send that file with the hash of the present
-body:
+This lists the versions of a page, and shows an old one:
 
 ```bash
 atldc read page history 123456
 ```
 
 ```bash
-atldc read page show 123456 --version 3 --save old.md
+atldc read page show 123456 --version 3
+```
+
+This brings the body of an old version back as it was, also what Markdown cannot hold. The hash is that of the present
+body, which `read page show` prints without `--version`. The title, the labels and the attachments stay as they are:
+
+```bash
+atldc write page restore 123456 --version 3 --body-hash 32d2e1277b8c18e8 --note "Undo the last change"
 ```
 
 This lists all pages below a page, each with its version and the pages above it, but without their bodies:

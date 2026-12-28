@@ -2,6 +2,7 @@
 //!
 //! Text in, text out: no network, no files, no clock. The same input gives the same output.
 
+mod attached;
 mod blocks;
 mod diagram;
 mod keep;
@@ -24,6 +25,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+pub use attached::attached_names;
 pub use keep::{Changed, Stored, change_storage};
 pub use model::USER_KEY;
 pub use raster::has_image_ending;

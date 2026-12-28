@@ -609,8 +609,8 @@ fn an_old_version_of_a_page_does_not_pass_for_the_present_one() {
 Id: 123
 Space: DEV (Development)
 Version: 3, 2026-12-20T01:00:00.000Z, Lee (lee)
-Not the present version. To bring it back, save it with --save and give the file to page update, with the body hash \
-that read page show prints without --version
+Not the present version. page restore 123 --version 3 brings its body back, with the body hash that read page show \
+prints without --version
 
 Body (Markdown):
 Older [text]({0}/display/DEV/Home)

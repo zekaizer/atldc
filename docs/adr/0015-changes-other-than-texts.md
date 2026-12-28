@@ -146,8 +146,13 @@ Measured with Jira 9.12 and Confluence 7.19 and 9.2:
 8. **`preview` asks the server** and shows each change as `old -> new`. With `--json` these lines are in `changes` beside
    the `requests`, and those of a `write` in `changed` beside the `responses`.
 9. **`read page history` lists the versions of a page, and `read page show --version` shows an old one**, without a hash.
-   No command restores it: its saved text goes back with `page update`, which asks for the hash of the present body as
-   ADR 11 says.
+   **`page restore` brings its body back.** It sends the old body as the server gives it, not from Markdown, so that
+   nothing is lost. The request is that of `page update`, so it needs the hash of the present body, as ADR 11 says, takes
+   a `--note`, and is refused if somebody was faster.
+   - The title stays. The output says so if the old version had another one, and `page rename` changes it.
+   - The output names the attachments that the old body refers to and the page does not have, and the images that nothing
+     shows any more. Neither is a reason to refuse, as the version that is replaced stays in the history.
+   - The present version, and an old one with the same body, are no change.
 10. **`read issue attachments` and `read issue attachment` do for issues what ADR 12 decides for pages.** Several files
     of an issue can have one name. The newest is saved, as Jira shows that one in a text, and the output gives the ids
     of the others. An id can stand in place of the name. What is the name of one file and the id of another is refused,
@@ -197,7 +202,6 @@ Measured with Jira 9.12 and Confluence 7.19 and 9.2:
 - Nothing protects a field that somebody else has changed since it was read, other than a text. Jira keeps the old value
   in the history of the issue, which `read issue history` shows.
 - Fields of apps that want a form of their own cannot be set. atldc says so.
-- An old version that comes back has lost what Markdown cannot hold. `read` names it.
 - Confluence 7.19 and 9.2 list the versions only in the part of the REST API that they call experimental. Another
   release can do without it.
 - Work that is logged by mistake has to be corrected in the browser. The `preview` shows the time and the start.
@@ -222,4 +226,6 @@ Measured with Jira 9.12 and Confluence 7.19 and 9.2:
 - **A command that lists users.** Who is asked for by a part of the name comes with the refusal.
 - **Copying only the attachments that the body names.** A gallery or a diagram of an app would be empty.
 - **Copying the restrictions.** They can shut out those for whom the copy is meant, and atldc cannot change them later.
+- **The request of Confluence that restores a version**, `POST /rest/experimental/content/{id}/version`. It does not take
+  a version number, so it replaces what somebody saves between the check and the request.
 - **Images in the comment of logged work.** Such a comment is a line about the time. A comment on the issue takes them.

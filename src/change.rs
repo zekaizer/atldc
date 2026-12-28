@@ -38,7 +38,7 @@ pub struct Old {
 impl Old {
     /// Refuses if the body is not the one that was read. The refusal keeps the hash of the present one to itself: with it,
     /// the next call could skip the reading.
-    fn check(&self, hash: &str) -> Result<(), Failure> {
+    pub fn check(&self, hash: &str) -> Result<(), Failure> {
         if crate::body_hash(&self.body) == hash {
             return Ok(());
         }
@@ -83,7 +83,7 @@ impl Contents {
 
 /// The names of the images that nothing shows any more once `new` is in the place of `old`. `contents` gives what is
 /// there now, and is asked only if there can be such an image.
-fn unshown(old: &str, new: &str, contents: impl Fn() -> Result<Contents, Failure>) -> Result<Vec<String>, Failure> {
+pub fn unshown(old: &str, new: &str, contents: impl Fn() -> Result<Contents, Failure>) -> Result<Vec<String>, Failure> {
     let gone: Vec<_> = own_images(old).into_iter().filter(|name| !new.contains(name)).collect();
     if gone.is_empty() {
         return Ok(Vec::new());
@@ -384,6 +384,10 @@ pub fn run<'a>(
             let text = read(&replace.body.body_file)?;
             replace_content(confluence::old_comment(connected()?, &page, comment)?, replace, &text, None)
         }
+        Change::Page(ChangePage::Restore { page, version, body_hash, note, .. }) => {
+            let page = confluence::page(page, base)?;
+            printer.steps(&[pages::restore(connected()?, &page, *version, body_hash, note.as_deref())?])
+        }
         Change::Page(ChangePage::Rename { page, title, .. }) => {
             let page = confluence::page(page, base)?;
             printer.steps(&[pages::rename(connected()?, &page, title)?])
@@ -622,7 +626,7 @@ fn shown(what: &str, format: &str, body: &Body) -> String {
     format!("{images}\n{what} ({format}{note}):\n{}\n", body.text)
 }
 
-fn unshown_text(names: &[String]) -> String {
+pub fn unshown_text(names: &[String]) -> String {
     if names.is_empty() {
         return String::new();
     }

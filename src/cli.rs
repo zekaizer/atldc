@@ -40,9 +40,8 @@ Commands:
   atldc read page show <PAGE> [--version <N>]
                                      Version, labels, names of attachments, and body as Markdown. To copy or change a page,
                                      add --save <FILE.md>
-  atldc read page history <PAGE>     All versions, with the date, author and note of each. To bring one back, show it with
-                                     --version <N> --save <FILE.md>, and give that file to page update with the body hash
-                                     of the page as it is now
+  atldc read page history <PAGE>     All versions, with the date, author and note of each. page show --version <N> shows
+                                     one, and page restore brings its body back
   atldc read page attachments <PAGE>
                                      All files that are attached to a page
   atldc read page attachment <PAGE> <NAME> --save <FILE>
@@ -102,6 +101,9 @@ Commands:
                                      replaced: macros, colours, comments and layouts in the others stay. read page
                                      history shows the note
   atldc <preview|write> page update-comment <PAGE> <COMMENT> --body-file <FILE> --body-hash <HASH> [--allow-loss]
+  atldc <preview|write> page restore <PAGE> --version <N> --body-hash <HASH> [--note <TEXT>]
+                                     Bring the body of an old version back, with its macros and layout. HASH is that of
+                                     the present body. The title, the labels and the attachments stay as they are now
   atldc <preview|write> page rename <PAGE> --title <TEXT>
   atldc <preview|write> page move <PAGE> --parent <PAGE> [--allow-loss]
                                      Below another page of the same space. The pages below it move along
@@ -706,6 +708,22 @@ pub enum ChangePage {
         #[command(flatten)]
         common: Common,
     },
+    /// Give a page the body of one of its old versions again
+    Restore {
+        /// Page id or URL
+        page: String,
+        /// The version whose body comes back; read page history lists them
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
+        version: u32,
+        /// The hash that read prints with the present body
+        #[arg(long, value_name = "HASH")]
+        body_hash: String,
+        /// What the change is about, for the history of the page
+        #[arg(long, value_name = "TEXT")]
+        note: Option<String>,
+        #[command(flatten)]
+        common: Common,
+    },
     /// Give a page another title
     Rename {
         /// Page id or URL
@@ -969,6 +987,7 @@ impl Change {
                 ChangePage::Copy { page, common, .. }
                 | ChangePage::Comment { page, common, .. }
                 | ChangePage::Update { page, common, .. }
+                | ChangePage::Restore { page, common, .. }
                 | ChangePage::Rename { page, common, .. }
                 | ChangePage::Move { page, common, .. }
                 | ChangePage::Label { page, common, .. }
@@ -1003,7 +1022,7 @@ mod tests {
     fn help_lists_every_command_with_its_options() {
         let mut all = Vec::new();
         leaves(&Cli::command(), "atldc", &mut all);
-        assert_eq!(all.len(), 75);
+        assert_eq!(all.len(), 77);
         for (path, command) in all {
             let shown = path
                 .replace("atldc preview ", "atldc <preview|write> ")

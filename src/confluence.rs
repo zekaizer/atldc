@@ -119,15 +119,19 @@ pub fn show_version(client: &Client<'_>, page: &Page, number: u32) -> Result<Val
     if present["version"]["number"] == number {
         return Ok(present);
     }
-    let id = text(&present["id"]);
-    let query = [("status", "historical"), ("version", &number.to_string()), ("expand", "body.storage,version")];
-    let mut old = client.get(&["rest", "api", "content", &id], &query, "id").map_err(|failure| {
-        let note = format!("page {id} has no version {number}; read page history lists those that it has");
-        if failure.status == Some(404) { failure.and(&note) } else { failure }
-    })?;
+    let mut old = old_version(client, &text(&present["id"]), number)?;
     // The links in the body need its key.
     old["space"] = present["space"].take();
     Ok(old)
+}
+
+/// The page `id` as it was at the version `number`, which is not the present one.
+pub fn old_version(client: &Client<'_>, id: &str, number: u32) -> Result<Value, Failure> {
+    let query = [("status", "historical"), ("version", &number.to_string()), ("expand", "body.storage,version")];
+    client.get(&["rest", "api", "content", id], &query, "id").map_err(|failure| {
+        let note = format!("page {id} has no version {number}; read page history lists those that it has");
+        if failure.status == Some(404) { failure.and(&note) } else { failure }
+    })
 }
 
 fn find(client: &Client<'_>, page: &Page, expand: &str) -> Result<Value, Failure> {
@@ -521,9 +525,12 @@ fn head(client: &Client<'_>, page: &Value) -> String {
 fn version(content: &Value) -> String {
     let version = &content["version"];
     let hash = if content["status"] == "historical" {
-        "Not the present version. To bring it back, save it with --save and give the file to page update, with the body \
-         hash that read page show prints without --version"
-            .to_owned()
+        format!(
+            "Not the present version. page restore {} --version {} brings its body back, with the body hash that read page \
+             show prints without --version",
+            text(&content["id"]),
+            version["number"]
+        )
     } else {
         format!("Body hash: {}", crate::body_hash(stored(content)))
     };

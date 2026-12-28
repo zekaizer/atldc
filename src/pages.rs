@@ -1,11 +1,12 @@
-//! What a page has besides its body: its title, its place and its labels.
+//! The changes of a page that take no text: its title, its place, its labels, and an old body that comes back.
 
 use std::collections::BTreeSet;
 
+use dc_markup::attached_names;
 use serde_json::{Value, json};
 use url::Url;
 
-use crate::change::Steps;
+use crate::change::{Steps, UNCHANGED, unshown, unshown_text};
 use crate::cli::Labels;
 use crate::confluence::{self, Page, text};
 use crate::http::{Client, Failure, Request, below};
@@ -48,6 +49,60 @@ pub fn rename(client: &Client<'_>, page: &Page, title: &str) -> Result<Steps, Fa
     put.body["title"] = json!(title);
     let change = format!("Title: {} -> {}\n", text(&found["title"]), one_line(title));
     Ok(steps(client, &found, vec![(change, put)]))
+}
+
+/// Gives the page the body of its version `number` again, in place of the one with the hash `hash`. It goes back as the
+/// server gives it, so that nothing of it is lost.
+pub fn restore(
+    client: &Client<'_>,
+    page: &Page,
+    number: u32,
+    hash: &str,
+    note: Option<&str>,
+) -> Result<Steps, Failure> {
+    let (found, old) = confluence::old_page(client, page)?;
+    old.check(hash)?;
+    let present = &found["version"]["number"];
+    if *present == number {
+        return Ok(no_change(client, &found, &format!("whose present version is {number}")));
+    }
+    let id = text(&found["id"]);
+    let version = confluence::old_version(client, &id, number)?;
+    let Some(body) = version["body"]["storage"]["value"].as_str() else {
+        let message = format!("the server gives no body for version {number} of {}; {UNCHANGED}", old.name);
+        return Err(Failure::new(Failure::OTHER, message));
+    };
+    let title = (version["title"] != found["title"])
+        .then(|| format!("version {number} had the title {}", text(&version["title"])));
+    if body == old.body {
+        let title = title.map_or(String::new(), |title| format!("; {title}"));
+        return Ok(no_change(client, &found, &format!("which has the body of version {number} already{title}")));
+    }
+
+    let mut lines =
+        format!("Body: version {present} -> version {number}, {}\n", confluence::modified(&version["version"]));
+    if let Some(note) = note {
+        lines += &format!("Note: {}\n", one_line(note));
+    }
+    if let Some(title) = title {
+        lines += &format!("Title: stays {}; {title}\n", text(&found["title"]));
+    }
+    let mut names = attached_names(body)
+        .map_err(|e| Failure::refused(format!("cannot read version {number} of {}: {e}; {UNCHANGED}", old.name)))?;
+    if !names.is_empty() {
+        // The server finds one by its name in any case.
+        for attachment in confluence::all_attachments(client, &id)? {
+            let title = attachment["title"].as_str().unwrap_or_default().to_lowercase();
+            names.retain(|name| name.to_lowercase() != title);
+        }
+    }
+    if !names.is_empty() {
+        let names: Vec<_> = names.iter().map(|name| one_line(name)).collect();
+        lines += &format!("This body names, but the page does not have: {}\n", names.join(", "));
+    }
+    lines += &unshown_text(&unshown(&old.body, body, || confluence::contents(client, &found))?);
+
+    Ok(steps(client, &found, vec![(lines, confluence::update(client.base, &found, body, note))]))
 }
 
 /// Moves the page, and with it those below, below `parent`. The server answers a place that cannot be with a 500 that
