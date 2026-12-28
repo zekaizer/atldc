@@ -163,6 +163,9 @@ A file that a program could run, such as `build.sh`, is saved with `.bin` added 
 atldc write page comment 123456 --reply-to 778 --body-file answer.md
 ```
 
+`read issue attachments` and `read issue attachment` do the same for an issue. Several of its files can have one name.
+atldc saves the newest of them, or the one whose id you give in place of the name.
+
 This saves the description of an issue, and each comment to a file of its own beside it:
 
 ```bash

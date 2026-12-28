@@ -79,6 +79,16 @@ fn read(command: &Read, client: &Client<'_>, macros: &Macros, json: bool) -> Res
             };
             (found, shown)
         }
+        Read::Issue(ReadIssue::Attachments { issue, parts, .. }) => {
+            let found = jira::attached(client, &jira::key(issue)?)?;
+            let shown = parts::choose(&jira::attachments_text(client, &found), parts.part.as_ref());
+            (json!(jira::by_age(&found)), shown)
+        }
+        Read::Issue(ReadIssue::Attachment { issue, name, save, .. }) => {
+            let key = jira::key(issue)?;
+            save::check_original(save)?;
+            (Value::Null, whole(jira::save_attachment(client, &key, name, save)?))
+        }
         Read::Issue(ReadIssue::Search { query, paging, .. }) => {
             let found = jira::search(client, query, paging.limit)?;
             let shown = whole(jira::search_text(client, &found, paging.limit));

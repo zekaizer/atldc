@@ -351,7 +351,8 @@ fn unknown(name: &str, allowed: &Value, given: &str) -> Failure {
     Failure::refused(format!("{name} has no value {given:?}; {values}"))
 }
 
-fn listed(names: &[String]) -> String {
+/// The names, or the first of them and how many more there are.
+pub fn listed(names: &[String]) -> String {
     let more = names.len().saturating_sub(MOST_NAMES);
     let shown = names[..names.len() - more].join(", ");
     if more == 0 { shown } else { format!("{shown}, and {more} more") }

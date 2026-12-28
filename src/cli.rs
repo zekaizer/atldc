@@ -23,6 +23,11 @@ Commands:
                                      add --save <FILE.md>, and to copy the comments too, also --with-comments
   atldc read issue comment <ISSUE> <COMMENT>
                                      One comment, as Markdown. To copy or change it, add --save <FILE.md>
+  atldc read issue attachments <ISSUE>
+                                     All files that are attached to an issue
+  atldc read issue attachment <ISSUE> <NAME> --save <FILE>
+                                     Write one of them to a new file, as it is. NAME can also be its id. If several have
+                                     the name, it is the newest
   atldc read issue search <JQL>
   atldc read issue fields --project <KEY> --type <TYPE>
                                      The fields that a new issue can have, and which it needs
@@ -178,6 +183,27 @@ pub enum ReadIssue {
         comment: String,
         #[command(flatten)]
         cut: Cut,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// All files that are attached to an issue
+    Attachments {
+        /// Issue key or URL
+        issue: String,
+        #[command(flatten)]
+        parts: Paged,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Write a file that is attached to an issue to a new file, as it is
+    Attachment {
+        /// Issue key or URL
+        issue: String,
+        /// The name of the attachment, or its id
+        name: String,
+        /// The new file
+        #[arg(long, value_name = "FILE", conflicts_with = "json")]
+        save: PathBuf,
         #[command(flatten)]
         common: Common,
     },
@@ -615,9 +641,12 @@ type Parts<'a> = (Product, Option<&'a String>, &'a Common);
 impl Read {
     fn parts(&self) -> Parts<'_> {
         match self {
-            Read::Issue(ReadIssue::Show { issue, common, .. } | ReadIssue::Comment { issue, common, .. }) => {
-                (Product::Jira, Some(issue), common)
-            }
+            Read::Issue(
+                ReadIssue::Show { issue, common, .. }
+                | ReadIssue::Comment { issue, common, .. }
+                | ReadIssue::Attachments { issue, common, .. }
+                | ReadIssue::Attachment { issue, common, .. },
+            ) => (Product::Jira, Some(issue), common),
             Read::Issue(ReadIssue::Search { common, .. } | ReadIssue::Fields { common, .. }) => {
                 (Product::Jira, None, common)
             }
@@ -689,7 +718,7 @@ mod tests {
     fn help_lists_every_command_with_its_options() {
         let mut all = Vec::new();
         leaves(&Cli::command(), "atldc", &mut all);
-        assert_eq!(all.len(), 49);
+        assert_eq!(all.len(), 51);
         for (path, command) in all {
             let shown = path
                 .replace("atldc preview ", "atldc <preview|write> ")

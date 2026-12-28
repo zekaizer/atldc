@@ -5,6 +5,7 @@ use serde_json::{Map, Value, json};
 use url::Url;
 
 use crate::change::{self, Attachment, Contents, Old};
+use crate::fields;
 use crate::http::{Client, Failure, Request, below};
 use crate::parts::Long;
 use crate::save::{self, Text};
@@ -304,6 +305,77 @@ pub fn show_comment(client: &Client<'_>, key: &str, id: &str) -> Result<Value, F
 /// The issue `key` with its attachments only.
 pub fn with_attachments(client: &Client<'_>, key: &str) -> Result<Value, Failure> {
     client.get(&["rest", "api", "2", "issue", key], &[("fields", "attachment")], "key")
+}
+
+/// The issue `key` with its title and its attachments only.
+pub fn attached(client: &Client<'_>, key: &str) -> Result<Value, Failure> {
+    client.get(&["rest", "api", "2", "issue", key], &[("fields", "summary,attachment")], "key")
+}
+
+/// What is attached to the issue, from the oldest to the newest. Jira gives it in no order.
+pub fn by_age(issue: &Value) -> Vec<&Value> {
+    let mut all: Vec<_> = attachments(issue).iter().collect();
+    all.sort_by_key(|attachment| attachment["id"].as_str().and_then(|id| id.parse::<u64>().ok()));
+    all
+}
+
+pub fn attachments_text(client: &Client<'_>, issue: &Value) -> Long {
+    let attached = by_age(issue);
+    let mut out = format!("Attachments: {}\n", attached.len());
+    if !attached.is_empty() {
+        out += "TYPE | BYTES | ID | ADDED | NAME\n";
+    }
+    for attachment in attached {
+        let [kind, id, name] = [&attachment["mimeType"], &attachment["id"], &attachment["filename"]].map(or_dash);
+        out += &format!("{kind} | {} | {id} | {} | {name}\n", attachment["size"], added(attachment));
+    }
+    Long { what: "list of attachments", head: head(client, issue), body: out, markdown: false }
+}
+
+/// When the attachment was made, and by whom.
+fn added(attachment: &Value) -> String {
+    format!("{}, {}", text(&attachment["created"]), or_dash(&attachment["author"]))
+}
+
+/// The newest attachment with the name `wanted`, and the older ones. If there is none, that with the id `wanted`.
+fn named<'a>(issue: &'a Value, wanted: &str) -> Result<(&'a Value, Vec<&'a Value>), Failure> {
+    let all = by_age(issue);
+    let with = |field: &str| all.iter().copied().filter(|one| one[field] == wanted).collect::<Vec<_>>();
+    let mut found = with("filename");
+    let newest = found.pop().or_else(|| with("id").pop());
+    let newest = newest.ok_or_else(|| {
+        let names: Vec<_> =
+            all.iter().map(|one| format!("{} ({})", text(&one["filename"]), text(&one["id"]))).collect();
+        let known = if names.is_empty() { "none".to_owned() } else { fields::listed(&names) };
+        let message = format!("issue {} has no attachment {wanted:?}; it has: {known}", text(&issue["key"]));
+        Failure::new(Failure::NOT_FOUND, message)
+    })?;
+    Ok((newest, found))
+}
+
+/// Writes the attachment `wanted`, which is a name or an id, to `file` as it is.
+pub fn save_attachment(client: &Client<'_>, key: &str, wanted: &str, file: &Path) -> Result<String, Failure> {
+    let issue = attached(client, key)?;
+    let (found, others) = named(&issue, wanted)?;
+    let [name, id] = [&found["filename"], &found["id"]].map(text);
+    let size = found["size"].as_u64().unwrap_or_default();
+    // Jira goes by the id, and refuses a URL with some of the names that an attachment can have.
+    let url = client.url(&["secure", "attachment", &id, "file"]);
+    save::original(file, |write| client.copy(&url, size, write))
+        .map_err(|failure| failure.and(&format!("the attachment {name} was not saved")))?;
+    let (kind, added) = (or_dash(&found["mimeType"]), added(found));
+    let others: Vec<_> = others.iter().map(|other| text(&other["id"])).collect();
+    let note = if others.is_empty() {
+        String::new()
+    } else {
+        format!("Others with this name, by id: {}\n", others.join(", "))
+    };
+    Ok(format!(
+        "Attachment {name} on issue {key} (server {})\n\nId: {id}\nType: {kind}\nAdded: {added}\n{note}\n\
+         File ({size} bytes): saved to {}\n",
+        client.server,
+        file.display()
+    ))
 }
 
 fn comment_head(client: &Client<'_>, key: &str, comment: &Value) -> String {

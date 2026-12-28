@@ -67,10 +67,13 @@ Measured with Jira 9.12 and Confluence 7.19 and 9.2:
 7. **`issue attach` and `page attach` send files as they are.** A page has one file of each name, so another one is
    refused without `--new-version`, which keeps the old one as an earlier version. An issue can have several.
 8. **`preview` asks the server** and shows each change as `old -> new`.
-9. **None of this needs `allow_delete`.** Every one of these changes can be taken back by the same command.
-10. **`read page history` lists the versions of a page, and `read page show --version` shows an old one**, without a hash.
-    No command restores it: its saved text goes back with `page update`, which asks for the hash of the present body as
-    ADR 11 says.
+9. **`read page history` lists the versions of a page, and `read page show --version` shows an old one**, without a hash.
+   No command restores it: its saved text goes back with `page update`, which asks for the hash of the present body as
+   ADR 11 says.
+10. **`read issue attachments` and `read issue attachment` do for issues what ADR 12 decides for pages.** Several files
+    of an issue can have one name. The newest is saved, as Jira shows that one in a text, and the output gives the ids
+    of the others. An id can stand in place of the name.
+11. **None of this needs `allow_delete`.** Every one of these changes can be taken back by the same command.
 
 ## Consequences
 
