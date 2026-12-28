@@ -117,7 +117,8 @@ pub fn change_storage(
     if !users.is_empty() && markdown.contains("[~") {
         let mut keys = users.iter().filter_map(|user| user.strip_prefix(USER_KEY));
         let mut parsed = parse_with(markdown, &|_| None, &|_| None, theme.images, None)?;
-        for (user, _) in mentions(&mut parsed.blocks) {
+        for (label, _) in labels(&mut parsed.blocks) {
+            let Inline::Mention(user) = label else { continue };
             while !user.starts_with(USER_KEY) && !by_name.contains_key(user) {
                 let Some(key) = keys.next() else { break };
                 if let Some(name) = (old.users)(key) {
@@ -128,8 +129,13 @@ pub fn change_storage(
         }
     }
     let with_keys = |mut parsed: Parsed| {
-        let mentions = mentions(&mut parsed.blocks).into_iter().filter(|(_, is_text)| !is_text);
-        mentions.for_each(|(user, _)| by_key(user, &by_name));
+        for (label, is_text) in labels(&mut parsed.blocks) {
+            if let Inline::Mention(user) = label
+                && !is_text
+            {
+                by_key(user, &by_name);
+            }
+        }
         parsed
     };
     if !by_name.is_empty() {
@@ -167,16 +173,26 @@ pub fn change_storage(
     let parse_new = |text: &str| {
         parse_with(text, &|_| None, &|_| None, theme.images, Some(present)).map(|parsed| with_keys(parsed).blocks).ok()
     };
+    // The whole text has only the text of these.
+    let is_text = |shown: &Macro| before.lost.0.contains_key(&format!("macro {}", shown.name));
     // What a body says, what is lost of it, and all its macros.
     let says = |storage: &str| {
         let Outline { converted, lost, macros, .. } = read(storage, &|_| None).ok()?;
+        let macros = all_macros(&lost, &macros);
         let mut text = converted.text;
         // The levels of a list in a cell are spaces, which only an element keeps.
         while text.contains("<br> ") {
             text = text.replace("<br> ", "<br>");
         }
-        let macros = all_macros(&lost, &macros);
-        Some((keys.blocks(&parse_new(&text)?), lost, macros))
+        let mut blocks = parse_new(&text)?;
+        for (label, _) in labels(&mut blocks) {
+            if let Inline::Macro(shown) = label
+                && is_text(shown)
+            {
+                *label = Inline::Text(shown.to_string());
+            }
+        }
+        Some((keys.blocks(&blocks), lost, macros))
     };
     let mut links = HashMap::new();
     if let Some(form) = forms.first().filter(|_| !new.is_empty()) {
@@ -239,13 +255,13 @@ fn by_key(user: &mut String, keys: &HashMap<String, String>) {
     }
 }
 
-/// The users in the mentions of a text, and whether a mention is written as a text with what is there.
-fn mentions(blocks: &mut [Block]) -> Vec<(&mut String, bool)> {
-    type Found<'b> = Vec<(&'b mut String, bool)>;
+/// The mentions and the macros of a text, and whether one is written as a text with what is there.
+fn labels(blocks: &mut [Block]) -> Vec<(&mut Inline, bool)> {
+    type Found<'b> = Vec<(&'b mut Inline, bool)>;
     fn in_line<'b>(line: &'b mut [Inline], is_text: bool, found: &mut Found<'b>) {
         for inline in line {
             match inline {
-                Inline::Mention(user) => found.push((user, is_text)),
+                Inline::Mention(_) | Inline::Macro(_) => found.push((inline, is_text)),
                 Inline::Styled(_, content) | Inline::Link { content, .. } => in_line(content, is_text, found),
                 _ => {}
             }

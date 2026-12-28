@@ -486,6 +486,61 @@ fn a_new_macro_goes_into_its_place() {
     assert_eq!(new, [("[macro status: title=TODO]".to_owned(), true)]);
 }
 
+/// `\\[macro …]` is a text and `[macro …]` a macro, which only the backslash tells.
+#[test]
+fn a_text_like_a_macro_becomes_one_without_its_backslash() {
+    let red = |inside: &str| format!("<p style=\"color: red;\">a {inside} b</p>");
+    let done = "[macro status: colour=Green, title=DONE]";
+    let row = |cell: &str| format!("<table><tbody><tr><td>a</td><td>{cell}</td></tr></tbody></table>");
+    for storage in [
+        format!("<p>{done}</p><p>x</p>"),
+        red(done),
+        format!("<h2>{done}: x</h2>"),
+        format!("<ul><li>{done}</li></ul>"),
+        row(done),
+    ] {
+        let macros = storage.replace(done, STATUS);
+        let [text, notation] = [&format!("\\{done}"), done];
+        check(&storage, [text, notation], &macros, "");
+        check(&macros, [notation, text], &storage, "");
+        let got = change(&storage, &read(&macros)).body;
+        let new: Vec<_> = got.new_macros.iter().map(|new| (new.shown.to_string(), new.before.is_none())).collect();
+        assert_eq!(new, [(done.to_owned(), true)], "{storage}");
+        assert!(change(&macros, &read(&storage)).body.new_macros.is_empty(), "{storage}");
+    }
+    // One of each. A macro that is a line of its own moves.
+    let [text, toc] = ["[macro toc: maxLevel=2]", &new(TOC)];
+    let [was, is] = [(text, TOC), (toc, text)].map(|(a, b)| format!("<p>{a} and {b}</p>"));
+    check(&was, [&format!("\\{text} and {text}"), &format!("{text} and \\{text}")], &is, "");
+    let [was, is] = [(text, TOC), (TOC, text)].map(|(a, b)| format!("<p>{a}</p><p>{b}</p>"));
+    check(&was, [&format!("\\{text}\n\n{text}"), &format!("{text}\n\n\\{text}")], &is, "");
+    // A new item next to it.
+    check(
+        "<ul><li>[macro x]</li></ul>",
+        ["\\[macro x]", "\\[macro x]\n- b"],
+        "<ul><li>[macro x]</li><li>b</li></ul>",
+        "",
+    );
+    // What another macro has that the notation cannot have stays.
+    let kept = "<ac:structured-macro ac:name=\"x\"><ac:parameter ac:name=\"a\">b]</ac:parameter></ac:structured-macro>";
+    let [was, is] = ["[macro x]", "<ac:structured-macro ac:name=\"x\" />"].map(|x| format!("<p>{x}</p><p>{kept}</p>"));
+    check(&was, ["\\[macro x]", "[macro x]"], &is, "");
+    // The value of the new macro is what the notation has, and not what was stored.
+    let one = |value: &str| {
+        format!(
+            "<p>a <ac:structured-macro ac:name=\"x\" ac:macro-id=\"1\"><ac:parameter ac:name=\"a\">{value}</ac:parameter></ac:structured-macro></p>"
+        )
+    };
+    check(&one(" b"), ["\\[macro x: a= b]", "[macro x: a=b]"], &one("b"), "");
+    check(&one("b\nc"), ["\\[macro x: a=b c]", "[macro x: a=b c]"], &one("b c"), "");
+    // One with a body cannot be made by the notation.
+    let details = "<ac:structured-macro ac:name=\"details\"><ac:rich-text-body><p>b</p></ac:rich-text-body></ac:structured-macro>";
+    let storage = format!("<p>[macro details]</p>{details}");
+    let got = change(&storage, &read(&storage).replace("\\[", "["));
+    assert_eq!((got.body.text, got.body.lost.to_string()), (storage, "macro details".to_owned()));
+    assert_eq!(got.lost.to_string(), "");
+}
+
 #[test]
 fn callouts_and_quotes_change_inside() {
     let storage = format!(

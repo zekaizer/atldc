@@ -240,11 +240,14 @@ impl Element {
 
     /// The parameters of a macro in the notation, if that can have all of them.
     fn notation(&self, name: &str) -> Option<Macro> {
-        let text = |(key, parameter): (&str, &Element)| {
-            parameter.elements().next().is_none().then(|| (key.to_owned(), parameter.text()))
-        };
+        let text = |(key, parameter): (&str, &Element)| Some((key.to_owned(), parameter.only_text()?));
         let parameters = self.shown_parameters().map(text).collect::<Option<_>>()?;
         Some(Macro { name: name.to_owned(), parameters }).filter(is_notation)
+    }
+
+    /// `None` is an element with others in it.
+    fn only_text(&self) -> Option<String> {
+        self.elements().next().is_none().then(|| self.text())
     }
 
     /// The key and the element of each. The server drops an empty one without a key when somebody writes the page.
@@ -337,10 +340,20 @@ fn element(tag: &BytesStart<'_>, place: Range<usize>) -> Result<Element, String>
 
 /// Where the parameters of a macro are in its element.
 pub struct MacroPlaces {
-    /// The key of each, which can be empty, all of it, and what is between its tags. `None` is one of one tag.
-    pub parameters: Vec<(String, Range<usize>, Option<Range<usize>>)>,
+    pub parameters: Vec<ParameterPlace>,
     /// Where the first one goes. `None` is a macro of one tag.
     pub start: Option<usize>,
+}
+
+pub struct ParameterPlace {
+    /// Can be empty.
+    pub key: String,
+    /// All of it.
+    pub place: Range<usize>,
+    /// What is between its tags. `None` is one of one tag.
+    pub inside: Option<Range<usize>>,
+    /// `None` is one with elements in it.
+    pub text: Option<String>,
 }
 
 impl MacroPlaces {
@@ -349,8 +362,12 @@ impl MacroPlaces {
         let nodes = parse(element).ok()?;
         let [Node::Element(element)] = &nodes[..] else { return None };
         element.macro_name()?;
-        let of =
-            |(key, parameter): (&str, &Element)| (key.to_owned(), parameter.place.clone(), parameter.inside.clone());
+        let of = |(key, parameter): (&str, &Element)| ParameterPlace {
+            key: key.to_owned(),
+            place: parameter.place.clone(),
+            inside: parameter.inside.clone(),
+            text: parameter.only_text(),
+        };
         Some(MacroPlaces { parameters: element.shown_parameters().map(of).collect(), start: element.start() })
     }
 }

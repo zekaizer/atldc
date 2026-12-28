@@ -9,7 +9,7 @@ use std::slice::from_ref;
 use crate::NewMacro;
 use crate::model::{Inline, Macro, Source, is_name};
 use crate::origin::{Origin, Span};
-use crate::read::MacroPlaces;
+use crate::read::{MacroPlaces, ParameterPlace};
 use crate::storage::{Writer, escape};
 
 /// Two are equal if they say the same.
@@ -87,7 +87,8 @@ impl fmt::Debug for Token<'_> {
                 };
                 let mut parameters: Vec<_> = shown.parameters.iter().map(value).collect();
                 parameters.sort();
-                write!(f, "macro {} {parameters:?}", shown.name)
+                let kind = if shown.inline.is_some() { "macro" } else { "text of macro" };
+                write!(f, "{kind} {} {parameters:?}", shown.name)
             }
         }
     }
@@ -450,7 +451,12 @@ pub fn changes(
     let is_in_item =
         |place: &Range<usize>| start.and_then(|start| storage.get(start..place.start)).is_some_and(is_in_item);
     let mut changes = Vec::new();
-    let mut pairs = with_names(common(&old, &new), &old, &new);
+    // The old text of a macro that the notation cannot have is no `Inline::Macro` either.
+    let is_macro = |i: usize| {
+        let start = found.get(before[i]).and_then(|letter| letter.start);
+        start.is_some_and(|start| storage[start..].starts_with("<ac:"))
+    };
+    let mut pairs = with_names(common(&old, &new), &old, &new, is_macro);
     let mut written = Vec::new();
     for (i, j) in &pairs {
         if let (Token::Macro(was), Token::Macro(is)) = (&old[*i], &new[*j])
@@ -521,14 +527,24 @@ pub fn changes(
     Some(written)
 }
 
-/// `pairs` with those of the macros between them that have the same name.
-fn with_names(pairs: Vec<(usize, usize)>, old: &[Token<'_>], new: &[Token<'_>]) -> Vec<(usize, usize)> {
+/// `pairs` with those of the macros between them that have the same name. `is_macro` is whether an old one is a macro and
+/// no text.
+fn with_names(
+    pairs: Vec<(usize, usize)>,
+    old: &[Token<'_>],
+    new: &[Token<'_>],
+    is_macro: impl Fn(usize) -> bool,
+) -> Vec<(usize, usize)> {
     let mut found = Vec::new();
     let (mut next_old, mut next_new) = (0, 0);
     for (i, j) in pairs.into_iter().chain([(old.len(), new.len())]) {
         for (at, token) in new.iter().enumerate().take(j).skip(next_new) {
             let Token::Macro(is) = token else { continue };
-            let is_same = |at: &usize| matches!(&old[*at], Token::Macro(was) if was.name == is.name);
+            let is_same = |at: &usize| {
+                matches!(&old[*at], Token::Macro(was) if was.name == is.name
+                    && (is.inline.is_some() || was.inline.is_none()))
+                    && is_macro(*at)
+            };
             if let Some(was) = (next_old..i).find(is_same) {
                 found.push((was, at));
                 next_old = was + 1;
@@ -552,8 +568,8 @@ fn parameters(
     writer: &mut Writer<'_>,
 ) -> Option<Vec<(Range<usize>, String)>> {
     let stored = MacroPlaces::of(&storage[place.clone()])?;
-    let is_double = |i: usize| stored.parameters[..i].iter().any(|(key, ..)| *key == stored.parameters[i].0);
-    let is_known = stored.parameters.iter().map(|(key, ..)| key).eq(old.parameters.iter().map(|(key, _)| key));
+    let is_double = |i: usize| stored.parameters[..i].iter().any(|known| known.key == stored.parameters[i].key);
+    let is_known = stored.parameters.iter().map(|known| &known.key).eq(old.parameters.iter().map(|(key, _)| key));
     if !is_known || (0..stored.parameters.len()).any(is_double) {
         return None;
     }
@@ -563,30 +579,33 @@ fn parameters(
     let mut at = stored.start;
     let mut inside = String::new();
     for (key, value) in &new.parameters {
-        let known = stored.parameters.iter().find(|(known, ..)| known == key);
+        let known = stored.parameters.iter().find(|known| known.key == *key);
         let value = &new.tokens[value.clone()];
-        let is_same = |old: &[Token<'_>]| format!("{old:?}") == format!("{value:?}");
-        if !old.value(key).is_some_and(is_same) {
+        let text: String = value.iter().map(Token::text).collect();
+        let is_same = match new.inline {
+            Some(_) => known.is_some_and(|known| known.text.as_ref() == Some(&text)),
+            // The text of a value that the notation cannot have can differ from what is stored.
+            None => old.value(key).is_some_and(|old| format!("{old:?}") == format!("{value:?}")),
+        };
+        if !is_same {
             let is_text = |token: &Token<'_>| matches!(token, Token::Word(_) | Token::Space(_));
             if !value.iter().all(is_text) || known.is_none() && key.is_empty() {
                 return None;
             }
-            let value: String = value.iter().map(Token::text).collect();
-            writer.parameter(key, &value);
+            writer.parameter(key, &text);
             let whole = take(&mut writer.text);
             match (known, at) {
-                (Some((.., Some(place))), _) => changes.push((moved(place), escape(&value))),
-                (Some((_, place, None)), _) => changes.push((moved(place), whole)),
+                (Some(ParameterPlace { inside: Some(place), .. }), _) => changes.push((moved(place), escape(&text))),
+                (Some(ParameterPlace { place, .. }), _) => changes.push((moved(place), whole)),
                 (None, Some(at)) => changes.push((moved(&(at..at)), whole)),
                 (None, None) => inside += &whole,
             }
-            changed.push((key.clone(), value));
+            changed.push((key.clone(), text));
         }
-        at = known.map_or(at, |(_, place, _)| Some(place.end));
+        at = known.map_or(at, |known| Some(known.place.end));
     }
-    let is_gone = |key: &str| new.value(key).is_none();
-    let gone = stored.parameters.iter().filter(|(key, ..)| is_gone(key));
-    changes.extend(gone.map(|(_, place, _)| (moved(place), String::new())));
+    let gone = stored.parameters.iter().filter(|known| new.value(&known.key).is_none());
+    changes.extend(gone.map(|known| (moved(&known.place), String::new())));
     if !inside.is_empty() {
         let tag = storage[place.clone()].strip_suffix("/>")?.trim_end();
         let name = tag[1..].split_whitespace().next()?;
@@ -595,7 +614,7 @@ fn parameters(
     // One without a key is of a macro that the notation cannot have.
     changed.retain(|(key, _)| !key.is_empty());
     if !changed.is_empty() {
-        let before = stored.parameters.iter().map(|(key, ..)| key.clone()).collect();
+        let before = stored.parameters.into_iter().map(|known| known.key).collect();
         let shown = Macro { name: new.name.clone(), parameters: changed };
         writer.new_macros.push(NewMacro { shown, before: Some(before) });
     }

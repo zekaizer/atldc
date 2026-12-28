@@ -25,6 +25,8 @@ enum Edit {
     Move,
     Word,
     Shorten,
+    /// Takes the backslash of a bracket out, or puts one there.
+    Escape,
     Insert(Markdown),
 }
 
@@ -45,6 +47,8 @@ fn edited(markdown: &str, edits: &[(u8, Edit)]) -> String {
                 let end = lines[at].rfind(' ').unwrap_or(lines[at].len());
                 lines[at].truncate(end);
             }
+            Edit::Escape if lines[at].contains("\\[") => lines[at] = lines[at].replacen("\\[", "[", 1),
+            Edit::Escape => lines[at] = lines[at].replacen('[', "\\[", 1),
             Edit::Insert(Markdown(text)) => lines.insert(at, format!("\n{text}\n")),
         }
     }
