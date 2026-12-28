@@ -6,7 +6,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::mem;
 
-use crate::model::{Block, Cell, Inline, Kind, Source, Style, Target, is_user, lines, plain, tasks};
+use crate::model::{Block, Cell, Inline, Kind, Source, Style, Target, Task, is_user, lines, plain, tasks};
 use crate::parse::parse;
 use crate::theme::Colour;
 use crate::{Body, Draw, Image, Lost, Theme, wiki_read};
@@ -186,8 +186,7 @@ impl<'a> Writer<'a> {
                 self.list(if ordered { '#' } else { '*' }, items.into_iter().map(|item| (String::new(), item)));
             }
             Block::Tasks(tasks) => {
-                let sign = |done| if done { "☑ " } else { "☐ " }.to_owned();
-                self.list('*', tasks.into_iter().map(|task| (sign(task.done), task.body)));
+                self.list('*', tasks.into_iter().map(|task| (Task::sign(task.done).to_owned(), task.body)));
             }
             Block::Table { columns, header, rows } => {
                 if columns.iter().any(Option::is_some) {

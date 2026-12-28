@@ -652,19 +652,19 @@ fn as_tasks(ordered: bool, mut items: Vec<Vec<Block>>) -> Block {
     let sign = |item: &Vec<Block>| {
         let Some(Block::Paragraph(line)) = item.first() else { return None };
         let Some(Inline::Text(text)) = line.first() else { return None };
-        let (sign, rest) = text.split_at_checked("☐ ".len())?;
-        let done = ["☐ ", "☑ "].iter().position(|known| *known == sign)? == 1;
+        let (done, rest) =
+            [false, true].into_iter().find_map(|done| Some((done, text.strip_prefix(Task::sign(done))?)))?;
         let is_empty = line[1..].iter().all(|inline| matches!(inline, Inline::Anchor(_))) && rest.trim().is_empty();
         (!is_empty).then_some(done)
     };
     let Some(signs) = items.iter().map(sign).collect::<Option<Vec<bool>>>().filter(|_| !ordered) else {
         return Block::List { ordered, items };
     };
-    for item in &mut items {
+    for (item, done) in items.iter_mut().zip(&signs) {
         if let Some(Block::Paragraph(line)) = item.first_mut()
             && let Some(Inline::Text(text)) = line.first_mut()
         {
-            text.drain(.."☐ ".len());
+            text.drain(..Task::sign(*done).len());
         }
     }
     Block::Tasks(items.into_iter().zip(signs).map(|(body, done)| Task { done, body }).collect())
@@ -693,7 +693,7 @@ fn flatten(block: Block, lines: &mut Vec<Vec<Inline>>) {
         }
         Block::Tasks(tasks) => {
             for task in tasks {
-                flatten_item(if task.done { "☑ " } else { "☐ " }.to_owned(), task.body, lines);
+                flatten_item(Task::sign(task.done).to_owned(), task.body, lines);
             }
         }
         Block::Table { header, rows, .. } => {

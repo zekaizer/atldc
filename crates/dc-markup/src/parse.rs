@@ -1274,7 +1274,7 @@ impl<'s> Parser<'s> {
             let mut body = self.blocks(item, if tight { Place::Tight } else { Place::Loose });
             if let Some(done) = done.take_if(|_| ordered) {
                 self.lost.add("checkbox");
-                let sign = Inline::Text(if done { "☑ " } else { "☐ " }.to_owned());
+                let sign = Inline::Text(Task::sign(done).to_owned());
                 match body.first_mut() {
                     Some(Block::Paragraph(line) | Block::Plain(line)) if !self.is_diagram(line) => line.insert(0, sign),
                     _ => body.insert(0, Block::Plain(vec![sign])),

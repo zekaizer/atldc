@@ -89,6 +89,13 @@ pub struct Task {
     pub body: Vec<Block>,
 }
 
+impl Task {
+    /// What begins the text of a task where the format has no tasks.
+    pub fn sign(done: bool) -> &'static str {
+        if done { "☑ " } else { "☐ " }
+    }
+}
+
 pub type Cell = Vec<Inline>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
