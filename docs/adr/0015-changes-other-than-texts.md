@@ -75,6 +75,9 @@ Measured with Jira 9.12 and Confluence 7.19 and 9.2:
 - Confluence 9.2 stores a body that it gave as it is, but for the order of the attributes of a macro. It ignores labels
   that come with a new page. A link that names no space means the one of the page that has it, so in another space it
   leads to no page or to a wrong one. 118 of the 400 pages have such a link.
+- The macro `pagetree` has `@self`, `@parent`, `@home` or `@none` for its root, and `children` has `/` for the top of the
+  space. Both are stored as a link to a page of this title. If the link names another space, Confluence 9.2 shows an
+  error in place of the macro.
 - A page also has the restrictions of who can view the pages above it. Confluence 9.2 gives these with the page in one
   answer, each at the page that it belongs to.
 - Of the 132 pages with attachments, 60 have one that the body does not name. All attachments of a page have less than
@@ -173,6 +176,7 @@ Measured with Jira 9.12 and Confluence 7.19 and 9.2:
     - All labels go along, as in a browser. atldc cannot know that one such as `template` is meant for the copied page
       only. The output names them, and `page label` removes one.
     - Only a link that names no space changes, and only in another space: it gets the key of the one that it meant.
+      The words of `pagetree` and `children` that are no title stay.
     - Comments, restrictions and earlier versions stay behind, and the output says so.
     - A copy that would lose a restriction of who can view the page is refused, as what others have read cannot be taken
       back. That is one of the page itself or of a page above it, if this page is not above the copy too. The refusal, also

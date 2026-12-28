@@ -2,6 +2,11 @@ use quick_xml::Reader;
 use quick_xml::escape::escape;
 use quick_xml::events::Event;
 
+/// What these parameters of these macros name with words that are no title: a place that the macro finds from the page that
+/// it is on, or that of its space. With the key of a space, Confluence 9.2 takes such a word for a title.
+const PLACES: [(&str, &str, &[&str]); 2] =
+    [("pagetree", "root", &["@self", "@parent", "@home", "@none"]), ("children", "page", &["/"])];
+
 /// The storage format of a page of `space` for a page of another space, and how many links it changes: a link to a page that
 /// names no space means the one that it stands in, so it gets the key of `space`. All else stays as it is.
 ///
@@ -12,16 +17,41 @@ pub fn with_space_key(storage: &str, space: &str) -> Result<(String, usize), Str
     let text = storage.strip_prefix('\u{feff}').unwrap_or(storage);
     let mut reader = Reader::from_str(text);
     let (mut out, mut copied, mut count) = (storage[..storage.len() - text.len()].to_owned(), 0, 0);
+    // The names of the macros around the place of the reader, and of the last parameter.
+    let (mut macros, mut parameter) = (Vec::new(), String::new());
     loop {
         let start = reader.buffer_position() as usize;
-        let tag = match reader.read_event().map_err(|e| e.to_string())? {
+        let event = reader.read_event().map_err(|e| e.to_string())?;
+        let tag = match &event {
             Event::Start(tag) | Event::Empty(tag) => tag,
+            Event::End(tag) if tag.name().as_ref() == "ac:structured-macro" => {
+                macros.pop();
+                continue;
+            }
             Event::Eof => break,
             _ => continue,
         };
-        let has = |name| tag.try_get_attribute(name).map(|found| found.is_some()).map_err(|e| e.to_string());
+        let value = |name| {
+            let found = tag.try_get_attribute(name).map_err(|e| e.to_string())?;
+            Ok::<_, String>(found.map(|attribute| attribute.value.into_owned()))
+        };
         let name = tag.name();
-        if ["ri:page", "ri:blog-post"].contains(&name.as_ref()) && has("ri:content-title")? && !has("ri:space-key")? {
+        match name.as_ref() {
+            "ac:structured-macro" if matches!(event, Event::Start(_)) => {
+                macros.push(value("ac:name")?.unwrap_or_default());
+            }
+            "ac:parameter" => parameter = value("ac:name")?.unwrap_or_default(),
+            _ => {}
+        }
+        let is_place = |title: &str| {
+            let is_here =
+                |(name, of, _): &&(&str, &str, _)| macros.last().is_some_and(|it| it == name) && parameter == *of;
+            PLACES.iter().find(is_here).is_some_and(|(.., titles)| titles.contains(&title))
+        };
+        if ["ri:page", "ri:blog-post"].contains(&name.as_ref())
+            && value("ri:content-title")?.is_some_and(|title| !is_place(&title))
+            && value("ri:space-key")?.is_none()
+        {
             let end = start + "<".len() + name.as_ref().len();
             out += &text[copied..end];
             out += &key;
@@ -74,6 +104,49 @@ mod tests {
             "<!-- <ri:page ri:content-title=\"A\" /> --><p>&lt;ri:page ri:content-title=\"A\" /&gt;</p>",
         ] {
             check(storage, storage, 0);
+        }
+    }
+
+    fn with_page(name: &str, parameter: &str, title: &str) -> String {
+        format!(
+            "<ac:structured-macro ac:name=\"{name}\"><ac:parameter ac:name=\"{parameter}\"><ac:link>\
+             <ri:page ri:content-title=\"{title}\" /></ac:link></ac:parameter></ac:structured-macro>"
+        )
+    }
+
+    /// Confluence 9.2 answers `DEV:@self` in another space with an error in place of the macro.
+    #[test]
+    fn a_place_that_a_macro_finds_from_its_page_stays() {
+        for title in ["@self", "@parent", "@home", "@none"] {
+            let tree = with_page("pagetree", "root", title);
+            check(&tree, &tree, 0);
+        }
+        let children = with_page("children", "page", "/");
+        check(&children, &children, 0);
+        // Behind the body of a macro too, which can have others.
+        let nested = format!(
+            "<ac:structured-macro ac:name=\"pagetree\"><ac:rich-text-body>{children}</ac:rich-text-body>\
+             <ac:parameter ac:name=\"root\"><ri:page ri:content-title=\"@self\" /></ac:parameter></ac:structured-macro>"
+        );
+        check(&nested, &nested, 0);
+    }
+
+    /// Confluence 9.2 takes each of these as the title of a page.
+    #[test]
+    fn elsewhere_such_a_place_is_a_title() {
+        let link = "<ac:link><ri:page ri:content-title=\"@self\" /></ac:link>".to_owned();
+        for storage in [
+            with_page("include", "", "@self"),
+            with_page("children", "page", "@self"),
+            with_page("pagetree", "root", "/"),
+            with_page("pagetree", "root", "Home"),
+            with_page("pagetree", "x", "@self"),
+            format!("{}{link}", with_page("panel", "x", "y").replace("ri:page ", "ri:page ri:space-key=\"OPS\" ")),
+            link,
+        ] {
+            let expected =
+                storage.replace("<ri:page ri:content-title", "<ri:page ri:space-key=\"DEV\" ri:content-title");
+            check(&storage, &expected, 1);
         }
     }
 
