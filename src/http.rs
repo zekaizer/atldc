@@ -188,27 +188,14 @@ impl<'a> Client<'a> {
         self.change(request, &body, |made| made.is_array() || made["results"].is_array())
     }
 
-    /// Asks who the user is before the first change: a server that ignores the token could let anyone write. Nothing is
-    /// asked after a change, as a failure would then hide that it worked. `names` says if an answer names what was made.
+    /// `names` says if an answer names what was made.
     fn change(
         &self,
         request: impl Fn() -> RequestBuilder<WithBody>,
         body: &[u8],
         names: fn(&Value) -> bool,
     ) -> Result<Value, Failure> {
-        if !self.known.get() {
-            self.ask(|| self.send(&self.me()))?;
-            self.known.set(true);
-        }
-        let response = self.patiently(|| {
-            self.signed(request()).send(body).map_err(|e| {
-                if unconnected(&e) {
-                    return self.unreachable(&e);
-                }
-                let message = format!("no answer from server {} at {}: {e}", self.server, self.base);
-                Failure { unsure: true, ..Failure::new(Failure::OTHER, message) }
-            })
-        })?;
+        let response = self.send_change(|| self.signed(request()).send(body))?;
         // A 5xx can come from a proxy that did not wait for the server, or from a step after the change.
         let unsure = matches!(response.status().as_u16(), 200..300 | 500..);
         let made = self.answer(response).map_err(|failure| Failure { unsure, ..failure })?;
@@ -217,6 +204,24 @@ impl<'a> Client<'a> {
             return Err(Failure { unsure: true, ..Failure::new(Failure::OTHER, message) });
         }
         Ok(made)
+    }
+
+    /// Asks who the user is before the first change: a server that ignores the token could let anyone write. Nothing is
+    /// asked after a change, as a failure would then hide that it worked.
+    fn send_change(&self, send: impl Fn() -> Result<Response<Body>, ureq::Error>) -> Result<Response<Body>, Failure> {
+        if !self.known.get() {
+            self.ask(|| self.send(&self.me()))?;
+            self.known.set(true);
+        }
+        self.patiently(|| {
+            send().map_err(|e| {
+                if unconnected(&e) {
+                    return self.unreachable(&e);
+                }
+                let message = format!("no answer from server {} at {}: {e}", self.server, self.base);
+                Failure { unsure: true, ..Failure::new(Failure::OTHER, message) }
+            })
+        })
     }
 
     /// Repeats a request that is answered with 429, which says that the server did not process it.
