@@ -2,7 +2,6 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::rc::Rc;
 
 use quick_xml::events::Event;
 use quick_xml::{Error, Reader};
@@ -19,7 +18,7 @@ pub struct Start {
 
 /// An SVG that Markdown has as raw HTML.
 pub struct Cut {
-    pub drawing: Rc<Drawing>,
+    pub drawing: Drawing,
     pub source: String,
 }
 
@@ -64,7 +63,7 @@ pub fn cut(markdown: &str, mut starts: Vec<Start>, mark: &str, cuts: &mut Vec<Cu
             if !source.contains(mark)
                 && let Some(drawing) = Drawing::new(&source, "image")
             {
-                found.push((start.place, source_end, Cut { drawing: Rc::new(drawing), source }));
+                found.push((start.place, source_end, Cut { drawing, source }));
             }
         }
     }

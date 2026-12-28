@@ -938,7 +938,7 @@ impl<'s> Parser<'s> {
                 Piece::Text(text) => self.html_text(text, content),
                 Piece::Lost(what) => self.lost.add(what),
                 Piece::Mark(mark) => match self.cut(mark) {
-                    Some(drawing) => self.cut_out(&drawing, content),
+                    Some(drawing) => self.cut_out(drawing, content),
                     None => self.html_text(&format!("<{mark}>"), content),
                 },
                 Piece::Single(tag) if tag.name == "br" => {
@@ -1351,7 +1351,7 @@ impl<'s> Parser<'s> {
                         self.lost.add("link title");
                     }
                 }
-                self.cut_out(&drawing, content);
+                self.cut_out(drawing, content);
             }
             NodeValue::Link(link) => self.link(node, link, content),
             NodeValue::Image(link) => self.image(node, link, content),
@@ -1579,9 +1579,9 @@ impl<'s> Parser<'s> {
     }
 
     /// The SVG that `cut` took from where `mark` is.
-    fn cut(&self, mark: &str) -> Option<Rc<Drawing>> {
+    fn cut(&self, mark: &str) -> Option<&'s Drawing> {
         let number: usize = mark.strip_prefix(&self.input.mark)?.strip_suffix(':')?.parse().ok()?;
-        self.input.cuts.get(number).map(|cut| Rc::clone(&cut.drawing))
+        self.input.cuts.get(number).map(|cut| &cut.drawing)
     }
 
     fn cut_out(&mut self, drawing: &Drawing, content: &mut Content) {
