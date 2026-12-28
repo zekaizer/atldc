@@ -33,6 +33,8 @@ pub struct Old {
     pub loss: Option<String>,
     /// What Markdown cannot hold and is gone together with its text.
     pub removed: Option<String>,
+    /// As in `dc_markup::Changed`.
+    pub broken_links: BTreeSet<String>,
     /// Who `body` mentions, as in `dc_markup::Body`. Empty for a page and its comments, where `change_storage` compares them.
     pub users: BTreeSet<String>,
 }
@@ -152,18 +154,19 @@ pub fn run<'a>(
         let names = confluence::Names::new(Some(client), std::slice::from_ref(&found));
         let users = |key: &str| names.name(key);
         let stored = Stored { storage: &old.body, base, space, attachment: &attachment, users: &users };
-        let (mut loss, mut gone) = (None, None);
+        let (mut loss, mut gone, mut broken) = (None, None, BTreeSet::new());
         let body = text.convert(|markdown, file, draw| {
-            let Changed { body, lost, removed } =
+            let Changed { body, lost, removed, broken_links } =
                 change_storage(&stored, markdown, file, draw, macros, &theme::MARKUP)?;
             loss = (!lost.is_empty()).then(|| lost.to_string());
             gone = (!removed.is_empty()).then(|| removed.to_string());
+            broken = broken_links;
             Ok(body)
         });
         if let Some(failure) = failed.take() {
             return Err(failure);
         }
-        let (body, old) = (&body?, &Old { loss, removed: gone, format: CHANGED_STORAGE, ..old });
+        let (body, old) = (&body?, &Old { loss, removed: gone, broken_links: broken, format: CHANGED_STORAGE, ..old });
         let mut new_names = body.users.iter().filter(|user| !user.starts_with(USER_KEY));
         if let (Some(failure), Some(name)) = (names.failure.take(), new_names.next()) {
             let note = format!("so it is open if {} mentions [~{name}] already; {UNCHANGED}", old.name);
@@ -637,15 +640,22 @@ fn shown(what: &str, format: &str, body: &Body) -> String {
 struct Effects {
     /// As in `Old`.
     removed: Option<String>,
+    broken_links: BTreeSet<String>,
     /// The images that nothing shows any more.
     unshown: Vec<String>,
 }
 
 impl Effects {
     fn text(&self) -> String {
-        let removed = self.removed.as_ref();
-        let removed = removed.map_or(String::new(), |removed| format!("removed with its text: {removed}\n"));
-        removed + &unshown_text(&self.unshown)
+        let mut text = String::new();
+        if let Some(removed) = &self.removed {
+            text += &format!("removed with its text: {removed}\n");
+        }
+        if !self.broken_links.is_empty() {
+            let names: Vec<_> = self.broken_links.iter().map(|name| format!("#{}", jira::one_line(name))).collect();
+            text += &format!("links to a heading or an anchor that is gone: {}\n", names.join(", "));
+        }
+        text + &unshown_text(&self.unshown)
     }
 }
 
@@ -807,7 +817,7 @@ impl Printer<'_> {
     ) -> Result<Output, Failure> {
         let Old { name, body, format, .. } = old;
         old.check(hash)?;
-        let effects = &Effects { removed: None, unshown: unshown(body, "", contents)? };
+        let effects = &Effects { unshown: unshown(body, "", contents)?, ..Effects::default() };
         let request = Request::delete(url);
         let effect = format!("{effect}\n{}", effects.text());
         let about = format!("Deletion of {name}\n{effect}\nBody ({format}):\n{body}\n");
@@ -874,7 +884,11 @@ impl Printer<'_> {
                 )));
             }
         };
-        let effects = &Effects { removed: old.removed.clone(), unshown: unshown(&old.body, &body.text, contents)? };
+        let effects = &Effects {
+            removed: old.removed.clone(),
+            broken_links: old.broken_links.clone(),
+            unshown: unshown(&old.body, &body.text, contents)?,
+        };
         let (effects_text, new) = (effects.text(), shown("New body", old.format, body));
         let note = request.body["version"]["message"].as_str();
         let note = note.map_or(String::new(), |note| format!("Note: {}\n", jira::one_line(note)));
@@ -924,6 +938,7 @@ impl Printer<'_> {
             }
             if matches!(post.method, Method::Put) {
                 out["removed"] = json!(effects.removed);
+                out["broken_links"] = json!(effects.broken_links);
             }
             crate::json_line(&out)
         };

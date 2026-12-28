@@ -2,7 +2,7 @@
 
 use std::cell::RefCell;
 use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::mem::take;
 use std::ops::Range;
@@ -12,7 +12,7 @@ use url::Url;
 
 use crate::model::{Align, Block, Cell, Inline, Kind, Source, Style, Task, USER_KEY, plain};
 use crate::origin::Origin;
-use crate::parse::{Attached, Parsed, parse_with};
+use crate::parse::{Parsed, Present, parse_with};
 use crate::read::{Outline, outline};
 use crate::source::source;
 use crate::storage::{Writer, status};
@@ -41,6 +41,8 @@ pub struct Changed {
     pub lost: Lost,
     /// What Markdown cannot hold either, but is gone together with the text that had it.
     pub removed: Lost,
+    /// What the links of the body name whose heading or anchor is gone with this change.
+    pub broken_links: BTreeSet<String>,
 }
 
 /// The body that `old` becomes if `markdown` takes the place of its Markdown.
@@ -66,7 +68,7 @@ pub fn change_storage(
         images.borrow_mut().insert(name.to_owned());
         None
     });
-    let before = match without_files {
+    let mut before = match without_files {
         Ok(before) => before,
         Err(problem) => {
             let parsed = parse_with(markdown, file, &draw, theme.images, None)?;
@@ -76,6 +78,7 @@ pub fn change_storage(
                 body: body(whole(&parsed, HashSet::new(), macros, theme), parsed.images),
                 lost,
                 removed: Lost::default(),
+                broken_links: BTreeSet::new(),
             });
         }
     };
@@ -108,46 +111,53 @@ pub fn change_storage(
             && Drawing::from_file(file, "").is_some_and(|d| name.contains(&format!("-{:016x}.", hash(&d.content))));
         is_own || content(name).is_some_and(|content| *content == file)
     };
-    let attached = Attached { names: before.attachments.clone(), is_same: &is_same, diagrams: &drawings };
-    let mut parsed = parse_with(markdown, file, &draw, theme.images, Some(&attached))?;
-
     // The server stores the key of a user, and a text can have the name or the key.
     let users = before.converted.users.clone();
-    let mut keys = users.iter().filter_map(|user| user.strip_prefix(USER_KEY));
     let mut by_name: HashMap<String, String> = HashMap::new();
-    for (user, is_text) in mentions(&mut parsed.blocks) {
-        while !user.starts_with(USER_KEY) && !by_name.contains_key(user) {
-            let Some(key) = keys.next() else { break };
-            if let Some(name) = (old.users)(key) {
-                by_name.entry(name.clone()).or_insert_with(|| format!("{USER_KEY}{key}"));
-                names.borrow_mut().insert(key, name);
+    if !users.is_empty() && markdown.contains("[~") {
+        let mut keys = users.iter().filter_map(|user| user.strip_prefix(USER_KEY));
+        let mut parsed = parse_with(markdown, &|_| None, &|_| None, theme.images, None)?;
+        for (user, _) in mentions(&mut parsed.blocks) {
+            while !user.starts_with(USER_KEY) && !by_name.contains_key(user) {
+                let Some(key) = keys.next() else { break };
+                if let Some(name) = (old.users)(key) {
+                    by_name.entry(name.clone()).or_insert_with(|| format!("{USER_KEY}{key}"));
+                    names.borrow_mut().insert(key, name);
+                }
             }
         }
-        if !is_text {
-            by_key(user, &by_name);
-        }
     }
-    // The links to a heading have the names in it.
-    let before = if by_name.is_empty() { before } else { read(old.storage, &|_| None)? };
-    let parse_old = |text: &str| {
-        let mut parsed = parse_with(text, &|_| None, &|_| None, theme.images, Some(&attached))?;
+    let with_keys = |mut parsed: Parsed| {
         let mentions = mentions(&mut parsed.blocks).into_iter().filter(|(_, is_text)| !is_text);
         mentions.for_each(|(user, _)| by_key(user, &by_name));
-        Ok::<_, String>(parsed)
+        parsed
     };
-    let mut forms = vec![parse_old(&before.converted.text)?];
+    if !by_name.is_empty() {
+        // The links to a heading have the names in it.
+        before = read(old.storage, &|_| None)?;
+    }
+    let attachments = take(&mut before.attachments);
+    let itself = Present { old: None, names: &attachments, is_same: &is_same, diagrams: &drawings };
+    let parse_old = |text: &str| parse_with(text, &|_| None, &|_| None, theme.images, Some(itself)).map(with_keys);
+    let first = parse_old(&before.converted.text)?;
+    let present = Present { old: Some(&first), ..itself };
+    let parsed = with_keys(parse_with(markdown, file, &draw, theme.images, Some(present))?);
+    let broken_links = &parsed.missing - &first.missing;
+    let mut forms = vec![&first];
     let with_code = |name: &str| {
         let (_, drawing) = drawings.iter().find(|(_, drawing)| drawing.name == name)?;
         Some(File { path: name.to_owned(), content: &drawing.content })
     };
+    let second;
     if !drawings.is_empty() {
-        forms.push(parse_old(&read(old.storage, &with_code)?.converted.text)?);
+        second = parse_old(&read(old.storage, &with_code)?.converted.text)?;
+        forms.push(&second);
     }
     let keys = Keys(&parsed.diagrams);
     let new = keys.blocks(&parsed.blocks);
     if forms.iter().any(|form| keys.blocks(&form.blocks) == new) {
         let body = Body { text: old.storage.to_owned(), ..Body::default() };
-        return Ok(Changed { body, lost: Lost::default(), removed: Lost::default() });
+        return Ok(Changed { body, lost: Lost::default(), removed: Lost::default(), broken_links: BTreeSet::new() });
     }
     // Of text that reads in another way than it was meant, the origins say nothing.
     forms.retain(|form| form.blocks.len() == before.origins.len());
@@ -160,7 +170,9 @@ pub fn change_storage(
         while text.contains("<br> ") {
             text = text.replace("<br> ", "<br>");
         }
-        Some((keys.blocks(&parse_old(&text).ok()?.blocks), lost))
+        // A link whose heading is gone can name it in two ways.
+        let parsed = parse_with(&text, &|_| None, &|_| None, theme.images, Some(present)).map(with_keys);
+        Some((keys.blocks(&parsed.ok()?.blocks), lost))
     };
     let changed = if new.is_empty() { None } else { change(old, &before, &forms, &parsed, macros, theme) };
     let (all, part) = (says(&whole.text), changed.as_ref().and_then(|(writer, _)| says(&writer.text)));
@@ -181,7 +193,7 @@ pub fn change_storage(
     lost.remove(&removed);
     let mut body = body(writer, parsed.images);
     body.users.retain(|user| !users.contains(user));
-    Ok(Changed { body, lost, removed })
+    Ok(Changed { body, lost, removed, broken_links })
 }
 
 /// Puts the key of the user in the place of the name, if it is known.
@@ -246,7 +258,7 @@ fn body(writer: Writer<'_>, mut images: Vec<Image>) -> Body {
 fn change<'a>(
     old: &Stored<'a>,
     before: &Outline,
-    forms: &[Parsed],
+    forms: &[&Parsed],
     parsed: &Parsed,
     macros: &'a Macros,
     theme: &'a Theme,

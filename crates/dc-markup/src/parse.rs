@@ -1,6 +1,6 @@
 //! Reads Markdown into the model. No other file knows the parser.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::mem::take;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -55,9 +55,13 @@ pub fn parse(
     Ok((blocks, all, images))
 }
 
-/// What is attached already where the text goes to.
-pub struct Attached<'s> {
-    pub names: HashSet<String>,
+/// What is there already where the text goes to.
+#[derive(Clone, Copy)]
+pub struct Present<'s> {
+    /// The Markdown of the body that the text takes the place of. `None` is this Markdown itself.
+    pub old: Option<&'s Parsed>,
+    /// Of the attachments.
+    pub names: &'s HashSet<String>,
     /// Whether the attachment of this name has this content.
     pub is_same: &'s dyn Fn(&str, &[u8]) -> bool,
     /// The attachments that are drawn from a code block.
@@ -71,16 +75,23 @@ pub struct Parsed {
     pub images: Vec<Image>,
     /// The code blocks that are images in `blocks`, by the names of those.
     pub diagrams: HashMap<String, CodeBlock>,
+    /// What links can go to in the text.
+    targets: Targets,
+    /// What links name that the text does not have. They are links all the same, as the body has them.
+    pub missing: BTreeSet<String>,
 }
 
+/// By name: an anchor, or what a heading says and how many earlier headings say the same.
+type Targets = HashMap<String, Option<(String, usize)>>;
+
 /// As `parse`. An image that is attached already stays the attachment that it is: one that the text shows by a path, as a
-/// saved text does, and one that is drawn from the same code block.
+/// saved text does, and one that is drawn from the same code block. A link of the old text stays without its target.
 pub fn parse_with(
     markdown: &str,
     file: &dyn Fn(&str) -> Option<Vec<u8>>,
     draw: Draw<'_>,
     limits: Option<Images>,
-    attached: Option<&Attached<'_>>,
+    present: Option<Present<'_>>,
 ) -> Result<Parsed, String> {
     let too_deep = || Err(format!("the Markdown is nested deeper than {LEVELS} levels"));
     let mut source = markdown.replace("\r\n", "\n").replace('\r', "\n");
@@ -124,7 +135,7 @@ pub fn parse_with(
         files: Files(file),
         draw: Drawer(draw),
         limits,
-        attached,
+        present,
         ..Parser::default()
     };
     for node in root.descendants() {
@@ -154,11 +165,12 @@ pub fn parse_with(
         draw,
         drawn,
         limits,
-        attached,
+        present,
         ..Parser::default()
     };
     let (blocks, lost) = parser.document(root);
-    Ok(Parsed { blocks, lost, images: parser.images, diagrams: parser.diagrams })
+    let Parser { images, diagrams, targets, missing, .. } = parser;
+    Ok(Parsed { blocks, lost, images, diagrams, targets, missing })
 }
 
 /// The start of what `cut` leaves in place of an SVG, `svg:{number}:`. The source has it nowhere, and as `<svg:…>` it is
@@ -585,10 +597,11 @@ struct Parser<'s> {
     references: HashSet<String>,
     /// What the links into the text name.
     linked: HashSet<String>,
-    /// What such a name can mean: an anchor, or what a heading says and how many earlier headings say the same.
-    targets: HashMap<String, Option<(String, usize)>>,
+    targets: Targets,
     /// The targets that this reading found.
-    found: HashMap<String, Option<(String, usize)>>,
+    found: Targets,
+    /// As in `Parsed`.
+    missing: BTreeSet<String>,
     headings: HashMap<String, usize>,
     slugs: Anchorizer,
     /// The numbers of the footnotes, and their names in this order.
@@ -611,7 +624,7 @@ struct Parser<'s> {
     drawn: HashMap<CodeBlock, Option<Result<Rc<Drawing>, String>>>,
     /// The names of the images of code blocks.
     diagrams: HashMap<String, CodeBlock>,
-    attached: Option<&'s Attached<'s>>,
+    present: Option<Present<'s>>,
     images: Vec<Image>,
     /// The names of `images` by the hash of the content.
     image_names: HashMap<u64, String>,
@@ -914,8 +927,7 @@ impl Parser<'_> {
         }
         let drawn = self.drawn.get(&block).cloned().unwrap_or_else(|| {
             let drawing = |svg: String| Drawing::of_code(&svg, &block, &stem(&language)).map(Rc::new);
-            let attached =
-                self.attached.and_then(|attached| attached.diagrams.iter().find(|(known, _)| *known == block));
+            let attached = self.present.and_then(|present| present.diagrams.iter().find(|(known, _)| *known == block));
             let drawn = match attached {
                 Some((_, drawing)) => Some(Ok(Rc::clone(drawing))),
                 None => {
@@ -1176,16 +1188,7 @@ impl Parser<'_> {
     /// With what a link shows that has no text of its own. An error is what is lost with the link.
     fn target(&mut self, url: &str) -> Result<(Target, String), String> {
         if let Some(name) = url.strip_prefix('#') {
-            // Browsers and tools for tables of contents write a heading of other letters than ASCII as `#%EC%84%A4`.
-            let decoded = String::from_utf8(percent_decoded(name)).unwrap_or_default();
-            let name = if self.targets.contains_key(name) { name } else { &decoded };
-            return match self.targets.get(name) {
-                Some(Some((text, earlier))) => {
-                    Ok((Target::Heading { text: text.clone(), earlier: *earlier }, text.clone()))
-                }
-                Some(None) => Ok((Target::Anchor(name.to_owned()), name.to_owned())),
-                None => Err("link to a missing heading".to_owned()),
-            };
+            return self.place(name);
         }
         if let Some(name) = self.attachment(url) {
             return Ok((Target::Attachment(name.clone()), name));
@@ -1198,6 +1201,47 @@ impl Parser<'_> {
             Some(scheme) => Err(format!("link {scheme}:")),
             None => Err("relative link".to_owned()),
         }
+    }
+
+    /// As `target`, for what a link has after `#`.
+    fn place(&mut self, raw: &str) -> Result<(Target, String), String> {
+        // Browsers and tools for tables of contents write a heading of other letters than ASCII as `#%EC%84%A4`.
+        let decoded = String::from_utf8(percent_decoded(raw)).unwrap_or_default();
+        let name = if self.targets.contains_key(raw) { raw } else { &decoded };
+        // Confluence finds a heading or an anchor by its text without the white space.
+        let without_space = |text: &str| text.split_whitespace().collect::<String>();
+        let find = |targets: &Targets| {
+            let is_alike = |(text, _): &(&String, _)| without_space(text) == without_space(name);
+            let alike = || targets.iter().filter(is_alike).min_by_key(|(text, _)| *text).map(|(_, target)| target);
+            let alike = || self.present.and_then(|_| alike());
+            targets.get(name).or_else(alike).cloned()
+        };
+        let to = |target: Option<(String, usize)>| match target {
+            Some((text, earlier)) => (Target::Heading { text: text.clone(), earlier }, text),
+            None => (Target::Anchor(name.to_owned()), name.to_owned()),
+        };
+        let old = self.present.and_then(|present| present.old);
+        let went_nowhere = old.is_some_and(|old| old.missing.contains(raw));
+        let is_itself = self.present.is_some_and(|present| present.old.is_none());
+        let known = find(&self.targets);
+        let is_missing = known.is_none();
+        let goes_there = |target: &Option<(String, usize)>| match target {
+            Some((text, earlier)) => *earlier == 0 && without_space(text) == without_space(raw),
+            None => true,
+        };
+        // A link that went nowhere stays as it is, also if there is now what it names.
+        if let Some(target) = known.filter(|target| !went_nowhere || !goes_there(target)) {
+            return Ok(to(target));
+        }
+        if went_nowhere || is_itself {
+            if is_missing {
+                self.missing.insert(raw.to_owned());
+            }
+            return Ok((Target::Anchor(raw.to_owned()), raw.to_owned()));
+        }
+        let target = old.and_then(|old| find(&old.targets)).ok_or("link to a missing heading")?;
+        self.missing.insert(name.to_owned());
+        Ok(to(target))
     }
 
     fn image(&mut self, node: Node<'_>, link: &NodeLink, content: &mut Content) {
@@ -1236,9 +1280,9 @@ impl Parser<'_> {
 
     /// The attachment that a path stands for in a saved text. A file that has changed since is another image.
     fn attached_as(&self, url: &str) -> Option<String> {
-        let attached = self.attached?;
-        let path = image_path(url).filter(|path| attached.names.contains(path))?;
-        (self.files.0)(&path).is_none_or(|content| (attached.is_same)(&path, &content)).then_some(path)
+        let present = self.present?;
+        let path = image_path(url).filter(|path| present.names.contains(path))?;
+        (self.files.0)(&path).is_none_or(|content| (present.is_same)(&path, &content)).then_some(path)
     }
 
     /// The image that `url` has or names. `None` is a URL of another kind.
@@ -1278,7 +1322,7 @@ impl Parser<'_> {
         for what in &drawing.lost {
             self.lost.add(what);
         }
-        if self.attached.is_some_and(|attached| attached.diagrams.iter().any(|(_, known)| known.name == drawing.name)) {
+        if self.present.is_some_and(|present| present.diagrams.iter().any(|(_, known)| known.name == drawing.name)) {
             self.image_names.insert(drawing.hash, drawing.name.clone());
             return drawing.name.clone();
         }
@@ -1359,7 +1403,7 @@ impl Parser<'_> {
     /// The name of an attachment. What is new has none yet, so the file is missing there.
     fn attachment(&mut self, url: &str) -> Option<String> {
         let name = url.strip_prefix("attachment:").filter(|name| !name.is_empty())?.replace('\n', " ");
-        if self.attached.is_none_or(|attached| !attached.names.contains(&name)) {
+        if self.present.is_none_or(|present| !present.names.contains(&name)) {
             self.lost.add(&format!("attachment {name}"));
         }
         Some(name)

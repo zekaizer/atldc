@@ -657,6 +657,7 @@ pub fn old_issue(client: &Client<'_>, key: &str) -> Result<(Value, Old), Failure
         format: change::WIKI,
         loss,
         removed: None,
+        broken_links: BTreeSet::new(),
         users,
     };
     Ok((issue, old))
@@ -725,6 +726,7 @@ pub fn old_comment(client: &Client<'_>, key: &str, id: &str) -> Result<(Value, O
         url: comment_link(client.base, key, id),
         loss,
         removed: None,
+        broken_links: BTreeSet::new(),
         users,
         body,
         format: change::WIKI,

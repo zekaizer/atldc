@@ -438,10 +438,46 @@ fn anchors_and_links_to_headings_stay_valid() {
     check_piece(&storage, ["}A b\n", "}A b\n\nc\n"], ["</h2>", "</h2><p>c</p>"], "");
     let got = change(&storage, "### {#n}A b\n\nc");
     assert_eq!(got.body.text, format!("<h3>{}A b</h3><p>c</p>", anchor("n").replace(" ac:macro-id=\"2\"", "")));
-    // The heading gets another name, and the link does not find it any more.
-    let got = change(&storage, "## {#n}A c\n\n@k1 [x](<#{#n}A b>)");
-    assert_eq!(got.body.text, format!("<h2>{}A c</h2><p>@k1 x</p>", anchor("n")));
-    assert_eq!(got.lost.to_string(), "user link");
+}
+
+/// The change of `storage` to `markdown` is `want`, breaks the links to `broken` and does nothing else.
+#[track_caller]
+fn check_broken(storage: &str, markdown: &str, want: &str, broken: &[&str]) {
+    let got = change(storage, markdown);
+    assert_eq!(got.body.text, want, "of {markdown:?}");
+    assert_eq!([got.lost, got.removed, got.body.lost].map(|lost| lost.to_string()), [""; 3], "of {markdown:?}");
+    assert_eq!(Vec::from_iter(got.broken_links), broken, "of {markdown:?}");
+}
+
+#[test]
+fn a_link_stays_when_its_heading_or_anchor_goes() {
+    let anchor =
+        "<ac:structured-macro ac:name=\"anchor\"><ac:parameter ac:name=\"\">n</ac:parameter></ac:structured-macro>";
+    let link = |to: &str| format!("<p>{USER} <ac:link ac:anchor=\"{to}\"><ac:link-body>x</ac:link-body></ac:link></p>");
+    let storage = format!("<h2>A b</h2>{}<p>c</p>", link("Ab"));
+    assert_eq!(read(&storage), "## A b\n\n@k1 [x](<#A b>)\n\nc");
+    check_broken(&storage, "## A c\n\n@k1 [x](<#A b>)\n\nc", &storage.replace("A b", "A c"), &["A b"]);
+    check_broken(&storage, "@k1 [x](<#A b>)\n\nc", &format!("{}<p>c</p>", link("Ab")), &["A b"]);
+    // With a change of its line too.
+    let red = "<h2>A</h2><p><ac:link ac:anchor=\"A\"><ac:link-body>x</ac:link-body></ac:link> b</p>";
+    check_broken(
+        red,
+        "## B\n\n*[x](#A)* b",
+        "<h2>B</h2><p><em><ac:link ac:anchor=\"A\"><ac:link-body>x</ac:link-body></ac:link></em> b</p>",
+        &["A"],
+    );
+    let marked = format!("<p>{anchor}a</p>{}", link("n"));
+    check_broken(&marked, "a\n\n@k1 [x](#n)", &format!("<p>a</p>{}", link("n")), &["n"]);
+    // One that went nowhere before stays, and that is nothing new.
+    let nowhere = "<p><ac:link ac:anchor=\"No where\"><ac:link-body>x</ac:link-body></ac:link> b</p>";
+    let want = "<p><em><ac:link ac:anchor=\"No where\"><ac:link-body>x</ac:link-body></ac:link></em> b</p>";
+    check_broken(nowhere, "*[x](<#No where>)* b", want, &[]);
+    let with_heading = format!("{nowhere}<h1>No where</h1>");
+    check_broken(nowhere, "[x](<#No where>) b\n\n# No where", &with_heading, &[]);
+    // A new one that goes nowhere is a text.
+    let got = change(&storage, &read(&storage).replace("\nc", "\nc [y](#z)"));
+    assert_eq!(got.body.text, storage.replace(">c<", ">c y<"));
+    assert_eq!((got.body.lost.to_string().as_str(), got.broken_links.len()), ("link to a missing heading", 0));
 }
 
 #[test]

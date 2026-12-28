@@ -48,6 +48,8 @@ Markdown again and compare it with the new one.
    open what became of the old one, so that is a loss too. `--allow-loss` allows the losses.
 8. **The result is read again.** If it does not say what the new Markdown says, atldc converts the whole text, and all
    that is lost counts.
+9. **A link stays when its heading or its anchor goes**, as the paragraph with the link has not changed. The answer names
+   such links. atldc does not make them go to a heading with another name.
 
 ## Consequences
 

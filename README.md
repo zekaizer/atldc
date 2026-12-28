@@ -118,9 +118,11 @@ atldc write page update 123456 --body-file notes.md --body-hash 32d2e1277b8c18e8
 Only the parts whose Markdown you have changed are replaced. The others stay as they are, with all that Markdown
 cannot hold, such as macros, colours, comments and layouts.
 
-If somebody has changed the page since, or if a part that you have changed loses such a thing, atldc refuses and says
-so. What goes together with a text that you have removed is named as `removed with its text`. The same goes for the comments on a page. The texts of an issue are replaced as a whole, so there anything that
-Markdown cannot hold is refused. `delete` and `delete-comment` need the hash too.
+If somebody has changed the page since, or if a part that you have changed loses such a thing, atldc refuses and
+says so. What goes together with a text that you have removed is named as `removed with its text`. A link whose
+heading is gone stays, and atldc names it. The same goes for the comments on a page. The texts of an issue are
+replaced as a whole, so there anything that Markdown cannot hold is refused. `delete` and `delete-comment` need
+the hash too.
 
 The images of a text are attached to its issue or page and stay there when the text changes. Such a change names
 those that nothing shows any more. This lists all of them, and with `write` it deletes them:

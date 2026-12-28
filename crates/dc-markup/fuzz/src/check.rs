@@ -575,7 +575,7 @@ pub fn change_shows(storage: &str, edit: impl Fn(&str) -> String) {
     {
         return;
     }
-    let Changed { body: Body { text: got, lost: simplified, .. }, lost: refused, removed } = change(storage, &new);
+    let Changed { body: Body { text: got, lost: simplified, .. }, lost: refused, removed, .. } = change(storage, &new);
     let context = || format!("{storage}\n---\n{markdown}\n---\n{new}\n---\n{got}");
     let after = parse(&got, usize::MAX - 1).unwrap_or_else(|| panic!("not well-formed\n{}", context()));
     if let Ok((_, left)) = read_with(&got, &user) {

@@ -364,6 +364,33 @@ fn what_goes_with_its_text_is_named() {
 }
 
 #[test]
+fn a_link_that_loses_its_heading_is_named() {
+    const OLD: &str = "<h1>Setup</h1><p><ac:link ac:anchor=\"Setup\"><ac:link-body>how</ac:link-body></ac:link></p>";
+    let old_hash = hash(OLD);
+    for command in &UPDATES[..2] {
+        for grade in GRADES {
+            let server = Bodies { page: OLD, page_comment: OLD, ..plain() }.serve();
+            configure("broken", &lab(&server));
+            let call = |text: &str, more: &[&str]| {
+                let options = [&[grade], *command, &["--body-file", "-", "--body-hash", &old_hash], more].concat();
+                call("broken", &options, text)
+            };
+            let out = call("# Install\n\n[how](#Setup)", &[]);
+            done(&out);
+            let line = "links to a heading or an anchor that is gone: #Setup\n";
+            assert!(out.stdout.contains(line) && !out.stdout.contains("simplified"), "{}", out.stdout);
+            let out = json_of(&call("# Install\n\n[how](#Setup)", &["--json"]));
+            assert_eq!(out["broken_links"], json!(["Setup"]));
+            assert_eq!(json_of(&call("# Setup\n\n[now](#Setup)", &["--json"]))["broken_links"], json!([]));
+            if grade == "write" {
+                let body = sent(&server)["body"]["storage"]["value"].clone();
+                assert_eq!(body, OLD.replace("how", "now"));
+            }
+        }
+    }
+}
+
+#[test]
 fn an_image_with_another_content_is_attached_and_takes_the_place() {
     let server = serve_image(png);
     let [_, (file, text)] = read_twice("content", &server, UPDATES[0]);
