@@ -94,7 +94,7 @@ pub fn run<'a>(
     let client = if sends { Some(connected()?) } else { None };
     let printer = Printer { server, client, json };
     let to_storage: Convert<'_> =
-        &|markdown, file, draw| markdown_to_storage(markdown, file, draw, server.confluence_macros);
+        &|markdown, file, draw| markdown_to_storage(markdown, file, draw, server.confluence_macros, &theme::MARKUP);
     let to_wiki: Convert<'_> = &|markdown, file, draw| markdown_to_wiki(markdown, file, draw, &theme::MARKUP);
     // The description of an issue or a comment on it.
     let replace_text = |key: &str, (found, old): &(Value, Old), replace: &Replace, request: &Request, body: &Body| {

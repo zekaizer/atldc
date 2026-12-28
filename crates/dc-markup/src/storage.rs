@@ -5,7 +5,8 @@ use std::mem::take;
 
 use crate::model::{Align, Block, Cell, Inline, Kind, Source, Style, Target, plain};
 use crate::parse::parse;
-use crate::{Body, CodeBlock, Draw, Lost, Macros};
+use crate::theme::Css;
+use crate::{Body, CodeBlock, Draw, Lost, Macros, Theme};
 
 /// The body of a Confluence page or comment in storage format. An error is Markdown that is nested too deep.
 ///
@@ -14,17 +15,21 @@ use crate::{Body, CodeBlock, Draw, Lost, Macros};
 /// `file` gives the content of an image file that the Markdown shows by a relative path, if there is such a file.
 /// A code block that `draw` draws is an image that has the code block in it, as `docs/svg-source.md` says. One of a
 /// language in `macros` is that macro, and not drawn.
+///
+/// `theme` is only about the look: every theme gives the same text.
 pub fn markdown_to_storage(
     markdown: &str,
     file: &dyn Fn(&str) -> Option<Vec<u8>>,
     draw: Draw<'_>,
     macros: &Macros,
+    theme: &Theme,
 ) -> Result<Body, String> {
     let draw = |block: &CodeBlock| if macros.contains_key(block.language()) { None } else { draw(block) };
     let (blocks, lost, mut images) = parse(markdown, file, &draw)?;
     let mut writer = Writer {
         text: String::new(),
         macros,
+        theme,
         shown: BTreeSet::new(),
         tasks: 0,
         attachments: HashSet::new(),
@@ -40,6 +45,7 @@ pub fn markdown_to_storage(
 struct Writer<'a> {
     text: String,
     macros: &'a Macros,
+    theme: &'a Theme,
     /// The names of those of `macros` that `text` has.
     shown: BTreeSet<String>,
     /// The number of the last task: a page cannot have two tasks of one number.
@@ -199,7 +205,9 @@ impl Writer<'_> {
         for inline in line {
             match inline {
                 Inline::Text(text) => self.escaped(text),
-                Inline::Code(text) => self.element("code", |w| w.escaped(text)),
+                Inline::Code(text) => {
+                    self.element(&with_style("code", &self.theme.confluence.code), |w| w.escaped(text));
+                }
                 Inline::Break => self.text += "<br />",
                 Inline::Styled(style, line) => {
                     let tag = match style {
@@ -285,6 +293,12 @@ impl Writer<'_> {
     fn escaped(&mut self, text: &str) {
         self.text += &escape(text);
     }
+}
+
+/// The start of an element, for `Writer::element`.
+fn with_style(name: &str, style: &Css) -> String {
+    let style = style.text();
+    if style.is_empty() { name.to_owned() } else { format!("{name} style=\"{}\"", escape(&style)) }
 }
 
 /// Adds the footnotes that a line is the first to refer to.

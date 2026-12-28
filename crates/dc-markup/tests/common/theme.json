@@ -1,5 +1,9 @@
 {
+  "confluence": {
+    "code": "background-color: var(--ds-background-neutral, #F1F2F4); padding: 2.0px 4.0px;"
+  },
   "jira": {
+    "code": "#006C7A",
     "callouts": {
       "note": "#deebff",
       "tip": "#e3fcef",

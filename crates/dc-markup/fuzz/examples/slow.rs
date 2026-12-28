@@ -20,13 +20,18 @@ mod common;
 const LENGTH: usize = 10_000;
 
 fn write(text: &str) {
-    let _ =
-        markdown_to_storage(text, &|_| Some(b"<svg/>".to_vec()), &|_| Some(Ok("<svg/>".to_owned())), &Macros::new());
+    let _ = markdown_to_storage(
+        text,
+        &|_| Some(b"<svg/>".to_vec()),
+        &|_| Some(Ok("<svg/>".to_owned())),
+        &Macros::new(),
+        &common::THEME,
+    );
 }
 
 fn read(text: &str) {
     let base = Url::parse("https://wiki.example.com").expect("URL");
-    let _ = storage_to_markdown(text, &base, "DEV", &|_| None, &Macros::new());
+    let _ = storage_to_markdown(text, &base, "DEV", &|_| None, &Macros::new(), &common::THEME);
 }
 
 fn write_wiki(text: &str) {

@@ -162,4 +162,9 @@ the block. The image keeps the source in the form of [docs/svg-source.md](docs/s
 of atldc, unless the block names a theme of Mermaid or colors of its own. If `confluence_macros` names a macro
 for `mermaid`, a page gets that instead.
 
+Texts look as the server shows them by itself, except for what is hard to see there. Inline code has a grey
+background in Confluence. Jira has none for a part of a line, so it is teal there. Callouts have the colors that they
+have on GitHub: `> [!NOTE]` is blue, `[!TIP]` green, `[!IMPORTANT]` purple (blue in Confluence), `[!WARNING]` yellow
+and `[!CAUTION]` red. The colors are in [themes/default](themes/default).
+
 `preview` shows what `write` would send. `atldc --help` lists every command and option.

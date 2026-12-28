@@ -38,6 +38,7 @@ What each server lets a body say about its look differs:
   yet.
 - The look is stored in the body when it is written. Another theme changes no text until that is written again, and
   the colours of the earlier theme then count as lost once.
+- Confluence 7.19 and 8.5 show the same look, but the grey of inline code hardly shows in the header of a table.
 - Someone who edits a page in Confluence sees plain elements with a style, and no macro.
 
 ## Alternatives rejected

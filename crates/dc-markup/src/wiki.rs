@@ -15,7 +15,7 @@ use crate::{Body, Draw, Image, Lost, Theme, wiki_read};
 ///
 /// No text becomes a macro, a link or a format.
 ///
-/// `file` and `draw` are as for `markdown_to_storage`.
+/// `file`, `draw` and `theme` are as for `markdown_to_storage`.
 pub fn markdown_to_wiki(
     markdown: &str,
     file: &dyn Fn(&str) -> Option<Vec<u8>>,
@@ -404,11 +404,15 @@ impl<'a> Writer<'a> {
 
     fn pieces(&mut self, line: &[Inline], within: u8, pieces: &mut Vec<Piece>) {
         let is = |mark| within & bit(mark) != 0;
+        let tag = |markup| Piece { what: What::Tag(markup), within };
         for inline in line {
             match inline {
                 Inline::Text(text) => pieces.extend(characters(text, within)),
                 Inline::Code(text) if text.is_empty() => {}
                 Inline::Code(text) => {
+                    // A link has a colour of its own.
+                    let colour = self.theme.jira.code.as_ref().filter(|_| !is('['));
+                    pieces.extend(colour.map(|Colour(colour)| tag(format!("{{color:{colour}}}"))));
                     pieces.push(Piece { what: What::Open('{'), within });
                     let start = pieces.len();
                     pieces.extend(characters(text, within | bit('{')));
@@ -419,6 +423,7 @@ impl<'a> Writer<'a> {
                         }
                     }
                     pieces.push(Piece { what: What::Close('{'), within });
+                    pieces.extend(colour.map(|_| tag("{color}".to_owned())));
                 }
                 // The text of a link cannot have a line break.
                 Inline::Break if is('[') => pieces.extend(characters(" ", within)),
@@ -426,9 +431,7 @@ impl<'a> Writer<'a> {
                 Inline::Styled(style, line) => self.styled(*style, line, within, pieces),
                 Inline::Link { to, title, content } => self.link(to, title, content, within, pieces),
                 Inline::Image { from, alt, title, width } => self.image(from, alt, title, *width, within, pieces),
-                Inline::Anchor(name) => {
-                    pieces.push(Piece { what: What::Anchor(format!("{{anchor:{}}}", anchor(name))), within });
-                }
+                Inline::Anchor(name) => pieces.push(tag(format!("{{anchor:{}}}", anchor(name)))),
                 Inline::Footnote { number, .. } => {
                     let link = format!("[{number}|#fn{number}]");
                     if is('[') {
@@ -512,7 +515,7 @@ impl<'a> Writer<'a> {
         let mut inner = Vec::new();
         self.pieces(content, within | bit('['), &mut inner);
         let after = trim(&mut inner, within, pieces);
-        if inner.iter().all(|piece| matches!(piece.what, What::Anchor(_) | What::Open(_) | What::Close(_))) {
+        if inner.iter().all(|piece| matches!(piece.what, What::Tag(_) | What::Open(_) | What::Close(_))) {
             inner.extend(characters(name, within | bit('[')));
         }
         pieces.push(Piece { what: What::Link, within });
@@ -781,7 +784,8 @@ enum What {
     Address(String),
     Image(String),
     Note(String),
-    Anchor(String),
+    /// That of a macro.
+    Tag(String),
 }
 
 /// `{` is inline code, and `[` the text of a link.
@@ -884,7 +888,7 @@ fn escapes(pieces: &[Piece], place: Place) -> Vec<Escape> {
             _ => None,
         };
         let link = |i: usize| matches!(pieces.get(i).map(|piece| &piece.what), Some(What::Link | What::To { .. }));
-        let anchor = |i: usize| matches!(pieces.get(i).map(|piece| &piece.what), Some(What::Anchor(_)));
+        let tag = |i: usize| matches!(pieces.get(i).map(|piece| &piece.what), Some(What::Tag(_)));
         escapes[i] = match c {
             '\\' if place == Place::Title => Entity,
             // Before a mark the backslash goes away, and two of them break the line.
@@ -911,8 +915,8 @@ fn escapes(pieces: &[Piece], place: Place) -> Vec<Escape> {
                 if alone { Backslash } else { No }
             }
             // `${anchor:a}` and `{anchor:a}}` are text.
-            '$' if anchor(i + 1) => Entity,
-            '}' if anchor(i.wrapping_sub(1)) => Entity,
+            '$' if tag(i + 1) => Entity,
+            '}' if tag(i.wrapping_sub(1)) => Entity,
             c if pieces[i].within & !bit('[') != 0 && !is_common(c) => Entity,
             _ => No,
         };
@@ -1044,6 +1048,8 @@ fn runs_on(pieces: &[Piece], i: usize, place: Place) -> bool {
             What::Note(markup) if markup.starts_with('[') || image && markup.contains('[') => return true,
             What::Image(_) => image = true,
             _ if image => {}
+            // The server takes a coloured text out before it looks for links.
+            What::Char(_) if piece.within & bit('{') != 0 => {}
             What::Char(c) if c.is_ascii_whitespace() || !c.is_ascii() && *c != '\u{a0}' && is_common(*c) => {
                 return false;
             }
@@ -1097,7 +1103,7 @@ fn join(pieces: &[Piece], place: Place) -> String {
                 text += image;
                 text += if side(pieces, after).may_be_letter() { "&#8203;" } else { "" };
             }
-            What::Note(markup) | What::Anchor(markup) => text += markup,
+            What::Note(markup) | What::Tag(markup) => text += markup,
         }
     }
     text
@@ -1106,10 +1112,10 @@ fn join(pieces: &[Piece], place: Place) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme::THEME;
+    use crate::theme::UNSTYLED;
 
     fn check(blocks: Vec<Block>, wiki: &str, lost: &str) {
-        let got = write(blocks, Lost::default(), Vec::new(), &THEME);
+        let got = write(blocks, Lost::default(), Vec::new(), &UNSTYLED);
         assert_eq!((got.text.as_str(), got.lost.to_string().as_str()), (wiki, lost));
     }
 

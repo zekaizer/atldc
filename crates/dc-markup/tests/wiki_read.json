@@ -288,6 +288,18 @@
     "lost": ""
   },
   {
+    "name": "colour-of-the-theme",
+    "wiki": "가{color:#006C7A}{{x}}{color}는 {color:#006c7a}{{y}}{color}",
+    "markdown": "가`x`는 `y`",
+    "lost": ""
+  },
+  {
+    "name": "colour-of-the-theme-elsewhere",
+    "wiki": "{color:#006C7A}x{color} {color:#006C7A}{{y}} z{color} {color:red}{{w}}{color}",
+    "markdown": "x `y` z `w`",
+    "lost": "colour (3)"
+  },
+  {
     "name": "callouts",
     "wiki": "{panel:title=참고|bgColor=#deebff}\na\n{panel}\n{panel:bgColor=#E3FCEF}b{panel}\n{panel:bgColor=#ffebe6}c{panel}\n{panel:bgColor=#eae6ff}d{panel}\n{panel:bgColor=#fffae6}e{panel}",
     "markdown": "> [!note] 참고\n> a\n\n> [!tip]\n> b\n\n> [!caution]\n> c\n\n> [!important]\n> d\n\n> [!warning]\n> e",

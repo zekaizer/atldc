@@ -9,7 +9,7 @@ use std::time::Duration;
 use dc_markup::{Macros, markdown_to_storage, markdown_to_wiki, own_images, wiki_to_markdown};
 use serde::Deserialize;
 
-use common::{THEME, time};
+use common::{THEME, UNSTYLED, time};
 
 #[derive(Deserialize)]
 struct Case {
@@ -24,7 +24,7 @@ fn every_form_has_its_wiki_markup() {
     let cases: Vec<Case> = serde_json::from_str(include_str!("wiki.json")).expect("cases");
     let mut wrong = String::new();
     for case in &cases {
-        let got = markdown_to_wiki(&case.markdown, &|_| None, &|_| None, &THEME).expect("wiki markup");
+        let got = markdown_to_wiki(&case.markdown, &|_| None, &|_| None, &UNSTYLED).expect("wiki markup");
         if (&got.text, got.lost.to_string()) != (&case.wiki, case.lost.clone()) {
             let Case { name, wiki, lost, .. } = case;
             wrong += &format!(
@@ -34,6 +34,51 @@ fn every_form_has_its_wiki_markup() {
         }
     }
     assert!(wrong.is_empty(), "{wrong}");
+}
+
+/// The colour is around each code that is in no link, changes nothing else, and is not lost when the text is read.
+#[test]
+fn inline_code_has_the_colour_of_the_theme() {
+    let start = "{color:#006c7a}";
+    for (markdown, wiki) in [
+        ("`a`", "@{{a}}{color}"),
+        ("가`a`나", "가@{{a}}{color}나"),
+        ("`a``b` ", "@{{a``b}}{color}"),
+        ("**`a`**를", "{*}@{{a}}{color}{*}를"),
+        ("~~b `a`~~", "-b @{{a}}{color}-"),
+        // `${color}` and `{{color}` are something else.
+        ("$`a` {`a`} }`a`{", "&#36;@{{a}}{color} \\{@{{a}}{color}&#125; }@{{a}}{color}\\{"),
+        ("## b `a`", "h2. b @{{a}}{color}"),
+        ("| `a` |\n|---|\n| `b` |", "|| @{{a}}{color} ||\n| @{{b}}{color} |"),
+        // A link has a colour of its own.
+        ("[`a`](https://x.y) `b`", "[{{a}}|https://x.y] @{{b}}{color}"),
+        // The server takes the coloured text out first, so the space in it does not end the address before it.
+        ("[a](https://x.y)`b c`[d](https://x.y)", "[a|https://x.y|]@{{b c}}{color}[d|https://x.y]"),
+        ("> [!note] `a`\n> `b`", "{panel:title=a|bgColor=#deebff}\n@{{b}}{color}\n{panel}"),
+    ] {
+        let got = markdown_to_wiki(markdown, &|_| None, &|_| None, &THEME).expect("wiki markup").text;
+        assert_eq!(got, wiki.replace('@', start), "{markdown}");
+    }
+
+    let cases: Vec<Case> = serde_json::from_str(include_str!("wiki.json")).expect("cases");
+    let bare = |wiki: &str| {
+        let wiki = wiki.replace(start, "").replace("{color}", "").replace("&#36;", "$").replace("&#125;", "}");
+        wiki.replace("{{{}", "{{").replace("{}}}", "}}")
+    };
+    let mut coloured = 0;
+    for Case { name, markdown, .. } in &cases {
+        let write = |theme| markdown_to_wiki(markdown, &|_| None, &|_| None, theme).expect("wiki markup");
+        let read = |wiki: &str| {
+            let got = wiki_to_markdown(wiki, &[], &|_| None, &THEME);
+            (got.text, got.lost.to_string())
+        };
+        let (plain, themed) = (write(&UNSTYLED), write(&THEME));
+        coloured += themed.text.matches(start).count();
+        assert_eq!(bare(&themed.text), bare(&plain.text), "{name}");
+        assert_eq!(themed.lost.to_string(), plain.lost.to_string(), "{name}");
+        assert_eq!(read(&themed.text), read(&plain.text), "{name}: {}", themed.text);
+    }
+    assert!(coloured > 10, "only {coloured} codes have a colour");
 }
 
 #[test]
@@ -46,13 +91,13 @@ fn a_checkbox_that_is_not_lost_comes_back() {
         ("- a\n  - [ ] b\n- [x] **c**\n  - d", "- a\n  - [ ] b\n\n* [x] **c**\n  - d", mixed),
         ("> - [ ] a\n> - b", "> - [ ] a\n>\n> * b", mixed),
     ] {
-        let wiki = markdown_to_wiki(markdown, &|_| None, &|_| None, &THEME).expect("wiki markup");
+        let wiki = markdown_to_wiki(markdown, &|_| None, &|_| None, &UNSTYLED).expect("wiki markup");
         assert_eq!(wiki.lost.to_string(), lost, "{markdown}");
-        assert_eq!(wiki_to_markdown(&wiki.text, &[], &|_| None, &THEME).text, back, "{}", wiki.text);
+        assert_eq!(wiki_to_markdown(&wiki.text, &[], &|_| None, &UNSTYLED).text, back, "{}", wiki.text);
     }
     // A sign without a text is no checkbox, so its list has none.
     let wiki =
-        markdown_to_wiki("- [ ] a\n- [x]\n  ```\n  b\n  ```", &|_| None, &|_| None, &THEME).expect("wiki markup");
+        markdown_to_wiki("- [ ] a\n- [x]\n  ```\n  b\n  ```", &|_| None, &|_| None, &UNSTYLED).expect("wiki markup");
     assert_eq!(wiki.lost.to_string(), "checkbox (2)", "{}", wiki.text);
 }
 
@@ -70,8 +115,8 @@ fn the_names_of_images_are_found_in_the_text_that_shows_them() {
     };
     let markdown = "a_![](그림_1-b.svg)_ ![](x.drawio.svg) ![](x.drawio.png) ![](e.jpeg) ![](f.gif) ![](g.webp) ![](h.bmp)\n\n\
                     | ![](c.png) | [![](d.svg)](https://a.b) |\n|-|-|";
-    let wiki = markdown_to_wiki(markdown, &file, &|_| None, &THEME).expect("wiki markup");
-    let storage = markdown_to_storage(markdown, &file, &|_| None, &Macros::new()).expect("storage format");
+    let wiki = markdown_to_wiki(markdown, &file, &|_| None, &UNSTYLED).expect("wiki markup");
+    let storage = markdown_to_storage(markdown, &file, &|_| None, &Macros::new(), &UNSTYLED).expect("storage format");
     for body in [wiki, storage] {
         let names: Vec<_> = body.images.iter().map(|image| image.name.clone()).collect();
         assert_eq!(names.len(), 9, "{names:?}");
@@ -101,7 +146,7 @@ fn an_svg_is_an_image_to_attach() {
         &format!("앞 {svg}\n\n| ![\\|50](①.svg) |\n|---|"),
         &|path| (path == "①.svg").then(|| svg.replace("구조", "표").into_bytes()),
         &|_| None,
-        &THEME,
+        &UNSTYLED,
     );
     let body = body.expect("wiki markup");
     let names: Vec<_> = body.images.iter().map(|image| image.name.as_str()).collect();
@@ -115,7 +160,7 @@ fn an_svg_is_an_image_to_attach() {
 #[test]
 fn an_svg_that_the_text_does_not_show_is_not_attached() {
     let markdown = "> [!info] a <svg xmlns=\"http://www.w3.org/2000/svg\"><title>b</title></svg>\n> c";
-    let body = markdown_to_wiki(markdown, &|_| None, &|_| None, &THEME).expect("wiki markup");
+    let body = markdown_to_wiki(markdown, &|_| None, &|_| None, &UNSTYLED).expect("wiki markup");
     assert_eq!((body.images.len(), body.lost.to_string().as_str()), (0, "title format"), "{}", body.text);
 }
 
@@ -205,8 +250,11 @@ fn awkward_pieces_make_no_macro() {
             for length in 0..8 {
                 let mut markdown = format!("{first}{second}");
                 (0..length).for_each(|_| markdown += next());
-                let wiki = markdown_to_wiki(&markdown, &|_| None, &|_| None, &THEME).expect("wiki markup").text;
-                assert_eq!(wiki, markdown_to_wiki(&markdown, &|_| None, &|_| None, &THEME).expect("wiki markup").text);
+                let wiki = markdown_to_wiki(&markdown, &|_| None, &|_| None, &UNSTYLED).expect("wiki markup").text;
+                assert_eq!(
+                    wiki,
+                    markdown_to_wiki(&markdown, &|_| None, &|_| None, &UNSTYLED).expect("wiki markup").text
+                );
                 no_macro(&wiki);
             }
         }
@@ -215,8 +263,9 @@ fn awkward_pieces_make_no_macro() {
 
 #[test]
 fn a_long_line_takes_no_longer_than_its_length() {
-    let time =
-        |markdown: &str| time(|| drop(markdown_to_wiki(markdown, &|_| None, &|_| None, &THEME).expect("wiki markup")));
+    let time = |markdown: &str| {
+        time(|| drop(markdown_to_wiki(markdown, &|_| None, &|_| None, &UNSTYLED).expect("wiki markup")))
+    };
     for piece in [
         "a",
         "*",

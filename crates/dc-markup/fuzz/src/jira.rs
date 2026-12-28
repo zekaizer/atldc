@@ -39,7 +39,7 @@ pub fn is_read(wiki: &str) {
     assert!(!has_control, "a control character, {markdown:?}\n{}", context());
 
     let ask = |path: &str| panic!("an issue asks for the file {path:?}\n{}", context());
-    let Body { text: body, lost: more, .. } = markdown_to_storage(&markdown, &ask, &|_| None, &Macros::new())
+    let Body { text: body, lost: more, .. } = markdown_to_storage(&markdown, &ask, &|_| None, &Macros::new(), &THEME)
         .unwrap_or_else(|problem| panic!("{problem}\n{}", context()));
     let more = more.to_string();
     // The writer of pages names what is no address and no attachment, and an image that is not of the web.
@@ -199,7 +199,7 @@ pub fn is_written(markdown: &str) {
 
 /// What the Markdown is as the body of a page.
 fn body_of(markdown: &str) -> Vec<Node> {
-    let body = markdown_to_storage(markdown, &file, &|_| None, &Macros::new())
+    let body = markdown_to_storage(markdown, &file, &|_| None, &Macros::new(), &THEME)
         .unwrap_or_else(|e| panic!("{e}\n{markdown}"))
         .text;
     strict(&body).unwrap_or_else(|e| panic!("not well-formed, {e}\n{markdown}\n{body}"))

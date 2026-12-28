@@ -10,7 +10,7 @@ use dc_markup::{
 use serde::Deserialize;
 use url::Url;
 
-use common::{THEME, time};
+use common::{THEME, UNSTYLED, time};
 
 #[derive(Deserialize)]
 struct Case {
@@ -44,7 +44,7 @@ fn a_file_of_draw_io_comes_back_with_its_name() {
     let write = |markdown: &str, width: u32| {
         let svg = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\"/>");
         let body =
-            markdown_to_wiki(markdown, &|_| Some(svg.clone().into_bytes()), &|_| None, &THEME).expect("wiki markup");
+            markdown_to_wiki(markdown, &|_| Some(svg.clone().into_bytes()), &|_| None, &UNSTYLED).expect("wiki markup");
         (body.images[0].name.clone(), body.text)
     };
     let (name, wiki) = write("![a](img/net.drawio.svg)", 40);
@@ -97,7 +97,8 @@ fn an_image_that_is_shown_often() {
         let wiki = "!a.svg!\n\n".repeat(1000);
         let storage = "<p><ac:image><ri:attachment ri:filename=\"a.svg\"/></ac:image></p>".repeat(1000);
         let read_wiki = || wiki_to_markdown(&wiki, &["a.svg"], &file, &THEME);
-        let read_storage = || storage_to_markdown(&storage, &base, "DEV", &file, &Macros::new()).expect("Markdown");
+        let read_storage =
+            || storage_to_markdown(&storage, &base, "DEV", &file, &Macros::new(), &UNSTYLED).expect("Markdown");
         for read in [&read_wiki as &dyn Fn() -> Converted, &read_storage] {
             let mut got = None;
             let time = time(|| got = Some(read()));
@@ -113,7 +114,7 @@ fn an_image_that_is_shown_often() {
 
 /// Also shows that no text of a server names a file of the computer.
 fn to_wiki(markdown: &str) -> String {
-    markdown_to_wiki(markdown, &|path| panic!("attaches {path}: {markdown}"), &|_| None, &THEME)
+    markdown_to_wiki(markdown, &|path| panic!("attaches {path}: {markdown}"), &|_| None, &UNSTYLED)
         .unwrap_or_else(|problem| panic!("{problem}: {markdown}"))
         .text
 }

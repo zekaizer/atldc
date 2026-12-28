@@ -109,7 +109,9 @@ impl Shown {
                 let space = if name == "ac:anchor" { "" } else { " " };
                 value.split_whitespace().collect::<Vec<_>>().join(space)
             };
-            let attributes = element.attributes.iter().map(|(name, value)| (name, words(name, value)));
+            // The style of code is from the theme.
+            let own = element.attributes.iter().filter(|(name, _)| element.name != "code" || name != "style");
+            let attributes = own.map(|(name, value)| (name, words(name, value)));
             let attributes =
                 attributes.filter(|(_, value)| !value.is_empty()).map(|(name, value)| format!(" {name}={value:?}"));
             element.name.clone() + &attributes.collect::<String>()

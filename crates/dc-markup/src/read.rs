@@ -14,7 +14,7 @@ use crate::markdown::{
     quote, table,
 };
 use crate::model::{Align, Kind, Style, pixels};
-use crate::{Converted, Files, Lost, Macros};
+use crate::{Converted, Files, Lost, Macros, Theme};
 
 /// The Markdown of a Confluence page. An error is a body that is not well-formed, nested too deep or with too large tables.
 ///
@@ -25,12 +25,15 @@ use crate::{Converted, Files, Lost, Macros};
 ///
 /// An image that is alone in a paragraph, and whose file has the code block that it is drawn from, is that code block. So
 /// is a macro in `macros` where Markdown can have a block.
+///
+/// The look that `theme` gives is not in `lost`.
 pub fn storage_to_markdown(
     storage: &str,
     base: &Url,
     space: &str,
     file: Files<'_>,
     macros: &Macros,
+    theme: &Theme,
 ) -> Result<Converted, String> {
     let nodes = parse(storage)?;
     let new = || Writer {
@@ -41,6 +44,7 @@ pub fn storage_to_markdown(
         shown: BTreeSet::new(),
         diagrams: Diagrams::new(file),
         macros,
+        theme,
         names: HashMap::new(),
         headings: Vec::new(),
         anchors: HashMap::new(),
@@ -310,6 +314,7 @@ struct Writer<'a, 'f> {
     shown: BTreeSet<String>,
     diagrams: Diagrams<'f>,
     macros: &'a Macros,
+    theme: &'a Theme,
     /// How links in Markdown name the headings, by the anchors that Confluence gives them.
     names: HashMap<String, String>,
     /// What the headings say, with `{#name}` for each anchor.
@@ -1197,7 +1202,8 @@ impl Writer<'_, '_> {
 
     /// Counts what is lost by showing only the content of `element`.
     fn note(&mut self, element: &Element) {
-        let has = |name| property(element, name).is_some();
+        let own = has_code(&element.name).then_some(&self.theme.confluence.code);
+        let has = |name| property(element, name).is_some_and(|value| !own.is_some_and(|own| own.has(name, value)));
         let attribute = |name| element.attribute(name).is_some();
         let has_colour =
             |parameter: &Element| parameter.attribute("ac:name").is_some_and(|name| name.ends_with("Color"));
@@ -1434,6 +1440,7 @@ fn trimmed(code: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::theme::THEME;
     use crate::{CodeBlock, File, markdown_to_storage, with_source};
 
     fn convert(storage: &str) -> Result<Converted, String> {
@@ -1448,6 +1455,7 @@ mod tests {
             "DEV",
             &file,
             &Macros::new(),
+            &THEME,
         )
     }
 
@@ -1456,7 +1464,7 @@ mod tests {
         let macros = Macros::from([("puml".to_owned(), "plantuml".to_owned())]);
         let convert = |storage: &str| {
             let base = Url::parse("https://wiki.example.com/c").expect("URL");
-            let got = storage_to_markdown(storage, &base, "DEV", &|_| None, &macros).expect("Markdown");
+            let got = storage_to_markdown(storage, &base, "DEV", &|_| None, &macros, &THEME).expect("Markdown");
             (got.text, got.lost.to_string())
         };
         let body = "<ac:plain-text-body><![CDATA[a -> b\n\n  c]]></ac:plain-text-body>";
@@ -1489,7 +1497,7 @@ mod tests {
             let parameter = format!("<ac:parameter ac:name=\"language\">{language}</ac:parameter>");
             let body = "<ac:plain-text-body><![CDATA[a]]></ac:plain-text-body>";
             let storage = macro_of("code", &format!("{parameter}{body}"));
-            let got = storage_to_markdown(&storage, &base, "DEV", &|_| None, &macros).expect("Markdown");
+            let got = storage_to_markdown(&storage, &base, "DEV", &|_| None, &macros, &THEME).expect("Markdown");
             assert_eq!((got.text, got.lost.to_string()), (format!("```{language}\na\n```"), lost.to_owned()));
         }
     }
@@ -1499,8 +1507,8 @@ mod tests {
         let macros = Macros::from([("log".to_owned(), "noformat".to_owned()), ("box".to_owned(), "info".to_owned())]);
         let base = Url::parse("https://wiki.example.com/c").expect("URL");
         let markdown = "```log\na\n```\n\n```box\nb\n```\n\n> [!note]\n> c";
-        let body = markdown_to_storage(markdown, &|_| None, &|_| None, &macros).expect("storage format");
-        let got = storage_to_markdown(&body.text, &base, "DEV", &|_| None, &macros).expect("Markdown");
+        let body = markdown_to_storage(markdown, &|_| None, &|_| None, &macros, &THEME).expect("storage format");
+        let got = storage_to_markdown(&body.text, &base, "DEV", &|_| None, &macros, &THEME).expect("Markdown");
         assert_eq!((got.text.as_str(), got.lost.to_string()), (markdown, String::new()), "{}", body.text);
     }
 
@@ -2061,7 +2069,7 @@ mod tests {
             Some(File { path: format!("{name}.svg"), content: content.as_bytes() })
         };
         let base = Url::parse("https://wiki.example.com/c").expect("URL");
-        let got = storage_to_markdown(storage, &base, "DEV", &file, &Macros::new()).expect("Markdown");
+        let got = storage_to_markdown(storage, &base, "DEV", &file, &Macros::new(), &THEME).expect("Markdown");
         (got.text, got.lost.to_string(), got.files.into_iter().collect())
     }
 
@@ -2408,6 +2416,13 @@ mod tests {
             &[("colour", 1), ("hidden text", 2)],
         );
         check("<p style=\"display: block\">a</p>", "a");
+        let code = |style: &str| format!("<p><code style=\"{style}\">a</code></p>");
+        // As Confluence 9.2 stores what `THEME` gives.
+        check(&code("padding: 2.0px 4.0px;background-color:var(--ds-background-neutral,#F1F2F4);"), "`a`");
+        check_lost(&code("background-color: rgb(255,0,0);"), "`a`", &[("colour", 1)]);
+        check_lost(&code("background-color: var(--ds-background-neutral,#F1F2F4);color: red"), "`a`", &[("colour", 1)]);
+        let not_code = "<p><b style=\"background-color:var(--ds-background-neutral,#F1F2F4);\">a</b></p>";
+        check_lost(not_code, "**a**", &[("colour", 1)]);
         check_lost(
             "<p>a<ac:inline-comment-marker ac:ref=\"u\">b</ac:inline-comment-marker></p>",
             "ab",

@@ -17,8 +17,8 @@ use crate::{Converted, Files, Lost, Theme};
 
 /// The Markdown of a Jira description or comment.
 ///
-/// `attachments` are the names of those that the issue has: `[^a-z]` is a link only if one is called `a-z`. `file` is as
-/// for `storage_to_markdown`.
+/// `attachments` are the names of those that the issue has: `[^a-z]` is a link only if one is called `a-z`. `file` and
+/// `theme` are as for `storage_to_markdown`.
 ///
 /// No text becomes a format or a link. A tag that the server does not know, such as `{status}`, is text, as the server
 /// shows it, but a macro of another server if it has a line of its own or a parameter. An icon becomes a character, and
@@ -212,12 +212,16 @@ impl Reader<'_> {
                 pieces.push(Piece::Done(Part::Blocks(vec![Block::Callout { kind, title, body }])));
             }
             "color" if !is_deep => {
-                self.lost.add("colour");
                 let inner = self.pieces(open, body);
                 let mut lines = lines(inner);
                 // The server drops the line break before the end.
                 lines.pop_if(|line| line.iter().all(|piece| matches!(piece, Piece::Char(c) if is_blank(c))));
-                pieces.extend(self.text(lines).into_iter().map(Piece::Done));
+                let parts = self.text(lines);
+                let is_theme = self.theme.jira.code.as_ref().is_some_and(|own| own.0.eq_ignore_ascii_case(options));
+                if !(is_theme && matches!(&parts[..], [Part::Inline(Inline::Code(_))])) {
+                    self.lost.add("colour");
+                }
+                pieces.extend(parts.into_iter().map(Piece::Done));
             }
             _ if close.is_some() && !is_deep && self.is_macro(&name, options, start, open) => {
                 self.lost.add(&format!("macro {name}"));
