@@ -99,9 +99,11 @@ Measured with Jira 9.12 and Confluence 7.19 and 9.2:
 3. **`issue transition --to` takes the name of the new status**, or of the transition. `read issue show` lists what is
    possible.
 4. **`issue link` and `issue unlink` read as a sentence**: `PROJ-1 "is blocked by" PROJ-2`. A link that is there already
-   is no change, and atldc says so. `issue link-url` and `issue unlink-url` do the same for web pages, such as those of
-   Confluence. Without `--title` the link shows the URL: to ask Confluence for the title of a page takes another token.
-   `read issue show` gives these links as a field, also with `--json`, where it is `remotelink`.
+   is no change, and atldc says so. Types of links can share a phrase. Then it is refused, with the phrases that name the
+   type too, such as `"causes (Incident)"`, and both commands take those.
+   `issue link-url` and `issue unlink-url` do the same for web pages, such as those of Confluence. Without `--title` the
+   link shows the URL: to ask Confluence for the title of a page takes another token. `read issue show` gives these links
+   as a field, also with `--json`, where it is `remotelink`.
 5. **A value that the server does not know is refused with those that it has**: fields, options, statuses, relations and
    users. There are no commands that only list them.
 6. **`page rename`, `page move` and `page label`** change the title, the parent and the labels, and never the body.

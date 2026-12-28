@@ -17,34 +17,31 @@ pub fn link(client: &Client<'_>, key: &str, relation: &str, other: &str) -> Resu
     }
     let found = client.get(&["rest", "api", "2", "issueLinkType"], &[], "issueLinkTypes")?;
     let kinds = found["issueLinkTypes"].as_array().into_iter().flatten();
-    let phrases: Vec<_> = kinds
+    let all: Vec<_> = kinds
         .flat_map(|kind| {
-            let [outward, inward] = [text(&kind["outward"]), text(&kind["inward"])];
+            let [outward, inward] = ["outward", "inward"].map(|side| Relation::of(kind, side));
             // A type can have one phrase for both directions.
-            let inward = Some((kind, false, inward)).filter(|(.., inward)| *inward != outward);
-            [Some((kind, true, outward)), inward].into_iter().flatten()
+            let inward = Some(inward).filter(|inward| inward.phrase != outward.phrase);
+            [Some(((kind, true), outward)), inward.map(|inward| ((kind, false), inward))].into_iter().flatten()
         })
         .collect();
-    let named = |is: &dyn Fn(&str) -> bool| phrases.iter().filter(|(.., phrase)| is(phrase)).collect::<Vec<_>>();
-    let mut found = named(&|phrase| phrase == relation);
-    if found.is_empty() {
-        found = named(&|phrase| is_same(phrase, relation));
-    }
-    let [(kind, is_outward, phrase)] = found[..] else {
-        return Err(Failure::refused(if found.is_empty() {
-            let all: Vec<_> = phrases.iter().map(|(.., phrase)| phrase.as_str()).collect();
-            format!("no link reads as {relation:?}; there are: {}", all.join(", "))
-        } else {
-            let kinds: Vec<_> = found.iter().map(|(kind, ..)| text(&kind["name"])).collect();
-            format!("links of several types read as {relation:?}: {}", kinds.join(", "))
-        }));
+    let found = meant(&all, relation);
+    let [((kind, is_outward), one)] = found[..] else {
+        if !found.is_empty() {
+            return Err(open(relation, &found));
+        }
+        let is_shared = |one: &Relation| all.iter().filter(|(_, other)| other.phrase == one.phrase).count() > 1;
+        let shown = |one: &Relation| if is_shared(one) { one.full() } else { one.phrase.clone() };
+        let all: Vec<_> = all.iter().map(|(_, one)| shown(one)).collect();
+        return Err(Failure::refused(format!("no link reads as {relation:?}; there are: {}", all.join(", "))));
     };
+    let shown = one.as_in(relation);
     let name = jira::name(&issue);
     let url = client.url(&["browse", &text(key)]);
     // Jira answers a second request for the same link as the first one, and makes nothing.
-    let is_known = |link: &&Value| link["type"]["name"] == kind["name"] && side(link).0 == *phrase;
+    let is_known = |link: &&Value| link["type"]["name"] == kind["name"] && side(link).0.phrase == one.phrase;
     if let Some(known) = to(&issue, other_key).find(is_known) {
-        let name = format!("{name}, which has this link already: {}", or_dash(known));
+        let name = format!("{name}, which has this link already: {shown} {}", or_dash(side(known).1));
         return Ok(Steps { name, url, steps: Vec::new() });
     }
     // The outward phrase is what the inward issue does.
@@ -53,19 +50,25 @@ pub fn link(client: &Client<'_>, key: &str, relation: &str, other: &str) -> Resu
         "type": {"name": kind["name"]}, "inwardIssue": {"key": inward}, "outwardIssue": {"key": outward}
     });
     let request = Request::act(client.url(&["rest", "api", "2", "issueLink"]), body, Value::is_null);
-    Ok(Steps { name, url, steps: vec![(format!("Link: - -> {phrase} {}\n", or_dash(&other)), request)] })
+    Ok(Steps { name, url, steps: vec![(format!("Link: - -> {shown} {}\n", or_dash(&other)), request)] })
 }
 
 /// Removes the link of the issue `key` to `other` that reads as `relation`.
 pub fn unlink(client: &Client<'_>, key: &str, relation: &str, other: &str) -> Result<Steps, Failure> {
     let issue = with_links(client, key)?;
     let name = jira::name(&issue);
+    let other_key = json!(other);
+    let all: Vec<_> = to(&issue, &other_key).map(|link| (link, side(link).0)).collect();
+    let found = meant(&all, relation);
     // There can be one in each direction, with the same phrase for both.
-    let steps: Vec<_> = to(&issue, &json!(other))
-        .filter(|link| is_same(&side(link).0, relation))
-        .map(|link| {
+    if found.iter().any(|(_, one)| one.kind != found[0].1.kind) {
+        return Err(open(relation, &found));
+    }
+    let steps: Vec<_> = found
+        .iter()
+        .map(|(link, one)| {
             let url = client.url(&["rest", "api", "2", "issueLink", &text(&link["id"])]);
-            (format!("Link: {} -> -\n", or_dash(link)), Request::delete(url))
+            (format!("Link: {} {} -> -\n", one.as_in(relation), or_dash(side(link).1)), Request::delete(url))
         })
         .collect();
     if steps.is_empty() {
@@ -135,10 +138,50 @@ fn to<'a>(issue: &'a Value, key: &'a Value) -> impl Iterator<Item = &'a Value> {
 }
 
 /// What the issue that has `link` does to the other one, and that one.
-fn side(link: &Value) -> (String, &Value) {
+fn side(link: &Value) -> (Relation, &Value) {
     let (phrase, other) =
         if link["outwardIssue"].is_object() { ("outward", "outwardIssue") } else { ("inward", "inwardIssue") };
-    (text(&link["type"][phrase]), &link[other])
+    (Relation::of(&link["type"], phrase), &link[other])
+}
+
+/// What links of one type read as from one of their sides.
+struct Relation {
+    phrase: String,
+    /// The name of the type.
+    kind: String,
+}
+
+impl Relation {
+    fn of(kind: &Value, side: &str) -> Self {
+        Self { phrase: text(&kind[side]), kind: text(&kind["name"]) }
+    }
+
+    /// Clear also if several types have the phrase.
+    fn full(&self) -> String {
+        format!("{} ({})", self.phrase, self.kind)
+    }
+
+    /// With the name of the type if `wanted` has it.
+    fn as_in(&self, wanted: &str) -> String {
+        if is_same(&self.phrase, wanted) { self.phrase.clone() } else { self.full() }
+    }
+}
+
+/// Those of `all` that `wanted` means. It is a phrase, or one with the name of its type as `full` gives it. One in the same
+/// capitals goes before the others.
+fn meant<'a, T>(all: &'a [(T, Relation)], wanted: &str) -> Vec<&'a (T, Relation)> {
+    let ways: [&dyn Fn(&Relation) -> bool; 4] =
+        [&|one| one.phrase == wanted, &|one| one.full() == wanted, &|one| is_same(&one.phrase, wanted), &|one| {
+            is_same(&one.full(), wanted)
+        }];
+    let found = ways.iter().map(|is| all.iter().filter(|(_, one)| is(one)).collect::<Vec<_>>());
+    found.into_iter().find(|found| !found.is_empty()).unwrap_or_default()
+}
+
+/// Refuses `wanted`, which means all of `found`.
+fn open<T>(wanted: &str, found: &[&(T, Relation)]) -> Failure {
+    let all: Vec<_> = found.iter().map(|(_, one)| format!("\"{}\"", one.full())).collect();
+    Failure::refused(format!("several relations read as {wanted:?}; give one of these: {}", all.join(", ")))
 }
 
 fn is_same(phrase: &str, relation: &str) -> bool {

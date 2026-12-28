@@ -140,6 +140,11 @@ fn a_link_reads_as_a_sentence() {
     link("reverse", "blocks", "PROJ-3", &sent("Blocks", "PROJ-1", "PROJ-3"), "blocks PROJ-3 Fix (Open)");
     // Two types have this phrase but for the capitals.
     link("exact", "Causes", "PROJ-2", &sent("Problem", "PROJ-1", "PROJ-2"), "Causes PROJ-2 Crash at start (Open)");
+    // What the refusal of an open phrase gives.
+    let caused = sent("Problem", "PROJ-2", "PROJ-1");
+    let line = "is caused by (Problem) PROJ-2 Crash at start (Open)";
+    link("full", "is caused by (Problem)", "PROJ-2", &caused, line);
+    link("full-capitals", "Is caused by (problem)", "PROJ-2", &caused, line);
     link("moved", "blocks", "OLD-7", &sent("Blocks", "PROJ-1", "PROJ-2"), "blocks PROJ-2 Crash at start (Open)");
 }
 
@@ -170,10 +175,13 @@ fn a_link_that_is_there_is_no_change() {
 
 #[test]
 fn a_link_that_cannot_be_made_is_refused_with_what_can() {
-    let all = "blocks, is blocked by, relates to, causes, is caused by, Causes";
+    let all = "blocks, is blocked by, relates to, causes, is caused by (Cause), Causes, is caused by (Problem)";
     refused("relation", &["link", "PROJ-1", "stops", "PROJ-2"], 2, &["\"stops\"", all]);
     refused("type", &["link", "PROJ-1", "Problem", "PROJ-2"], 2, &["\"Problem\"", all]);
-    refused("both", &["link", "PROJ-1", "is caused by", "PROJ-2"], 2, &["\"is caused by\"", "Cause, Problem"]);
+    let each = "\"is caused by\"; give one of these: \"is caused by (Cause)\", \"is caused by (Problem)\"";
+    refused("both", &["link", "PROJ-1", "is caused by", "PROJ-2"], 2, &[each]);
+    let each = "\"CAUSES\"; give one of these: \"causes (Cause)\", \"Causes (Problem)\"";
+    refused("both", &["link", "PROJ-1", "CAUSES", "PROJ-2"], 2, &[each]);
     refused("itself", &["link", "PROJ-1", "blocks", "PROJ-1"], 2, &["PROJ-1", "itself"]);
     refused("no-other", &["link", "PROJ-1", "blocks", "PROJ-9"], 4, &["issue PROJ-9", "Issue Does Not Exist"]);
     refused("no-issue", &["link", "PROJ-8", "blocks", "PROJ-2"], 4, &["issue PROJ-8", "Issue Does Not Exist"]);
@@ -192,6 +200,78 @@ fn a_link_is_removed_without_allow_delete() {
     unlink("unlink", "Is blocked by", &["501"]);
     // Both read as the same sentence.
     unlink("unlink-both", "relates to", &["502", "503"]);
+}
+
+/// PROJ-1 as `answer` gives it, but with links of three types to PROJ-3 that read as "causes" in capitals or not.
+fn causing(line: &str) -> Reply {
+    if !line.starts_with("GET /rest/api/2/issue/PROJ-1?") {
+        return answer(line);
+    }
+    let link = |id: &str, name: &str, outward: &str| {
+        let kind = json!({"name": name, "inward": "is caused by", "outward": outward});
+        json!({"id": id, "type": kind, "outwardIssue": issue("PROJ-3", "Fix", Value::Null)})
+    };
+    let links = [link("505", "Cause", "causes"), link("506", "Incident", "causes"), link("507", "Problem", "Causes")];
+    ok(issue("PROJ-1", "Login fails", json!(links)))
+}
+
+#[test]
+fn only_a_link_of_one_type_is_removed() {
+    let unlink = |grade: &str, relation: &str| {
+        let server = Server::by_line(|line, _| causing(line));
+        let out = call("one-type", &server, &[grade, "unlink", "PROJ-1", relation, "PROJ-3"]);
+        (out, changes(&server))
+    };
+    for (relation, id, shown) in [
+        ("Causes", "507", "Causes"),
+        ("causes (Incident)", "506", "causes (Incident)"),
+        ("Causes (cause)", "505", "causes (Cause)"),
+        ("causes (problem)", "507", "Causes (Problem)"),
+    ] {
+        let (out, changed) = unlink("write", relation);
+        done(&out);
+        assert!(out.stdout.ends_with(&format!(")\nLink: {shown} PROJ-3 Fix (Open) -> -\n")), "{}", out.stdout);
+        assert_eq!(changed, [(format!("DELETE /rest/api/2/issueLink/{id}"), Value::Null)], "{relation}");
+    }
+    for (relation, all) in [
+        ("causes", &["causes (Cause)", "causes (Incident)"][..]),
+        ("CAUSES", &["causes (Cause)", "causes (Incident)", "Causes (Problem)"]),
+    ] {
+        for grade in ["preview", "write"] {
+            let (out, changed) = unlink(grade, relation);
+            let all: Vec<_> = all.iter().map(|one| format!("{one:?}")).collect();
+            failed(&out, 2, &[&format!("{relation:?}; give one of these: {}\n", all.join(", "))]);
+            assert_eq!(changed, []);
+        }
+    }
+    let (out, _) = unlink("write", "causes (Blocks)");
+    failed(&out, 2, &["no link \"causes (Blocks)\" PROJ-3; it has: causes PROJ-3"]);
+}
+
+/// Rust writes an accent of its own as an escape in a text for debugging.
+#[test]
+fn a_refusal_gives_a_relation_as_it_is_to_be_typed() {
+    let kinds = ["A", "B"].map(|name| json!({"name": name, "inward": "de\u{301}pend de", "outward": "bloque"}));
+    let server = Server::by_line(move |line, _| match line {
+        "GET /rest/api/2/issueLinkType" => ok(json!({"issueLinkTypes": kinds})),
+        _ => answer(line),
+    });
+    let out = call("typed", &server, &["preview", "link", "PROJ-1", "de\u{301}pend de", "PROJ-2"]);
+    failed(&out, 2, &["give one of these: \"de\u{301}pend de (A)\", \"de\u{301}pend de (B)\"\n"]);
+}
+
+/// One of another type with the same phrase does not count.
+#[test]
+fn a_link_of_the_same_type_is_known() {
+    let link = |relation: &str| {
+        let server = Server::by_line(|line, _| causing(line));
+        let out = call("same-type", &server, &["write", "link", "PROJ-1", relation, "PROJ-3"]);
+        done(&out);
+        (out.stdout, changes(&server).len())
+    };
+    let (text, changed) = link("causes (Cause)");
+    assert!(text.contains("which has this link already: causes (Cause) PROJ-3 Fix (Open)\n"), "{text}");
+    assert_eq!(changed, 0);
 }
 
 #[test]
