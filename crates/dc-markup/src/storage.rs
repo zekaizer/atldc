@@ -1,12 +1,15 @@
 //! Writes the storage format of Confluence.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::mem::take;
+use std::rc::Rc;
+use std::slice::from_ref;
 
 use crate::model::{Align, Block, Cell, Inline, Kind, Source, Style, Target, Task, USER_KEY, plain};
 use crate::parse::parse;
 use crate::read::without_anchors;
 use crate::theme::Css;
+use crate::words::line_key;
 use crate::{Body, CodeBlock, Draw, Lost, Macros, Theme};
 
 /// The body of a Confluence page or comment in storage format. An error is Markdown that is nested too deep.
@@ -50,6 +53,8 @@ pub struct Writer<'a> {
     pub attachments: HashSet<String>,
     /// The footnotes that so far only a title of `expand` refers to, which has no links.
     unplaced: HashSet<usize>,
+    /// The links that the page had before, by their `line_key`. A link that says the same is written like that.
+    pub links: Rc<HashMap<String, &'a str>>,
     /// The anchors that the page had before. A text such as `{#name}` stands for them.
     pub anchors: HashSet<String>,
     pub lost: Lost,
@@ -67,6 +72,7 @@ impl<'a> Writer<'a> {
             tasks,
             attachments: HashSet::new(),
             unplaced: HashSet::new(),
+            links: Rc::default(),
             anchors: HashSet::new(),
             lost: Lost::default(),
         }
@@ -222,6 +228,13 @@ impl<'a> Writer<'a> {
 
     pub fn line(&mut self, line: &[Inline]) {
         for inline in line {
+            if matches!(inline, Inline::Link { .. })
+                && !self.links.is_empty()
+                && let Some(link) = self.links.get(&line_key(from_ref(inline)))
+            {
+                self.text += link;
+                continue;
+            }
             match inline {
                 Inline::Text(text) => {
                     let mut parts = text.split("{#");

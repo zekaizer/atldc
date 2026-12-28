@@ -481,6 +481,32 @@ fn a_link_stays_when_its_heading_or_anchor_goes() {
 }
 
 #[test]
+fn a_link_stays_as_it_is_in_a_line_that_is_converted() {
+    let link = |inside: &str, text: &str| format!("<ac:link{inside}<ac:link-body>{text}</ac:link-body></ac:link>");
+    let page = link("><ri:page ri:content-title=\"B c\" />", "see <em>it</em>");
+    let place = link(" ac:anchor=\"d\"><ri:page ri:space-key=\"X\" ri:content-title=\"B\" />", "there");
+    let file = "<ac:link><ri:attachment ri:filename=\"a.pdf\" /><ac:plain-text-link-body><![CDATA[a.pdf]]></ac:plain-text-link-body></ac:link>";
+    let relative = "<a class=\"x\" href=\"/x?a=1&amp;b=2\">rel</a>";
+    let storage = format!("<p>{page}, {place}, {file} and {relative}</p><p>c</p>");
+    let [see, there] =
+        ["[see *it*](https://wiki.example/display/DOC/B+c)", "[there](https://wiki.example/display/X/B#d)"];
+    let line = format!("{see}, {there}, [a.pdf](attachment:a.pdf) and [rel](https://wiki.example/x?a=1&b=2)");
+    assert_eq!(read(&storage), format!("{line}\n\nc"));
+    // Another style is no change inside of a text, so the line is converted.
+    check_piece(&storage, [" and ", " **and** "], [" and ", " <strong>and</strong> "], "");
+    let strong = format!("<strong>{page}</strong>");
+    check_piece(&storage, [see, &format!("**{see}**")], [&page, &strong], "");
+    // So it does in a new line, but another text or target makes another link.
+    check_piece(&storage, ["\n\nc", &format!("\n\n{see}\n\nc")], ["<p>c", &format!("<p>{page}</p><p>c")], "");
+    let other = "<a href=\"https://wiki.example/display/DOC/B+c\">other</a>";
+    check_piece(&storage, ["see *it*", "other"], [&page, other], "");
+    // The code around the link is in the text of the link in Markdown.
+    let code = "<p>a <code><a class=\"x\" href=\"https://b.example\">b</a></code></p>";
+    let want = "<p><em>a</em> <a href=\"https://b.example\"><code>b</code></a></p>";
+    check(code, ["a", "*a*"], want, "");
+}
+
+#[test]
 fn footnotes_go_to_the_end() {
     let storage = format!(
         "<ac:layout><ac:layout-section><ac:layout-cell><p>a</p><p>{USER}</p></ac:layout-cell></ac:layout-section></ac:layout>"

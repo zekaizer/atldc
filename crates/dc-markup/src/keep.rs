@@ -17,7 +17,7 @@ use crate::read::{Outline, outline};
 use crate::source::source;
 use crate::storage::{Writer, status};
 use crate::svg::{Drawing, hash, own_images};
-use crate::words::{Token, changes, tokens};
+use crate::words::{Token, changes, line_key, links};
 use crate::{Body, CodeBlock, Draw, File, Files, Image, Lost, Macros, Theme, Users};
 
 /// The body of a page or a comment that is on a server.
@@ -162,6 +162,10 @@ pub fn change_storage(
     // Of text that reads in another way than it was meant, the origins say nothing.
     forms.retain(|form| form.blocks.len() == before.origins.len());
     let whole = whole(&parsed, before.anchors.clone(), macros, theme);
+    // A link whose heading is gone can name it in two ways, so the old text is asked too.
+    let parse_new = |text: &str| {
+        parse_with(text, &|_| None, &|_| None, theme.images, Some(present)).map(|parsed| with_keys(parsed).blocks).ok()
+    };
     // What a body says, and what is lost of it.
     let says = |storage: &str| {
         let Outline { converted, lost, .. } = read(storage, &|_| None).ok()?;
@@ -170,11 +174,20 @@ pub fn change_storage(
         while text.contains("<br> ") {
             text = text.replace("<br> ", "<br>");
         }
-        // A link whose heading is gone can name it in two ways.
-        let parsed = parse_with(&text, &|_| None, &|_| None, theme.images, Some(present)).map(with_keys);
-        Some((keys.blocks(&parsed.ok()?.blocks), lost))
+        Some((keys.blocks(&parse_new(&text)?), lost))
     };
-    let changed = if new.is_empty() { None } else { change(old, &before, &forms, &parsed, macros, theme) };
+    let mut links = HashMap::new();
+    if let Some(form) = forms.first().filter(|_| !new.is_empty()) {
+        for (origin, block) in before.origins.iter().zip(&form.blocks) {
+            add_links(old.storage, origin, Piece::Block(block), &mut links);
+        }
+    }
+    // Around a link there can be an element that is inside of it in Markdown.
+    links.retain(|key, link| {
+        let blocks = read(link, &|_| None).ok().and_then(|outline| parse_new(&outline.converted.text));
+        matches!(blocks.as_deref(), Some([Block::Paragraph(line) | Block::Plain(line)]) if line_key(line) == *key)
+    });
+    let changed = if new.is_empty() { None } else { change(old, &before, links, &forms, &parsed, macros, theme) };
     let (all, part) = (says(&whole.text), changed.as_ref().and_then(|(writer, _)| says(&writer.text)));
     // An element around a new part can change what it says, so the result has to say what the whole text does.
     let is_same = part.as_ref().map(|(said, _)| said) == all.as_ref().map(|(said, _)| said);
@@ -258,6 +271,7 @@ fn body(writer: Writer<'_>, mut images: Vec<Image>) -> Body {
 fn change<'a>(
     old: &Stored<'a>,
     before: &Outline,
+    links: HashMap<String, &'a str>,
     forms: &[&Parsed],
     parsed: &Parsed,
     macros: &'a Macros,
@@ -269,6 +283,7 @@ fn change<'a>(
     let ids = old.storage.split("<ac:task-id>").skip(1).filter_map(|rest| rest.split('<').next()?.trim().parse().ok());
     let mut writer = Writer::new(macros, theme, ids.max().unwrap_or_default());
     writer.anchors = before.anchors.clone();
+    writer.links = Rc::new(links);
     let mut editor = Editor {
         storage: old.storage,
         keys: Keys(&parsed.diagrams),
@@ -373,10 +388,6 @@ fn shown_language(language: &str) -> &str {
 
 fn row_key(row: &[Cell]) -> String {
     row.iter().map(|cell| line_key(cell)).collect()
-}
-
-fn line_key(line: &[Inline]) -> String {
-    format!("{:?}", tokens(line))
 }
 
 /// A block, an item or a row, as `plan` compares it.
@@ -729,11 +740,8 @@ impl Editor<'_, '_> {
     fn take_out(&mut self, origin: Option<&Origin>, old: Piece<'_>, is_open: bool) {
         let start = self.lines.len();
         self.lines.push(old.words());
-        let inner = old.inner();
-        // An empty header is no row of the model, but has an origin.
-        let origins = origin.map(|origin| &origin.inner[origin.inner.len().saturating_sub(inner.len())..]);
-        for (i, piece) in inner.into_iter().enumerate() {
-            self.take_out(origins.and_then(|origins| origins.get(i)), piece, is_open);
+        for (origin, piece) in old.inner_of(origin) {
+            self.take_out(origin, piece, is_open);
         }
         if let Some(origin) = origin.filter(|_| !is_open) {
             let mut lost = origin.lost.clone();
@@ -1175,6 +1183,17 @@ impl<'a> Piece<'a> {
         }
     }
 
+    /// The same, each with its origin.
+    fn inner_of(self, origin: Option<&Origin>) -> impl Iterator<Item = (Option<&Origin>, Self)> {
+        let inner = self.inner();
+        // An empty header is no row of the model, but has an origin.
+        let more = origin.map_or(0, |origin| origin.inner.len().saturating_sub(inner.len()));
+        inner
+            .into_iter()
+            .enumerate()
+            .map(move |(i, piece)| (origin.and_then(|origin| origin.inner.get(more + i)), piece))
+    }
+
     /// Its line, without those of the parts inside.
     fn line(self) -> &'a [Inline] {
         match self {
@@ -1199,6 +1218,20 @@ impl<'a> Piece<'a> {
     fn add_lines(self, lines: &mut Vec<Vec<String>>) {
         lines.push(self.words());
         self.inner().into_iter().for_each(|piece| piece.add_lines(lines));
+    }
+}
+
+/// Adds the links of a part by what they say. One with an inline comment is left out, as a comment has one place.
+fn add_links<'s>(storage: &'s str, origin: &Origin, piece: Piece<'_>, found: &mut HashMap<String, &'s str>) {
+    for (key, link) in links(storage, &origin.spans, piece.line()) {
+        if !link.contains("<ac:inline-comment-marker") {
+            found.entry(key).or_insert(link);
+        }
+    }
+    for (origin, piece) in piece.inner_of(Some(origin)) {
+        if let Some(origin) = origin {
+            add_links(storage, origin, piece, found);
+        }
     }
 }
 

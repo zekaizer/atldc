@@ -218,6 +218,30 @@ fn after_space(storage: &str, at: usize) -> Option<usize> {
     (text.len() < storage.len() - at && !has_more).then_some(storage.len() - text.len())
 }
 
+/// What a line says.
+pub fn line_key(line: &[Inline]) -> String {
+    format!("{:?}", tokens(line))
+}
+
+/// The links of `line` in `storage`, with the `line_key` of each. The spans are those of the line.
+pub fn links<'s>(storage: &'s str, spans: &[Span], line: &[Inline]) -> Vec<(String, &'s str)> {
+    let (mut found, mut open, mut count) = (Vec::new(), Vec::new(), 0);
+    for token in tokens(line) {
+        match token {
+            Token::Start(inline) => open.push((inline, count)),
+            Token::End => {
+                let Some((inline @ Inline::Link { .. }, start)) = open.pop() else { continue };
+                let element = spans.iter().filter(|span| !span.is_text && span.letters == (start..count));
+                let mut element = element.filter_map(|span| storage.get(span.place.clone()));
+                let link = element.find(|text| text.starts_with("<a ") || text.starts_with("<ac:link"));
+                found.extend(link.map(|link| (line_key(from_ref(inline)), link)));
+            }
+            _ => count += letters(token.text()).count(),
+        }
+    }
+    found
+}
+
 /// Whether the end of `text`, which starts with a cell, is in an item of a list in it.
 fn is_in_item(text: &str) -> bool {
     let mut depth = 0;
