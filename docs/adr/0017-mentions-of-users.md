@@ -63,7 +63,8 @@ documentation of CQL for Data Center does not name this field.
   name. Each user who is new there costs one more. Without a mention by name a change costs none.
 - Signs that a name can have on Jira but that are marks in Markdown, such as `*`, `<` or a backtick, make no mention.
   On Jira such a mention is read as `@name` and stays a loss.
-- A link to a user with a text of its own is a loss too. As a mention it would show the name.
+- On Confluence, a link to a user with a text of its own is a loss too. As a mention it would show the name, as Jira
+  does in any case.
 - A user can exist and still not be told: one who left, or who may not see the page or issue. atldc does not check
   that.
 
