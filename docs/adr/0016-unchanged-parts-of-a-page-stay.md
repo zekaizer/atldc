@@ -56,7 +56,7 @@ Markdown again and compare it with the new one.
 
 - With the same 400 pages, one word more at up to 12 places of each is refused for 10 of 4222 changes, where it was
   3130. All 10 are in code without a macro that has colours or a link.
-- The last change of 347 of the pages, made as a change of the Markdown, is refused for 34, where it was 267. Most of
+- The last change of 347 of the pages, made as a change of the Markdown, is refused for 31, where it was 267. Most of
   these do lose something, such as the label of a status or a sentence with a comment.
 - The comparison costs up to 0.2 seconds of the processor for the largest of these pages.
 - The history of a page shows what the caller has changed, and no other differences.

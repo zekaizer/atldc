@@ -103,6 +103,15 @@ fn one_word_changes_in_its_place() {
 }
 
 #[test]
+fn the_colour_of_normal_text_can_go() {
+    let text = |colour: &str| format!("<p><span style=\"color: {colour};\">one two</span> three</p>");
+    let normal = text("var(--ds-text,#333333)");
+    check_piece(&normal, ["two", "2"], ["two", "2"], "");
+    check(&normal, ["one two three", "three"], "<p>three</p>", "");
+    check(&text("var(--ds-text-subtle,#44546f)"), ["one two three", "three"], "<p>three</p>", "colour");
+}
+
+#[test]
 fn elements_that_show_text_by_themselves_stay_whole() {
     let user = "<ac:link><ri:user ri:userkey=\"k1\" /></ac:link>";
     let line = format!("<p>By {user} on <time datetime=\"2026-12-28\" /> {STATUS}</p>");

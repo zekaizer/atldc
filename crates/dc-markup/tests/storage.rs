@@ -392,6 +392,33 @@ fn inline_code_has_the_style_of_the_theme() {
     assert!(styled > 10, "only {styled} codes have a style");
 }
 
+/// Without the colour of normal text the page looks the same.
+#[test]
+fn the_colour_of_normal_text_is_no_loss() {
+    let base = Url::parse("https://wiki.example.com").expect("URL");
+    for (style, lost) in [
+        ("color: var(--ds-text,#333333);", ""),
+        ("Color : VAR( --ds-text , #707070 )", ""),
+        ("color: var(--ds-text)", ""),
+        ("color: rgb(0,0,0);", ""),
+        ("color: black;", ""),
+        ("color: rgb(51, 51, 51);", ""),
+        ("color: #172B4D;", ""),
+        ("color: var(--ds-text-subtle,#44546f);", "colour"),
+        ("color: var(--ds-text-accent-gray,#44546f);", "colour"),
+        ("color: rgb(112,112,112);", "colour"),
+        ("color: rgb(0,0,1);", "colour"),
+        ("background-color: var(--ds-text,#172b4d);", "colour"),
+        ("color: rgb(0,0,0); background-color: rgb(0,0,0);", "colour"),
+        ("color: var(--ds-text,#172b4d); font-size: 9px;", "text size"),
+    ] {
+        let storage = format!("<p>a <span style=\"{style}\">b</span></p>");
+        let got = storage_to_markdown(&storage, &base, "DEV", &|_| None, &Macros::new(), &|_| None, &THEME)
+            .expect("Markdown");
+        assert_eq!((got.text.as_str(), got.lost.to_string().as_str()), ("a b", lost), "{style}");
+    }
+}
+
 #[test]
 fn a_highlight_is_a_style_of_the_theme() {
     let yellow = "<span style=\"background-color: var(--ds-background-accent-yellow-subtlest, #FFF7D6);\">";

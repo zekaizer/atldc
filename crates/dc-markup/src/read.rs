@@ -16,6 +16,7 @@ use crate::markdown::{
 };
 use crate::model::{Align, Kind, Style, USER_KEY, is_user, pixels};
 use crate::origin::{Origin, Span};
+use crate::theme::stored;
 use crate::{Converted, Files, Lost, Macros, Theme, Users};
 
 /// The Markdown of a Confluence page. An error is a body that is not well-formed, nested too deep or with too large tables.
@@ -1526,7 +1527,14 @@ impl Writer<'_, '_> {
         let attribute = |name| element.attribute(name).is_some();
         let has_colour =
             |parameter: &Element| parameter.attribute("ac:name").is_some_and(|name| name.ends_with("Color"));
-        if ["color", "background-color", "background"].into_iter().any(has)
+        // Confluence 9 writes the colour of normal text as `--ds-text` and shows it without the value after the comma. Its
+        // editor makes that of the plain values too.
+        let is_normal = property(element, "color").map(stored).is_some_and(|colour| {
+            colour.starts_with("var(--ds-text,")
+                || ["var(--ds-text)", "black", "rgb(0,0,0)", "rgb(51,51,51)", "rgb(23,43,77)"].contains(&&*colour)
+        });
+        if has("color") && !is_normal
+            || ["background-color", "background"].into_iter().any(has)
             || ["color", "bgcolor", "data-highlight-colour"].into_iter().any(attribute)
             || element.macro_name().is_some() && element.elements().any(has_colour)
         {
