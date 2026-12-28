@@ -101,7 +101,9 @@ Measured with Jira 9.12 and Confluence 7.19 and 9.2:
    gives it the form that the REST API wants. `FIELD=` empties a field, and a call without the `=` is refused.
    A value can be given by its id too, and a name counts before an id. What two values fit, such as the name of one that
    is the id of the other, is refused with both as `NAME (id N)`, and in this form each is taken. `--remove` takes what
-   the issue has, also if the field does not allow it any more.
+   the issue has, also if the field does not allow it any more. Refused is what the output could not show as it is: the
+   value `-`, which stands for an empty field, an empty value beside a comma or in `--add` and `--remove`, and a value to
+   add and to remove in one call.
    What JQL calls the fields of Jira itself works too, such as `due`, and so does `cf[10001]`. `Sprint`, `Epic Link` and
    `Watchers` work whatever the language of the server is. The own name of a field comes before these. Of fields with one
    name, the one on the edit screen is meant. If that leaves several, the refusal has their ids.

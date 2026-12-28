@@ -317,6 +317,46 @@ fn a_value_is_added_or_removed_and_the_others_stay() {
     assert_eq!(sent("add-version", &versions), expected);
 }
 
+/// Else the output would show something other than what is sent.
+#[test]
+fn an_option_that_can_mean_two_things_is_refused() {
+    let of = |labels: Value| server_with(move |issue| issue["fields"]["labels"] = labels.clone());
+    let empty = "Labels takes no empty value; --set \"Labels=\" empties it\n";
+    for (at, (options, words)) in [
+        (
+            &["--set", "Labels=-"][..],
+            "Labels takes no \"-\", which stands for an empty field; --set \"Labels=\" empties it\n",
+        ),
+        (
+            &["--set", "Summary=-"],
+            "Summary takes no \"-\", which stands for an empty field; --set \"Summary=\" empties it\n",
+        ),
+        (&["--set", "Notes=-"], "--set \"Notes=\" empties it\n"),
+        (&["--add", "Labels=-"], "--set \"Labels=\" empties it\n"),
+        (&["--add", "Watchers=-"], "Watchers takes no \"-\", which stands for an empty field\n"),
+        (&["--set", "Labels=a, b,"], empty),
+        (&["--set", "Labels=,"], empty),
+        (&["--add", "Labels=a,,b"], empty),
+        (&["--add", "Labels="], empty),
+        (&["--remove", "Labels="], empty),
+        (&["--remove", "Labels=old,"], empty),
+        (&["--remove", "Watchers="], "Watchers takes no empty value\n"),
+        (&["--add", "Labels=new, old", "--remove", "Labels=old"], "Labels is to get \"old\" and to lose it\n"),
+        (
+            &["--add", "Watchers=currentUser()", "--remove", "Watchers=kim"],
+            "Watchers is to get \"Kim (kim)\" and to lose it\n",
+        ),
+        (&["--remove", "Labels=-"], "Labels of issue PROJ-1 does not have \"-\"; it has: old, web\n"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        refused(&format!("two-things-{at}"), options, &[words]);
+    }
+    let sent = sent_to(&of(json!(["-", "web"])), "remove-dash", &["--remove", "Labels=-"]);
+    assert_eq!(sent, json!({"update": {"labels": [{"remove": "-"}]}}));
+}
+
 /// As on a server in Korean.
 fn translate(issue: &mut Value) {
     let levels = json!([{"id": "1", "name": "Staff"}]);

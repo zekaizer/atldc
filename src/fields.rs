@@ -281,22 +281,30 @@ impl Form<'_> {
                 let advice = "give all its values in one --set, or only --add and --remove";
                 return Err(Failure::refused(format!("{name} is given twice; {advice}")));
             }
-            let takes = |operation| field["operations"].as_array().is_some_and(|all| all.contains(&json!(operation)));
-            if option != "--set" && !takes("add") {
+            if option != "--set" && !takes(field, "add") {
                 return Err(Failure::refused(format!("{name} has one value only; use --set")));
             }
-            if option == "--set" && takes("add") && !takes("set") {
+            if option == "--set" && takes(field, "add") && !takes(field, "set") {
                 return Err(Failure::refused(format!("{name} takes --add and --remove only")));
             }
             let old = &self.issue["fields"][id];
-            let values = match option {
-                "--remove" => self.present(field, &name, old, &entry.value)?,
-                _ => self.values(field, &name, &entry.value)?,
+            let values = match (option, &*entry.value) {
+                ("--set", "") => Vec::new(),
+                (_, "") => return Err(takes_no(field, "empty value")),
+                ("--remove", given) => self.present(field, old, given)?,
+                (_, "-") => return Err(takes_no(field, "\"-\", which stands for an empty field")),
+                (_, given) => self.values(field, &name, given)?,
             };
             match option {
                 "--set" => change.set = Some(values),
                 "--add" => change.add.extend(values),
                 _ => change.remove.extend(values),
+            }
+        }
+        for Change { field, add, remove, .. } in &changes {
+            if let Some((_, both)) = add.iter().find(|(_, new)| remove.iter().any(|(_, gone)| gone == new)) {
+                let name = text(&field["name"]);
+                return Err(Failure::refused(format!("{name} is to get {both:?} and to lose it")));
             }
         }
         Ok(changes)
@@ -440,12 +448,9 @@ impl Form<'_> {
         listed(&names, ", ")
     }
 
-    /// The values in `given`. An empty text has none.
+    /// The values in `given`, which is not empty.
     fn values(&self, field: &Value, name: &str, given: &str) -> Result<Vec<Known>, Failure> {
         let schema = &field["schema"];
-        if given.is_empty() {
-            return Ok(Vec::new());
-        }
         if !is_list(field) {
             return Ok(vec![match schema["custom"].as_str() {
                 Some(SPRINT) => self.sprint(name, given)?,
@@ -454,23 +459,20 @@ impl Form<'_> {
             }]);
         }
         let kind = schema["items"].as_str().unwrap_or_default();
-        each_value(name, &field["allowedValues"], given, |part| self.value(field, name, kind, part))
+        each_value(field, &field["allowedValues"], given, |part| self.value(field, name, kind, part))
     }
 
     /// The values in `given`, all of which are in `old`, the present value of `field`. The field can have some that it does
     /// not allow any more.
-    fn present(&self, field: &Value, name: &str, old: &Value, given: &str) -> Result<Vec<Known>, Failure> {
-        if given.is_empty() {
-            return Ok(Vec::new());
-        }
+    fn present(&self, field: &Value, old: &Value, given: &str) -> Result<Vec<Known>, Failure> {
         let is_user = field["schema"]["items"] == "user";
-        each_value(name, old, given, |part| {
+        each_value(field, old, given, |part| {
             let wanted = if is_user { self.user(part)? } else { (Value::Null, one_line(part)) };
             if values_of(old).contains(&wanted.1) {
                 return Ok(wanted);
             }
-            let message = format!("{name} of {} does not have {:?}; it has: {}", self.place, wanted.1, or_dash(old));
-            Err(Failure::refused(message))
+            let (name, all) = (text(&field["name"]), or_dash(old));
+            Err(Failure::refused(format!("{name} of {} does not have {:?}; it has: {all}", self.place, wanted.1)))
         })
     }
 
@@ -631,6 +633,17 @@ impl Form<'_> {
     }
 }
 
+/// If Jira has this operation for the field.
+fn takes(field: &Value, operation: &str) -> bool {
+    field["operations"].as_array().is_some_and(|all| all.iter().any(|known| known == operation))
+}
+
+fn takes_no(field: &Value, what: &str) -> Failure {
+    let name = text(&field["name"]);
+    let advice = if takes(field, "set") { format!("; --set \"{name}=\" empties it") } else { String::new() };
+    Failure::refused(format!("{name} takes no {what}{advice}"))
+}
+
 fn is_list(field: &Value) -> bool {
     // The API takes one sprint for this field, by its number.
     field["schema"]["type"] == "array" && field["schema"]["custom"] != SPRINT
@@ -710,7 +723,7 @@ fn for_api(value: &Value) -> Known {
 /// The values in `given`, with a comma between them. The name of one that is in `all` can have a comma in it, and `other`
 /// gives those that are not there.
 fn each_value(
-    name: &str,
+    field: &Value,
     all: &Value,
     given: &str,
     other: impl Fn(&str) -> Result<Known, Failure>,
@@ -719,11 +732,12 @@ fn each_value(
     let (mut values, mut start) = (Vec::new(), 0);
     while start < parts.len() {
         let longest = (start + 1..=parts.len()).rev().find_map(|end| {
-            let found = known(name, all, parts[start..end].join(",").trim());
+            let found = known(&text(&field["name"]), all, parts[start..end].join(",").trim());
             found.map(|value| Some((end, for_api(value?)))).transpose()
         });
         let (end, value) = match longest.transpose()? {
             Some(found) => found,
+            None if parts[start].trim().is_empty() => return Err(takes_no(field, "empty value")),
             None => (start + 1, other(parts[start].trim())?),
         };
         values.push(value);
