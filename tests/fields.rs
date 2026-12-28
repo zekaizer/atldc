@@ -195,6 +195,18 @@ fn server() -> Server {
     Server::by_line(|line, _| answer(line))
 }
 
+/// As `server`, with the issue PROJ-1 as `change` leaves it.
+fn server_with(change: impl Fn(&mut Value) + Send + 'static) -> Server {
+    Server::by_line(move |line, _| {
+        if !line.starts_with("GET /rest/api/2/issue/PROJ-1?") {
+            return answer(line);
+        }
+        let mut issue = issue();
+        change(&mut issue);
+        ok(issue)
+    })
+}
+
 fn transition(name: &str, server: &Server, grade: &str, options: &[&str]) -> Out {
     run(name, &lab(server), &[&[grade, "issue", "transition", "PROJ-1", "--to"], options].concat())
 }
@@ -217,8 +229,12 @@ fn changes_of(server: &Server) -> Vec<(String, Value)> {
 /// What `options` send.
 #[track_caller]
 fn sent(name: &str, options: &[&str]) -> Value {
-    let server = server();
-    done(&edit(name, &server, "write", options));
+    sent_to(&server(), name, options)
+}
+
+#[track_caller]
+fn sent_to(server: &Server, name: &str, options: &[&str]) -> Value {
+    done(&edit(name, server, "write", options));
     let requests = server.requests.lock().expect("requests");
     let put: Vec<_> = requests.iter().filter(|request| request.line.starts_with("PUT ")).collect();
     assert_eq!(put.len(), 1);
@@ -232,10 +248,14 @@ fn refused(name: &str, options: &[&str], words: &[&str]) {
 
 #[track_caller]
 fn refused_of(key: &str, name: &str, options: &[&str], words: &[&str]) {
+    refused_by(&server(), key, name, options, words);
+}
+
+#[track_caller]
+fn refused_by(server: &Server, key: &str, name: &str, options: &[&str], words: &[&str]) {
     for grade in ["preview", "write"] {
-        let server = server();
-        failed(&edit_of(key, name, &server, grade, options), 2, words);
-        assert_eq!(changes_of(&server), []);
+        failed(&edit_of(key, name, server, grade, options), 2, words);
+        assert_eq!(changes_of(server), []);
     }
 }
 
@@ -364,6 +384,46 @@ fn what_cannot_be_right_is_refused_with_what_can() {
     }
 }
 
+/// A version, an option or a sprint can have a number for a name, which is the id of another one.
+#[test]
+fn a_name_comes_before_an_id_and_what_fits_both_is_refused() {
+    let versions = || {
+        server_with(|issue| {
+            issue["editmeta"]["fields"]["fixVersions"]["allowedValues"] = json!([
+                {"id": "3", "name": "1.0"}, {"id": "9", "name": "3"}, {"id": "4", "name": "rc"}, {"id": "5", "name": "RC"},
+                {"id": "6", "name": "End "}
+            ]);
+        })
+    };
+    let options = ["1.0", "9", "3 (id 9)", "1.0 (id 3)", "rc", "RC", "End"];
+    for (at, (value, id)) in options.into_iter().zip(["3", "9", "9", "3", "4", "5", "6"]).enumerate() {
+        let sent = sent_to(&versions(), &format!("name-first-{at}"), &["--set", &format!("fixVersion={value}")]);
+        assert_eq!(sent, json!({"fields": {"fixVersions": [{"id": id}]}}), "{value}");
+    }
+    for (name, value, list) in [("both", "3", "3 (id 9), 1.0 (id 3)"), ("capitals", "Rc", "rc (id 4), RC (id 5)")] {
+        let words = format!("Fix Version/s has several values {value:?}; give one of: {list}\n");
+        refused_by(&versions(), "PROJ-1", name, &["--set", &format!("fixVersion={value}")], &[&words]);
+    }
+
+    let sprints = || {
+        Server::by_line(|line, _| match line {
+            "GET /rest/agile/1.0/board/1/sprint?state=active%2Cfuture&startAt=0" => ok(json!({"values": [
+                {"id": 812, "state": "future", "name": "24", "originBoardId": 1}
+            ]})),
+            "GET /rest/agile/1.0/sprint/24" => ok(json!({"id": 24, "state": "active", "name": "Payroll 3"})),
+            line => answer(line),
+        })
+    };
+    for (at, (value, id)) in
+        [("812", 812), ("24 (FUTURE)", 812), ("Payroll 3 (ACTIVE) (id 24)", 24)].into_iter().enumerate()
+    {
+        let sent = sent_to(&sprints(), &format!("sprint-name-first-{at}"), &["--set", &format!("Sprint={value}")]);
+        assert_eq!(sent, json!({"fields": {"customfield_6": id}}), "{value}");
+    }
+    let list = "Sprint has several values \"24\"; give one of: 24 (FUTURE) (id 812), board Team A; Payroll 3 (ACTIVE) (id 24)\n";
+    refused_by(&sprints(), "PROJ-1", "sprint-both", &["--set", "Sprint=24"], &[list]);
+}
+
 /// A closed sprint stays with the issue, whatever follows it.
 #[test]
 fn a_sprint_is_shown_by_its_name_and_closed_ones_stay() {
@@ -379,13 +439,13 @@ fn a_sprint_is_shown_by_its_name_and_closed_ones_stay() {
 
 #[test]
 fn a_sprint_that_is_open_or_wrong_is_refused_with_those_that_there_are() {
-    let all = "Sprint 1, a (ACTIVE), id 1, board Team A; Sprint 2 (FUTURE), id 7, board Team A; \
-               Twin (FUTURE), id 9, board Team A; Twin (FUTURE), id 10, board Team B; Guest (FUTURE), id 11. \
+    let all = "Sprint 1, a (ACTIVE) (id 1), board Team A; Sprint 2 (FUTURE) (id 7), board Team A; \
+               Twin (FUTURE) (id 9), board Team A; Twin (FUTURE) (id 10), board Team B; Guest (FUTURE) (id 11). \
                A sprint of any other board is given by its id\n";
-    let twins = "Twin (FUTURE), id 9, board Team A; Twin (FUTURE), id 10, board Team B\n";
+    let twins = "Twin (FUTURE) (id 9), board Team A; Twin (FUTURE) (id 10), board Team B\n";
     for (at, (option, words)) in [
         ("Sprint=Next", &["Sprint has no value \"Next\"", "project PROJ", all][..]),
-        ("Sprint=Twin", &["several sprints have the name \"Twin\"", "id", twins]),
+        ("Sprint=Twin", &["Sprint has several values \"Twin\"; give one of: ", twins]),
         ("Sprint=3", &["Old (CLOSED)", "closed"]),
         ("Sprint=999", &["no sprint with the id 999"]),
     ]

@@ -437,10 +437,10 @@ impl Form<'_> {
         while start < parts.len() {
             // The name of a value can have a comma in it.
             let longest = (start + 1..=parts.len()).rev().find_map(|end| {
-                let value = known(&field["allowedValues"], parts[start..end].join(",").trim())?;
-                Some((end, (json!({"id": value["id"]}), or_dash(value))))
+                let found = known(name, &field["allowedValues"], parts[start..end].join(",").trim());
+                found.map(|value| Some((end, by_id(value?)))).transpose()
             });
-            let (end, value) = match longest {
+            let (end, value) = match longest.transpose()? {
                 Some(found) => found,
                 None => (start + 1, self.value(field, name, kind, parts[start].trim())?),
             };
@@ -474,14 +474,14 @@ impl Form<'_> {
             "issuelink" => own(json!({"key": given})),
             _ if field["allowedValues"].is_array() => {
                 let allowed = &field["allowedValues"];
-                if let Some(value) = known(allowed, given) {
-                    return Ok((json!({"id": value["id"]}), or_dash(value)));
+                if let Some(value) = known(name, allowed, given)? {
+                    return Ok(by_id(value));
                 }
                 // Of an option that has others below it, as `read` shows it.
                 let Some((parent, child)) = given.split_once(" > ") else { return Err(unknown(name, allowed, given)) };
-                let parent = known(allowed, parent).ok_or_else(|| unknown(name, allowed, parent))?;
+                let parent = known(name, allowed, parent)?.ok_or_else(|| unknown(name, allowed, parent))?;
                 let below = &parent["children"];
-                let child = known(below, child).ok_or_else(|| unknown(name, below, child))?;
+                let child = known(name, below, child)?.ok_or_else(|| unknown(name, below, child))?;
                 let value = json!({"id": parent["id"], "child": {"id": child["id"]}});
                 Ok((value, format!("{} > {}", or_dash(parent), or_dash(child))))
             }
@@ -527,51 +527,47 @@ impl Form<'_> {
         Ok(steps)
     }
 
-    /// The sprint with this number, or the active or future one with this name on a board of the project.
+    /// The active or future sprint with this name on a board of the project, or any that is not closed by its id.
     fn sprint(&self, name: &str, given: &str) -> Result<Known, Failure> {
-        let known = |sprint: &Value| (sprint["id"].clone(), sprint_name(sprint));
-        if given.bytes().all(|b| b.is_ascii_digit()) {
-            let sprint = self.client.get(&["rest", "agile", "1.0", "sprint", given], &[], "id");
-            let sprint = sprint.map_err(|failure| match failure.status {
-                Some(404) => Failure::refused(format!("there is no sprint with the id {given} that you can see")),
-                _ => failure,
-            })?;
-            if sprint["state"] == "closed" {
-                let name = sprint_name(&sprint);
-                return Err(Failure::refused(format!("sprint {given} is {name}, and a closed sprint takes no issue")));
-            }
-            return Ok(known(&sprint));
-        }
         let project = self.project;
         let Sprints { boards, sprints } = &*self.sprints(project)?;
-        let named = |is_same: &dyn Fn(&str) -> bool| {
-            let is = |sprint: &&Value| is_same(text(&sprint["name"]).trim()) || is_same(&sprint_name(sprint));
-            sprints.iter().filter(is).collect::<Vec<_>>()
+        let listed_id = given.strip_suffix(')').and_then(|given| given.rsplit_once(" (id "));
+        let id = listed_id.map_or(given, |(_, id)| id);
+        let is_id = !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit());
+        let other = if is_id && sprints.iter().all(|sprint| or_dash(&sprint["id"]) != id) {
+            match self.client.get(&["rest", "agile", "1.0", "sprint", id], &[], "id") {
+                Err(failure) if failure.status == Some(404) => None,
+                sprint => Some(sprint?),
+            }
+        } else {
+            None
         };
-        let mut found = named(&|name| name == given);
-        if found.is_empty() {
-            found = named(&|name| name.to_lowercase() == given.to_lowercase());
-        }
+        let all: Vec<_> = sprints.iter().chain(&other).collect();
         let list = |sprints: &[&Value]| {
             let all = sprints.iter().map(|sprint| {
                 let board = boards.iter().find(|board| board["id"] == sprint["originBoardId"]);
                 let board = board.map_or(String::new(), |board| format!(", board {}", text(&board["name"])));
-                format!("{}, id {}{board}", sprint_name(sprint), sprint["id"])
+                format!("{}{board}", with_id(&sprint_name(sprint), &sprint["id"]))
             });
             listed(&all.collect::<Vec<_>>(), "; ")
         };
         let others = "A sprint of any other board is given by its id";
-        Err(Failure::refused(match found[..] {
-            [sprint] => return Ok(known(sprint)),
+        Err(Failure::refused(match meant(&all, |sprint| vec![text(&sprint["name"]), sprint_name(sprint)], given)[..] {
+            [sprint] if sprint["state"] == "closed" => {
+                let sprint = with_id(&sprint_name(sprint), &sprint["id"]);
+                format!("{name} cannot be {sprint}, as a closed sprint takes no issue")
+            }
+            [sprint] => return Ok((sprint["id"].clone(), sprint_name(sprint))),
+            [] if is_id => format!("there is no sprint with the id {id} that you can see"),
             [] if sprints.is_empty() => {
                 let none = format!("no board of project {project} has an active or future sprint");
                 format!("{name} has no value {given:?}; {none}. {others}")
             }
             [] => {
-                let all = list(&sprints.iter().collect::<Vec<_>>());
+                let all = list(&all);
                 format!("{name} has no value {given:?}; the boards of project {project} have: {all}. {others}")
             }
-            _ => format!("several sprints have the name {given:?}; give the id of one: {}", list(&found)),
+            ref several => several_values(name, given, &list(several)),
         }))
     }
 
@@ -636,14 +632,50 @@ fn closed(field: &Value, old: &Value) -> Vec<String> {
     all.filter_map(plain).filter(|sprint| sprint.ends_with(" (CLOSED)")).collect()
 }
 
-/// The one of the `allowed` values that `given` names.
-fn known<'a>(allowed: &'a Value, given: &str) -> Option<&'a Value> {
-    let all = allowed.as_array()?;
-    let find = |is_same: &dyn Fn(&str) -> bool| {
-        let mut all = all.iter();
-        all.find(|value| ["name", "value", "id"].iter().any(|name| value[name].as_str().is_some_and(is_same)))
+/// Those of `all` that `given` can mean: by one of their `names`, as written or else in other capitals, and by the id.
+/// `NAME (id N)`, as a refusal lists them, means one only.
+fn meant<'a>(all: &[&'a Value], names: impl Fn(&Value) -> Vec<String>, given: &str) -> Vec<&'a Value> {
+    let named = |is_same: &dyn Fn(&str) -> bool| {
+        let is = |one: &&Value| {
+            let names = names(one);
+            names.iter().map(|name| name.trim()).any(|name| is_same(name) || is_same(&with_id(name, &one["id"])))
+        };
+        all.iter().copied().filter(is).collect::<Vec<_>>()
     };
-    find(&|name| name == given).or_else(|| find(&|name| name.to_lowercase() == given.to_lowercase()))
+    let mut found = named(&|name| name == given);
+    if found.is_empty() {
+        found = named(&|name| name.to_lowercase() == given.to_lowercase());
+    }
+    let others = all.iter().filter(|one| plain(&one["id"]).is_some_and(|id| id == given));
+    let others: Vec<_> = others.filter(|one| found.iter().all(|known| known["id"] != one["id"])).collect();
+    found.extend(others);
+    found
+}
+
+fn with_id(name: &str, id: &Value) -> String {
+    format!("{} (id {})", name.trim(), or_dash(id))
+}
+
+/// `list` has those that `given` can mean.
+fn several_values(name: &str, given: &str, list: &str) -> String {
+    format!("{name} has several values {given:?}; give one of: {list}")
+}
+
+/// The one of the `allowed` values that `given` means.
+fn known<'a>(name: &str, allowed: &'a Value, given: &str) -> Result<Option<&'a Value>, Failure> {
+    let all: Vec<_> = allowed.as_array().into_iter().flatten().collect();
+    match meant(&all, |value| vec![or_dash(value)], given)[..] {
+        [] => Ok(None),
+        [value] => Ok(Some(value)),
+        ref several => {
+            let list: Vec<_> = several.iter().map(|value| with_id(&or_dash(value), &value["id"])).collect();
+            Err(Failure::refused(several_values(name, given, &listed(&list, ", "))))
+        }
+    }
+}
+
+fn by_id(value: &Value) -> Known {
+    (json!({"id": value["id"]}), or_dash(value))
 }
 
 fn unknown(name: &str, allowed: &Value, given: &str) -> Failure {

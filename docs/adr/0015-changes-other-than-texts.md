@@ -99,6 +99,8 @@ Measured with Jira 9.12 and Confluence 7.19 and 9.2:
 2. **`issue edit` changes fields**: `--set FIELD=VALUE`, and `--add` and `--remove` for one value of a field with
    several. The field is given by the name or id that `read` shows, and the value as `read` shows it. atldc
    gives it the form that the REST API wants. `FIELD=` empties a field, and a call without the `=` is refused.
+   A value can be given by its id too, and a name counts before an id. What two values fit, such as the name of one that
+   is the id of the other, is refused with both as `NAME (id N)`, and in this form each is taken.
    The names of JQL work too, such as `due`. The watchers count as a field with several values, although Jira has
    them apart, so that they need no command.
    `issue create` takes `--set` too. It then asks the server for the fields of the new issue, also in a `preview`, and
@@ -145,8 +147,7 @@ Measured with Jira 9.12 and Confluence 7.19 and 9.2:
 12. **`issue log-work` takes a time with units only, and a start with its time zone.** Its comment can have no images.
     Its `preview` shows what is sent, as that of a comment does. `read issue worklog` lists what is logged.
 13. **A sprint is given by its name**, which has to be one of the active and future sprints on the boards of the project,
-    or by its number. A name that two sprints have is refused. If the edit screen lacks the sprint, the API of the boards
-    gets it in a request of its own.
+    or by its id. If the edit screen lacks the sprint, the API of the boards gets it in a request of its own.
 14. **`issue edit` and `issue transition` take several issues.** atldc reads all of them before the first change, and
     changes none if one cannot be changed. The refusal has the reason for each. Each issue is a request of its own, and
     after a failure atldc says which ones were changed. All issues of a call are on one server.
@@ -188,7 +189,7 @@ Measured with Jira 9.12 and Confluence 7.19 and 9.2:
 - The server can still refuse one of several issues for a reason that it does not give before, such as a missing right.
   Those before it are then changed.
 - `issue rank` shows the new place only. Jira gives the old one as a sort key, which says nothing to a reader.
-- The name of a sprint costs a request for each board of the project.
+- A sprint costs a request for each board of the project, also if it is given by its id.
 - In a copy, a link of the page to itself by its title or id still leads to the copied page. The mark of an inline comment
   stays in the body and refers to no comment there, as in a copy that a browser makes. Text in a macro that names a page
   stays as it is, also in another space.
