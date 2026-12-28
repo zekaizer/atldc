@@ -299,7 +299,7 @@ ID | TYPE | SPACE | MODIFIED | TITLE
     );
 }
 
-const PAGE_QUERY: &str = "expand=body.storage%2Cversion%2Cspace%2Cancestors";
+const PAGE_QUERY: &str = "expand=body.storage%2Cversion%2Cspace%2Cancestors%2Cchildren.attachment";
 
 #[test]
 fn page_show_prints_the_version_and_the_body_as_markdown() {
@@ -323,6 +323,77 @@ Hello :tick:
         server.url
     );
     assert_eq!(out.stdout, expected);
+}
+
+fn attachment(name: &str, kind: &str, bytes: u64) -> Value {
+    json!({
+        "id": "9", "type": "attachment", "title": name, "extensions": {"mediaType": kind, "fileSize": bytes},
+        "version": {"number": 2, "when": "2026-12-25T02:59:51.436Z", "by": {"username": "kim", "displayName": "Kim"}}
+    })
+}
+
+/// Confluence gives the first 25 with a page.
+#[test]
+fn page_show_names_the_attachments() {
+    for (next, line) in [
+        (json!(null), "Attachments: a b.pdf, x Id: 1.txt\n"),
+        (json!("/rest"), "Attachments: a b.pdf, x Id: 1.txt, and more; read page attachments lists all\n"),
+    ] {
+        let mut page = page("123");
+        let all = [attachment("a b.pdf", "application/pdf", 9), attachment("x\nId: 1.txt", "text/plain", 9)];
+        page["children"] = json!({"attachment": {"results": all, "size": 2, "_links": {"next": next}}});
+        let server = Server::start(move |_, _| ok(page.clone()));
+        let out = run("page-attached", &lab(&server), &["read", "page", "show", "123"]);
+        done(&out);
+        assert!(out.stdout.contains(&format!("\nBody hash: 32d2e1277b8c18e8\n{line}\nBody (")), "{}", out.stdout);
+    }
+}
+
+#[test]
+fn the_attachments_of_a_page_are_listed() {
+    let server = Server::start(|path, _| match path.split('?').next().expect("path") {
+        "/rest/api/content/123" => ok(page("123")),
+        "/rest/api/content/123/child/attachment" if path.ends_with("&start=0") => ok(json!({
+            "results": [attachment("a b.pdf", "application/pdf", 70_000_000)], "limit": 1, "_links": {"next": "/rest"}
+        })),
+        "/rest/api/content/123/child/attachment" => {
+            ok(json!({"results": [attachment("x\nId: 1.txt", "text/plain", 6)], "limit": 1, "_links": {}}))
+        }
+        other => panic!("{other}"),
+    });
+    let args = ["read", "page", "attachments", "123"];
+    let out = run("attachments", &lab(&server), &args);
+    done(&out);
+    let expected = format!(
+        "Release notes
+{}/pages/viewpage.action?pageId=123 (server lab)
+
+Attachments: 2
+TYPE | BYTES | VERSION | MODIFIED | NAME
+application/pdf | 70000000 | 2 | 2026-12-25T02:59:51.436Z, Kim (kim) | a b.pdf
+text/plain | 6 | 2 | 2026-12-25T02:59:51.436Z, Kim (kim) | x Id: 1.txt
+",
+        server.url
+    );
+    assert_eq!(out.stdout, expected);
+    let list = "GET /rest/api/content/123/child/attachment?limit=100&expand=version&start=";
+    let page = "GET /rest/api/content/123?expand=space".to_owned();
+    assert_eq!(server.lines(), [page, format!("{list}0"), format!("{list}1")]);
+
+    let out = run("attachments", &lab(&server), &[&args[..], &["--json"]].concat());
+    done(&out);
+    let answer: Value = serde_json::from_str(&out.stdout).expect("JSON");
+    assert_eq!(answer["response"][1]["extensions"]["fileSize"], 6);
+}
+
+#[test]
+fn a_page_without_attachments_has_an_empty_list() {
+    let server = Server::start(|path, _| {
+        ok(if path.contains("child") { json!({"results": [], "_links": {}}) } else { page("123") })
+    });
+    let out = run("no-attachments", &lab(&server), &["read", "page", "attachments", "123"]);
+    done(&out);
+    assert!(out.stdout.ends_with("\n\nAttachments: 0\n"), "{}", out.stdout);
 }
 
 /// The comments of the page 123, as Confluence 9.2 lists them.

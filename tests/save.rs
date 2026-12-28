@@ -15,7 +15,7 @@ use common::{Out, Reply, Server, call, configure, done, failed, home, lab, lab_w
 
 const SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\"/>";
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\xff\r\n";
-const PAGE: &str = "GET /rest/api/content/123?expand=body.storage%2Cversion%2Cspace%2Cancestors";
+const PAGE: &str = "GET /rest/api/content/123?expand=body.storage%2Cversion%2Cspace%2Cancestors%2Cchildren.attachment";
 
 fn image(name: &str) -> String {
     format!("<p><ac:image ac:alt=\"그림\"><ri:attachment ri:filename=\"{name}\" /></ac:image></p>")
@@ -453,6 +453,113 @@ fn a_comment_is_saved_with_its_images() {
         assert_eq!(fs::read_to_string(home.join(args[6])).expect("Markdown"), markdown);
         assert_eq!(fs::read(home.join(folder).join("b.png")).expect("image"), PNG);
     }
+}
+
+/// A page with one attachment, which has `bytes` bytes by the list, and whose content is `content`.
+fn attached(name: &'static str, bytes: usize, content: impl Fn() -> Reply + Send + 'static) -> Server {
+    Server::start(move |path, _| match path.split('?').next().expect("path") {
+        "/rest/api/content/123/child/attachment" if path.contains("filename=no.txt") => ok(json!({"results": []})),
+        "/rest/api/content/123/child/attachment" => ok(json!({"results": [{
+            "id": "9", "title": name, "extensions": {"mediaType": "application/pdf", "fileSize": bytes},
+            "version": {"number": 2, "when": "2026-12-25", "by": {"username": "kim", "displayName": "Kim"}}
+        }]})),
+        _ if path.starts_with("/download/attachments/123/") => content(),
+        other => panic!("{other}"),
+    })
+}
+
+fn save_attachment(name: &str, server: &Server, attachment: &str, file: &str) -> Out {
+    run(name, &lab(server), &["read", "page", "attachment", "123", attachment, "--save", file])
+}
+
+#[test]
+fn an_attachment_is_saved_as_it_is() {
+    let home = clean("attachment");
+    let content = b"%PDF\0\xff\r\n\x1b[2J";
+    let server = attached("보고 a+b;1%.pdf", content.len(), || Reply { body: content.into(), ..ok(Value::Null) });
+    // Confluence finds a name in any case.
+    let out = save_attachment("attachment", &server, "보고 A+b;1%.pdf", "new/docs/report.PDF");
+    done(&out);
+    let expected = "Attachment 보고 a+b;1%.pdf on page 123 (server lab)
+
+Type: application/pdf
+Version: 2, 2026-12-25, Kim (kim)
+
+File (12 bytes): saved to new/docs/report.PDF
+";
+    assert_eq!(out.stdout, expected);
+    assert_eq!(fs::read(home.join("new/docs/report.PDF")).expect("file"), content);
+    assert_eq!(files(&home.join("new/docs")), ["report.PDF"]);
+    let name = "%EB%B3%B4%EA%B3%A0";
+    assert_eq!(
+        server.lines(),
+        [
+            format!("GET /rest/api/content/123/child/attachment?filename={name}+A%2Bb%3B1%25.pdf&expand=version"),
+            format!("GET /download/attachments/123/{name}%20a%2Bb%3B1%25.pdf?download=true"),
+        ]
+    );
+}
+
+/// Only an answer that atldc has in its memory has a limit.
+#[test]
+fn an_attachment_can_be_larger_than_an_answer() {
+    const SIZE: usize = (64 << 20) + 1;
+    let home = clean("large-attachment");
+    let server = attached("a.zip", SIZE, || Reply { body: vec![7; SIZE], ..ok(Value::Null) });
+    done(&save_attachment("large-attachment", &server, "a.zip", "a.zip"));
+    assert_eq!(fs::metadata(home.join("a.zip")).expect("file").len(), SIZE as u64);
+}
+
+/// Confluence answers a request for a file that is not there with 200 and a page.
+#[test]
+fn an_attachment_that_is_not_what_the_list_says_is_not_saved() {
+    let home = clean("other-attachment");
+    let reply = |body: &'static str| move || Reply { body: body.into(), ..ok(Value::Null) };
+    let cut = || Reply { headers: vec![("Transfer-Encoding", "chunked".into())], body: b"9\r\nab".into(), status: 200 };
+    let cases: [(Server, i32, &[&str]); 7] = [
+        (attached("a.txt", 6, reply("<html>Log in</html>")), 1, &["more than the 6 bytes", "a.txt"]),
+        (attached("a.txt", 6, reply("hello")), 1, &["5 bytes instead of the 6", "a.txt"]),
+        (attached("a.txt", 6, reply("")), 1, &["0 bytes instead of the 6"]),
+        (attached("a.txt", 9, cut), 1, &["broke off"]),
+        (attached("a.txt", 6, || status(302, Value::Null).header("Location", "/login.action")), 1, &["redirects"]),
+        (attached("a.txt", 6, || status(403, json!({"message": "No"}))), 4, &["403: No"]),
+        (attached("a.txt", 6, || status(401, Value::Null)), 3, &["does not accept the token"]),
+    ];
+    for (server, code, words) in cases {
+        failed(&save_attachment("other-attachment", &server, "a.txt", "a.txt"), code, words);
+        assert_eq!(files(&home), [""; 0], "{words:?}");
+    }
+    let server = attached("a\nb.txt", 6, reply("hello"));
+    let out = save_attachment("other-attachment", &server, "a", "a.txt");
+    failed(&out, 1, &["the attachment a b.txt was not saved"]);
+    let server = attached("a.txt", 6, reply("hello\n"));
+    let out = save_attachment("other-attachment", &server, "no.txt", "a.txt");
+    failed(&out, 4, &["page 123 has no attachment \"no.txt\"", "read page attachments"]);
+    assert_eq!(server.lines().len(), 1);
+}
+
+/// Users allow `atldc read` for good, and anyone who can write in the wiki chooses the content.
+#[test]
+fn an_attachment_becomes_no_file_that_a_program_runs() {
+    let home = clean("attachment-kinds");
+    let server = attached("a.sh", 3, || Reply { body: "ls\n".into(), ..ok(Value::Null) });
+    for file in
+        ["a.sh", "conftest.py", "package.json", "Makefile", ".bashrc", ".txt", "a.txt/", "docs", "-", "a.txt.sh"]
+    {
+        let out = save_attachment("attachment-kinds", &server, "a.sh", file);
+        failed(&out, 2, &["cannot save to", "add .bin"]);
+        assert!(!home.join(file).exists(), "{file}");
+    }
+    assert_eq!(server.lines(), [""; 0]);
+    fs::write(home.join("old.bin"), "mine").expect("file");
+    symlink("nowhere", home.join("link.bin")).expect("link");
+    for file in ["old.bin", "link.bin"] {
+        failed(&save_attachment("attachment-kinds", &server, "a.sh", file), 2, &["exists already"]);
+    }
+    assert_eq!(server.lines(), [""; 0]);
+    done(&save_attachment("attachment-kinds", &server, "a.sh", "a.sh.bin"));
+    assert_eq!(files(&home), ["a.sh.bin", "link.bin", "old.bin"]);
+    assert_eq!(fs::read_to_string(home.join("old.bin")).expect("file"), "mine");
 }
 
 #[test]

@@ -1,6 +1,7 @@
 use std::cell::Cell;
 use std::collections::HashSet;
-use std::io::ErrorKind;
+use std::fmt::Display;
+use std::io::{ErrorKind, Read};
 use std::thread::sleep;
 use std::time::Duration;
 
@@ -189,16 +190,48 @@ impl<'a> Client<'a> {
     /// The content of an attachment, or `None` if it is larger than `LARGEST_ANSWER`. The server must have accepted the
     /// token in an answer before.
     pub fn download(&self, url: &Url) -> Result<Option<Vec<u8>>, Failure> {
-        let send =
-            || self.signed(while_it_moves(self.agent.get(url.as_str()))).call().map_err(|e| self.unreachable(&e));
-        let mut response = self.patiently(send)?;
-        if !response.status().is_success() {
-            return self.content(response).map(Some);
-        }
-        match body(&mut response) {
+        match body(&mut self.file(url)?) {
             Err(ureq::Error::BodyExceedsLimit(_)) => Ok(None),
             body => body.map(Some).map_err(|e| self.broken_off(&e)),
         }
+    }
+
+    /// As `download`, but gives the content to `take` piece by piece, so that it can have any size. It must have `size`
+    /// bytes: Confluence answers with 200 and a page if there is no such attachment.
+    pub fn copy(
+        &self,
+        url: &Url,
+        size: u64,
+        mut take: impl FnMut(&[u8]) -> Result<(), Failure>,
+    ) -> Result<(), Failure> {
+        let mut response = self.file(url)?;
+        let mut content = response.body_mut().with_config().limit(u64::MAX).reader();
+        let mut piece = vec![0; 64 * 1024];
+        let mut taken = 0;
+        let wrong = |found: String| {
+            let message = format!("server {} sent {found} the {size} bytes that the attachment has", self.server);
+            Failure::new(Failure::OTHER, message)
+        };
+        loop {
+            match content.read(&mut piece).map_err(|e| self.broken_off(&e))? {
+                0 if taken < size => return Err(wrong(format!("{taken} bytes instead of"))),
+                0 => return Ok(()),
+                length => {
+                    taken += length as u64;
+                    if taken > size {
+                        return Err(wrong("more than".to_owned()));
+                    }
+                    take(&piece[..length])?;
+                }
+            }
+        }
+    }
+
+    /// The answer with the content of an attachment.
+    fn file(&self, url: &Url) -> Result<Response<Body>, Failure> {
+        let send =
+            || self.signed(while_it_moves(self.agent.get(url.as_str()))).call().map_err(|e| self.unreachable(&e));
+        self.accepted(self.patiently(send)?)
     }
 
     fn ask(&self, send: impl Fn() -> Result<Response<Body>, Failure>) -> Result<Value, Failure> {
@@ -341,7 +374,7 @@ impl<'a> Client<'a> {
         Failure::new(Failure::OTHER, format!("{problem} server {} at {}: {error}", self.server, self.base))
     }
 
-    fn broken_off(&self, error: &ureq::Error) -> Failure {
+    fn broken_off(&self, error: &impl Display) -> Failure {
         Failure::new(Failure::OTHER, format!("the answer of server {} broke off: {error}", self.server))
     }
 
@@ -355,7 +388,12 @@ impl<'a> Client<'a> {
         serde_json::from_slice(&self.content(response)?).map_err(|_| Failure::new(Failure::OTHER, message))
     }
 
-    fn content(&self, mut response: Response<Body>) -> Result<Vec<u8>, Failure> {
+    fn content(&self, response: Response<Body>) -> Result<Vec<u8>, Failure> {
+        body(&mut self.accepted(response)?).map_err(|e| self.broken_off(&e))
+    }
+
+    /// The answer if it is what was asked for, and else what the server says is wrong.
+    fn accepted(&self, mut response: Response<Body>) -> Result<Response<Body>, Failure> {
         let server = self.server;
         let status = response.status().as_u16();
         if status == 401 {
@@ -366,10 +404,10 @@ impl<'a> Client<'a> {
             let message = format!("server {server} redirects to {target}; check its URL in the config");
             return Err(Failure::new(Failure::OTHER, message));
         }
-        let body = body(&mut response).map_err(|e| self.broken_off(&e))?;
         if (200..300).contains(&status) {
-            return Ok(body);
+            return Ok(response);
         }
+        let body = body(&mut response).map_err(|e| self.broken_off(&e))?;
         let code = if matches!(status, 403 | 404) { Failure::NOT_FOUND } else { Failure::OTHER };
         let reasons = match serde_json::from_slice(&body) {
             Ok(body) => reasons(&body),

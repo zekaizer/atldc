@@ -96,6 +96,17 @@ fn read(command: &Read, client: &Client<'_>, macros: &Macros, json: bool) -> Res
             };
             (found, shown)
         }
+        Read::Page(ReadPage::Attachments { page, parts, .. }) => {
+            let page = confluence::page(page, client.base)?;
+            let (page, found) = confluence::attachments(client, &page)?;
+            let shown = parts::choose(&confluence::attachments_text(client, &page, &found), parts.part.as_ref());
+            (Value::Array(found), shown)
+        }
+        Read::Page(ReadPage::Attachment { page, name, save, .. }) => {
+            let page = confluence::page(page, client.base)?;
+            save::check_original(save)?;
+            (Value::Null, whole(confluence::save_attachment(client, &page, name, save)?))
+        }
         Read::Page(ReadPage::Comments { page, parts, .. }) => {
             let page = confluence::page(page, client.base)?;
             let (page, found) = confluence::comments(client, &page)?;
