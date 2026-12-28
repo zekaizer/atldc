@@ -4,6 +4,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use crate::markdown::fence;
 use crate::svg::Drawing;
+use crate::theme::Images;
 use crate::{Files, Lost, source};
 
 /// How many bytes the code blocks of a text can have in all, as a short body can show a large diagram many times.
@@ -12,11 +13,13 @@ const MOST_CODE: usize = 1_000_000;
 struct Diagram {
     code: String,
     title: String,
-    width: Option<u32>,
+    /// The width that a write gives the image, and the one that it has by itself.
+    widths: [Option<u32>; 2],
 }
 
 pub struct Diagrams<'f> {
     file: Files<'f>,
+    limits: Option<Images>,
     /// By the name of the attachment. `None` is one without a source.
     read: HashMap<String, Option<Diagram>>,
     left: usize,
@@ -25,8 +28,8 @@ pub struct Diagrams<'f> {
 }
 
 impl<'f> Diagrams<'f> {
-    pub fn new(file: Files<'f>) -> Self {
-        Diagrams { file, read: HashMap::new(), left: MOST_CODE, names: BTreeSet::new() }
+    pub fn new(file: Files<'f>, limits: Option<Images>) -> Self {
+        Diagrams { file, limits, read: HashMap::new(), left: MOST_CODE, names: BTreeSet::new() }
     }
 
     /// The code block for an image. `None` is one that stays an image.
@@ -36,8 +39,9 @@ impl<'f> Diagrams<'f> {
         if !self.read.contains_key(name) {
             let diagram = (self.file)(name).and_then(|file| {
                 let block = source(file.content)?;
-                let Drawing { title, width, .. } = Drawing::from_file(file.content, "")?;
-                Some(Diagram { code: fence(&block.info, &block.text), title, width })
+                let drawing = Drawing::from_file(file.content, "")?;
+                let widths = [self.limits, None].map(|limits| drawing.width(limits));
+                Some(Diagram { code: fence(&block.info, &block.text), title: drawing.title, widths })
             });
             self.read.insert(name.to_owned(), diagram);
         }
@@ -46,7 +50,7 @@ impl<'f> Diagrams<'f> {
         if !title.is_empty() || !(alt.is_empty() || alt == diagram.title) {
             lost.add("image text");
         }
-        if width.is_some() && width != diagram.width {
+        if width.is_some() && !diagram.widths.contains(&width) {
             lost.add("image size");
         }
         self.names.insert(name.to_owned());

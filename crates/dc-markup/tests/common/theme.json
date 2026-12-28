@@ -1,4 +1,9 @@
 {
+  "images": {
+    "max_width": 1000,
+    "max_height": 800,
+    "min_width": 400
+  },
   "confluence": {
     "code": "background-color: var(--ds-background-neutral, #F1F2F4); padding: 2.0px 4.0px;",
     "mark": "background-color: var(--ds-background-accent-yellow-subtlest, #FFF7D6);"

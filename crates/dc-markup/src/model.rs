@@ -151,11 +151,16 @@ pub enum Style {
     Marked,
 }
 
-/// A length of HTML in whole pixels. `None` is one in other units, or one that is not above zero.
-pub fn pixels(length: &str) -> Option<u32> {
+/// A length of HTML in pixels. `None` is one in other units, or one that is not above zero.
+pub fn length(length: &str) -> Option<f64> {
     let number = length.trim();
-    let width: f64 = number.strip_suffix("px").unwrap_or(number).parse().ok()?;
-    (width > 0.0 && width <= f64::from(i32::MAX)).then(|| width.ceil() as u32)
+    let length = number.strip_suffix("px").unwrap_or(number).parse().ok()?;
+    (length > 0.0 && length <= f64::from(i32::MAX)).then_some(length)
+}
+
+/// `length` in whole pixels.
+pub fn pixels(text: &str) -> Option<u32> {
+    length(text).map(|length| length.ceil() as u32)
 }
 
 /// Every line of the text in its order, with whether it is a heading.

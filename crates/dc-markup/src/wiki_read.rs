@@ -27,7 +27,7 @@ pub fn wiki_to_markdown(wiki: &str, attachments: &[&str], file: Files<'_>, theme
     let (mut blocks, mut lost) = read(wiki, attachments, theme);
     footnotes(&mut blocks);
     targets(&mut blocks, &mut lost);
-    blocks::write(&blocks, file, lost)
+    blocks::write(&blocks, file, theme.images, lost)
 }
 
 /// How many checkboxes the Markdown of `wiki` has.

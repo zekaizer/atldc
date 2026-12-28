@@ -9,9 +9,10 @@ use quick_xml::escape::{escape, resolve_html5_entity, resolve_xml_entity, unesca
 use quick_xml::events::Event;
 use quick_xml::{Error, Reader};
 
-use crate::model::pixels;
-use crate::raster::kind;
-use crate::source::{CodeBlock, with_source};
+use crate::model::length;
+use crate::raster;
+use crate::source::{CodeBlock, source, with_source};
+use crate::theme::Images;
 
 const SVG: &str = "http://www.w3.org/2000/svg";
 const XLINK: &str = "http://www.w3.org/1999/xlink";
@@ -55,6 +56,10 @@ pub fn is_in_stem(c: char) -> bool {
     c.is_ascii_digit() || "-_".contains(c) || c.is_alphabetic() && !c.is_numeric() && c <= '\u{ffff}'
 }
 
+/// How many times larger the file of a drawing with a source is than the drawing is meant to be shown. A browser copies an
+/// image in the size of its file, whatever its size on the page.
+const SCALE: f64 = 2.0;
+
 /// An image as a file of its own.
 pub struct Drawing {
     pub name: String,
@@ -62,14 +67,22 @@ pub struct Drawing {
     pub content: Vec<u8>,
     /// The same for the same content in every version.
     pub hash: u64,
-    /// Without it a server shows an SVG in the size of its own choice.
-    pub width: Option<u32>,
+    /// The width and the height that the image is made for. `None` is a file that does not say them.
+    pub size: Option<(f64, f64)>,
     pub title: String,
     /// What the image does not show.
     pub lost: Vec<&'static str>,
 }
 
 impl Drawing {
+    /// What the image needs as its width in a body where the Markdown gives it none.
+    pub fn width(&self, limits: Option<Images>) -> Option<u32> {
+        let (own, _) = self.size?;
+        let width = self.size.zip(limits).map_or(own, |(size, limits)| limits.width(size));
+        // Without a width a server shows an SVG in the size of its own choice.
+        (width < own || self.media_type == FILE.1).then(|| width.ceil() as u32)
+    }
+
     /// `None` is what a browser does not take for an SVG document. `stem` is the start of the name.
     ///
     /// Adds the namespaces that HTML has no need for, and writes entities that only HTML knows as characters. All else
@@ -125,9 +138,14 @@ impl Drawing {
         let namespaces = [(document.no_namespace, "xmlns", SVG), (document.no_xlink, "xmlns:xlink", XLINK)];
         let missing = namespaces.iter().filter(|(is_missing, ..)| *is_missing);
         content.insert_str(root?, &missing.map(|(_, name, url)| format!(" {name}=\"{url}\"")).collect::<String>());
+        // As `enlarged` makes it.
+        let is_large =
+            |(width, height)| document.width == Some(width * SCALE) && document.height == Some(height * SCALE);
+        let meant = document.view_box.filter(|view_box| is_large(*view_box) && source(content.as_bytes()).is_some());
+        let size = meant.unwrap_or_else(|| document.size());
         let lost = [(document.external, "SVG external reference"), (document.html_in_svg, "HTML without xmlns in SVG")];
         Some(Drawing {
-            width: Some(document.width.unwrap_or(300)),
+            size: Some(size),
             title: document.title.unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" "),
             lost: lost.iter().filter(|(is_lost, _)| *is_lost).map(|(_, what)| *what).collect(),
             ..Drawing::file(content.into_bytes(), stem, FILE)
@@ -136,9 +154,10 @@ impl Drawing {
 
     /// `svg` is what `block` looks like, and gets it as its source.
     pub fn of_code(svg: &str, block: &CodeBlock, stem: &str) -> Option<Drawing> {
-        let Drawing { content, width, title, lost, .. } = Drawing::new(svg, stem)?;
-        let content = with_source(str::from_utf8(&content).ok()?, block)?.into_bytes();
-        Some(Drawing { width, title, lost, ..Drawing::file(content, stem, FILE) })
+        let Drawing { content, .. } = Drawing::new(svg, stem)?;
+        let svg = str::from_utf8(&content).ok()?;
+        let large = enlarged(svg);
+        Drawing::new(&with_source(large.as_deref().unwrap_or(svg), block)?, stem)
     }
 
     /// The image that a file has, whatever its name. `None` is a file that is none.
@@ -149,13 +168,14 @@ impl Drawing {
 
     /// `None` is what `kind` does not know.
     fn raster(content: &[u8], stem: &str) -> Option<Drawing> {
-        Some(Drawing::file(content.to_owned(), stem, kind(content)?))
+        let size = raster::size(content);
+        Some(Drawing { size, ..Drawing::file(content.to_owned(), stem, raster::kind(content)?) })
     }
 
     fn file(content: Vec<u8>, stem: &str, (ending, media_type): (&str, &'static str)) -> Drawing {
         let hash = hash(&content);
         let name = format!("{stem}-{hash:016x}.{ending}");
-        Drawing { name, media_type, content, hash, width: None, title: String::new(), lost: Vec::new() }
+        Drawing { name, media_type, content, hash, size: None, title: String::new(), lost: Vec::new() }
     }
 
     /// The image in a `data:` URL, if it has one. An inner `None` is an SVG that `new` has no drawing for.
@@ -178,6 +198,43 @@ impl Drawing {
     }
 }
 
+/// The width and the height of a `viewBox`.
+fn view_box(value: &str) -> Option<(f64, f64)> {
+    let mut parts = value.split([',', ' ', '\t', '\r', '\n']).filter(|part| !part.is_empty()).skip(2);
+    Some((length(parts.next()?)?, length(parts.next()?)?))
+}
+
+/// `svg` at `SCALE` times its size. `None` is one whose size is not that of its `viewBox`, as nothing would say how large it
+/// is meant to be.
+fn enlarged(svg: &str) -> Option<String> {
+    let mut reader = Reader::from_str(svg);
+    let (start, is_empty) = loop {
+        let start = reader.buffer_position() as usize;
+        match reader.read_event().ok()? {
+            Event::Start(_) => break (start, false),
+            Event::Empty(_) => break (start, true),
+            Event::Eof => return None,
+            _ => {}
+        }
+    };
+    let end = reader.buffer_position() as usize - if is_empty { "/>" } else { ">" }.len();
+    let start = start + svg[start..end].find(SPACE)?;
+    let attributes = attributes(&svg[start..end])?;
+    let value = |name: &str| attributes.iter().find(|(known, _)| *known == name).map(|(_, value)| *value);
+    let (width, height) = view_box(value("viewBox")?)?;
+    let is_other = |name, own| value(name).and_then(length).is_some_and(|length| length != own);
+    if is_other("width", width) || is_other("height", height) {
+        return None;
+    }
+    let mut tag = String::new();
+    for (name, value) in attributes.iter().filter(|(name, _)| !matches!(*name, "width" | "height")) {
+        let quote = if value.contains('"') { '\'' } else { '"' };
+        tag += &format!(" {name}={quote}{value}{quote}");
+    }
+    tag += &format!(" width=\"{}\" height=\"{}\"", width * SCALE, height * SCALE);
+    Some([&svg[..start], &tag, &svg[end..]].concat())
+}
+
 /// Whether a file with this content is attached when the Markdown shows it.
 pub fn is_image(content: &[u8]) -> bool {
     Drawing::from_file(content, "").is_some()
@@ -191,7 +248,10 @@ struct Document<'a> {
     open: Vec<Element<'a>>,
     /// How many of the open elements declare a prefix.
     prefixes: HashMap<&'a str, usize>,
-    width: Option<u32>,
+    width: Option<f64>,
+    height: Option<f64>,
+    /// The width and the height of the `viewBox`.
+    view_box: Option<(f64, f64)>,
     title: Option<String>,
     no_namespace: bool,
     no_xlink: bool,
@@ -242,10 +302,8 @@ impl<'a> Document<'a> {
                 if local != "svg" || namespace.is_some_and(|url| url != SVG) {
                     return None;
                 }
-                let view_box = values.get("viewBox").and_then(|view_box| {
-                    view_box.split([',', ' ', '\t', '\r', '\n']).filter(|part| !part.is_empty()).nth(2)
-                });
-                self.width = values.get("width").and_then(|width| pixels(width)).or(view_box.and_then(pixels));
+                [self.width, self.height] = ["width", "height"].map(|name| length(values.get(name)?));
+                self.view_box = values.get("viewBox").and_then(|value| view_box(value));
             }
             // HTML knows its own elements there without a namespace, but XML takes them for unknown ones of SVG.
             Some(parent) if parent.name == "foreignObject" && name != "svg" && prefix.is_none() => {
@@ -268,6 +326,17 @@ impl<'a> Document<'a> {
             self.end();
         }
         Some(name)
+    }
+
+    /// As a browser has it for an image, which has 300 to 150 pixels if nothing says more.
+    fn size(&self) -> (f64, f64) {
+        let width = self.width.or(self.view_box.map(|(width, _)| width)).unwrap_or(300.0);
+        let height = match (self.width, self.height, self.view_box) {
+            (Some(_), Some(height), _) | (_, Some(height), None) => height,
+            (_, _, Some((of_width, of_height))) => width * of_height / of_width,
+            (_, None, None) => 150.0,
+        };
+        (width, height)
     }
 
     fn end(&mut self) {

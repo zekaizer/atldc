@@ -15,6 +15,7 @@ use quick_xml::events::attributes::Attributes;
 use crate::model::{Align, Block, Cell, Inline, Kind, Source, Style, Target, Task, pixels, plain};
 use crate::raster::has_image_ending;
 use crate::svg::{Cut, Drawing, Start, cut, is_hash, is_in_stem, percent_decoded};
+use crate::theme::Images;
 use crate::{CodeBlock, Draw, Image, Lost};
 
 const LEVELS: usize = 200;
@@ -39,11 +40,12 @@ const EMPTY: &str = "area base br col embed hr img input link meta source track 
 
 /// An error is a text that is nested too deep. `file` gives the content of an image file by its relative path.
 ///
-/// The images are those that the blocks have as attachments.
+/// The images are those that the blocks have as attachments. `limits` is for those without a width.
 pub fn parse(
     markdown: &str,
     file: &dyn Fn(&str) -> Option<Vec<u8>>,
     draw: Draw<'_>,
+    limits: Option<Images>,
 ) -> Result<(Vec<Block>, Lost, Vec<Image>), String> {
     let too_deep = || Err(format!("the Markdown is nested deeper than {LEVELS} levels"));
     let mut source = markdown.replace("\r\n", "\n").replace('\r', "\n");
@@ -67,7 +69,7 @@ pub fn parse(
     let lines: Vec<_> = source.split('\n').collect();
     let line_numbers = line_numbers(&lines, &mark, &cuts);
     let mut first =
-        Parser { lines, line_numbers, mark, cuts, files: Files(file), draw: Drawer(draw), ..Parser::default() };
+        Parser { lines, line_numbers, mark, cuts, files: Files(file), draw: Drawer(draw), limits, ..Parser::default() };
     for node in root.descendants() {
         if let NodeValue::Link(link) | NodeValue::Image(link) = &node.data().value {
             first.linked.extend(link.url.strip_prefix('#').map(str::to_owned));
@@ -92,6 +94,7 @@ pub fn parse(
         drawings,
         draw,
         drawn,
+        limits,
         ..Parser::default()
     };
     let blocks = parser.document(root);
@@ -504,6 +507,8 @@ struct Parser<'s> {
     /// The images in files and URLs, by path or URL. An error is what is lost instead.
     drawings: HashMap<String, Result<Rc<Drawing>, String>>,
     draw: Drawer<'s>,
+    /// Of the images without a width.
+    limits: Option<Images>,
     /// What `draw` made of each code block.
     drawn: HashMap<CodeBlock, Option<Result<Rc<Drawing>, String>>>,
     /// The names of the images of code blocks.
@@ -1060,7 +1065,7 @@ impl Parser<'_> {
     fn picture(&mut self, url: &str, alt: String, title: String, mut width: Option<u32>, content: &mut Content) {
         let from = match (self.drawing(url), self.attachment(url), scheme(url).as_deref()) {
             (Some(Ok(drawing)), ..) => {
-                width = width.or(drawing.width);
+                width = width.or(drawing.width(self.limits));
                 Source::Attachment(self.attach(&drawing))
             }
             (_, Some(name), _) => Source::Attachment(name),
@@ -1134,7 +1139,7 @@ impl Parser<'_> {
     }
 
     fn cut_out(&mut self, drawing: &Drawing, content: &mut Content) {
-        let (alt, width) = (self.clean(&drawing.title), drawing.width);
+        let (alt, width) = (self.clean(&drawing.title), drawing.width(self.limits));
         let from = Source::Attachment(self.attach(drawing));
         content.push(Inline::Image { from, alt, title: String::new(), width });
     }

@@ -913,6 +913,28 @@ fn an_image_that_is_shown_twice_is_attached_once() {
     assert_eq!(names.trim_end(), files(&server)[0].0);
 }
 
+/// The files are the starts of a wide and of a tall PNG, which say the size.
+#[test]
+fn a_large_image_gets_a_width_that_fits_a_page() {
+    let png = |width: u32, height: u32| {
+        [&b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR"[..], &width.to_be_bytes(), &height.to_be_bytes()].concat()
+    };
+    let body = drawn("large", "![](wide.png)\n\n![](tall.png)\n\n![](표.svg)\n\n![|1200](wide.png)\n");
+    for (name, content) in [("wide.png", png(2560, 1440)), ("tall.png", png(1170, 2532))] {
+        fs::write(home("large").join(name), content).expect("file");
+    }
+    for (args, path, form) in [
+        (&PAGE_COMMENT[..], "POST /rest/api/content", "ac:width=\\\""),
+        (&ISSUE_COMMENT, "POST /rest/api/2/issue/PROJ-1/comment", "|width="),
+    ] {
+        let server = attaching(|path| (path == "/rest/api/content").then(|| ok(made("comment"))));
+        done(&run("large", &lab(&server), &[&["write"], args, &[&body]].concat()));
+        let sent = sent_to(&server, path).to_string();
+        let widths = sent.split(form).skip(1).map(|rest| rest.split(|c: char| !c.is_ascii_digit()).next());
+        assert_eq!(widths.map(Option::unwrap_or_default).collect::<Vec<_>>(), ["1000", "400", "240", "1200"], "{sent}");
+    }
+}
+
 #[test]
 fn a_mermaid_block_is_attached_as_an_image() {
     let block = "sequenceDiagram\n  앱->>서버: 로그인 & <b>\n";

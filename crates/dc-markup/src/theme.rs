@@ -10,8 +10,26 @@ use crate::model::Kind;
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Theme {
+    pub(crate) images: Option<Images>,
     pub(crate) confluence: Confluence,
     pub(crate) jira: Jira,
+}
+
+/// The most that an image without a width in the Markdown has on a page, in pixels. No image gets larger than it is.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Images {
+    pub max_width: f64,
+    pub max_height: f64,
+    /// `max_height` makes no image narrower than this, so what is long and narrow can still be read.
+    pub min_width: f64,
+}
+
+impl Images {
+    /// The width for an image of this width and height.
+    pub fn width(&self, (width, height): (f64, f64)) -> f64 {
+        width.min((self.max_height * width / height).max(self.min_width).min(self.max_width))
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -105,7 +123,7 @@ fn stored(value: &str) -> String {
 pub(crate) static THEME: std::sync::LazyLock<Theme> =
     std::sync::LazyLock::new(|| serde_json::from_str(include_str!("../tests/common/theme.json")).expect("a theme"));
 
-/// `THEME` without a look for what is in a line.
+/// `THEME` without a look for what is in a line, such as an image.
 #[cfg(test)]
 pub(crate) static UNSTYLED: std::sync::LazyLock<Theme> = std::sync::LazyLock::new(|| {
     let Theme { jira: Jira { callouts, .. }, .. } =
@@ -134,6 +152,27 @@ mod tests {
     }
 
     #[test]
+    fn an_image_fits_a_page_and_stays_readable() {
+        let images = THEME.images.as_ref().expect("limits");
+        for (size, width) in [
+            ((1000.0, 800.0), 1000.0),
+            ((2560.0, 1440.0), 1000.0),
+            ((3000.0, 100.0), 1000.0),
+            ((1000.0, 1000.0), 800.0),
+            ((600.0, 960.0), 500.0),
+            // A height of 800 would need a width of 370, and of 100.
+            ((1170.0, 2532.0), 400.0),
+            ((1000.0, 8000.0), 400.0),
+            // Small ones, and one that is only long.
+            ((40.0, 20.0), 40.0),
+            ((400.5, 801.0), 400.0),
+            ((196.0, 2200.0), 196.0),
+        ] {
+            assert_eq!(images.width(size), width, "{size:?}");
+        }
+    }
+
+    #[test]
     fn css_is_found_as_confluence_writes_it() {
         let css = |css: &str| Css::try_from(css.to_owned());
         let code = css(" background-color:var(--a-b, #F1F2F4);padding: 2.0px 4.0px ").expect("CSS");
@@ -156,6 +195,8 @@ mod tests {
             ("{\"jirra\": {}}", "jirra"),
             ("{\"jira\": {\"callout\": {}}}", "callout"),
             ("{\"jira\": {\"callouts\": {\"info\": \"#deebff\"}}}", "info"),
+            ("{\"images\": {\"max_width\": 1, \"max_height\": 1, \"min_width\": 1, \"min\": 1}}", "min"),
+            ("{\"images\": {\"max_width\": 1}}", "max_height"),
         ] {
             let problem = read(theme).err().unwrap_or_default();
             assert!(problem.contains(name), "{theme} gives {problem:?}");
