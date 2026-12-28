@@ -895,6 +895,9 @@ impl Parser<'_> {
                 (None, _) => lists.push(Block::List { ordered, items: vec![body] }),
             }
         }
+        if lists.len() > 1 {
+            self.lost.add("list with checkboxes and other items");
+        }
         lists
     }
 

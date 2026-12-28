@@ -651,13 +651,13 @@
     "name": "list-tasks-mixed",
     "markdown": "- a\n- [ ] b\n- [x] c\n- d",
     "wiki": "* a\n\n* ☐ b\n* ☑ c\n\n* d",
-    "lost": ""
+    "lost": "list with checkboxes and other items"
   },
   {
     "name": "list-tasks-mixed-nested",
     "markdown": "- a\n  - b\n  - [ ] c",
     "wiki": "* a\n** b\n** ☐ c",
-    "lost": "checkbox"
+    "lost": "checkbox, list with checkboxes and other items"
   },
   {
     "name": "list-tasks-ordered",

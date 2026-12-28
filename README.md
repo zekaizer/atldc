@@ -123,6 +123,9 @@ those that nothing shows any more. This lists all of them, and with `write` it d
 atldc preview page delete-unused-images 123456
 ```
 
+Confluence and Jira cannot mix checkboxes with other items in one list. atldc splits such a list where the kind
+changes, so that the checkboxes stay checkboxes, and names it as `simplified`.
+
 A project can need fields that `issue create` has no option for. This lists them, and `--fields-file` takes
 their values as a JSON object:
 
