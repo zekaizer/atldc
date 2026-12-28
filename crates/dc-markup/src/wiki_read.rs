@@ -8,7 +8,7 @@ use std::mem::take;
 
 use crate::blocks;
 use crate::markdown::one_line;
-use crate::model::{Block, Cell, Inline, Kind, Source, Style, Target, Task, pixels, plain};
+use crate::model::{self, Block, Cell, Inline, Kind, Source, Style, Target, Task, pixels, plain};
 use crate::parse::decode;
 use crate::svg::percent_decoded;
 use crate::wiki::{COLOURS, IMAGES};
@@ -31,17 +31,7 @@ pub fn wiki_to_markdown(wiki: &str, attachments: &[&str], file: Files<'_>) -> Co
 
 /// How many checkboxes the Markdown of `wiki` has.
 pub fn tasks(wiki: &str) -> usize {
-    fn count(blocks: &[Block]) -> usize {
-        let all = |items: &[Vec<Block>]| items.iter().map(|item| count(item)).sum();
-        let inside = |block: &Block| match block {
-            Block::Tasks(tasks) => tasks.iter().map(|task| 1 + count(&task.body)).sum(),
-            Block::List { items, .. } | Block::Footnotes(items) => all(items),
-            Block::Quote(body) | Block::Callout { body, .. } => count(body),
-            _ => 0,
-        };
-        blocks.iter().map(inside).sum()
-    }
-    count(&read(wiki, &[]).0)
+    model::tasks(&read(wiki, &[]).0)
 }
 
 fn read(wiki: &str, attachments: &[&str]) -> (Vec<Block>, Lost) {

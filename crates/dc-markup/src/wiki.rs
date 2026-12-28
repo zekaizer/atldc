@@ -6,7 +6,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::mem;
 
-use crate::model::{Block, Cell, Inline, Kind, Source, Style, Target, lines, plain};
+use crate::model::{Block, Cell, Inline, Kind, Source, Style, Target, lines, plain, tasks};
 use crate::parse::parse;
 use crate::{Body, Draw, Image, Lost, wiki_read};
 
@@ -26,12 +26,14 @@ pub fn markdown_to_wiki(
 
 fn write(blocks: Vec<Block>, lost: Lost, mut images: Vec<Image>) -> Body {
     let mut writer = Writer { headings: Headings::of(&blocks), lost, ..Writer::default() };
+    let tasks = tasks(&blocks);
     writer.blocks(blocks);
     writer.end_line();
     // The title of a panel has only the text of an image.
     images.retain(|image| writer.attachments.contains(&image.name));
-    if writer.tasks > 0 {
-        for _ in wiki_read::tasks(&writer.text)..writer.tasks {
+    // Jira has no tasks: a sign stands before the text, and `wiki_to_markdown` knows most of them.
+    if tasks > 0 {
+        for _ in wiki_read::tasks(&writer.text)..tasks {
             writer.lost.add("checkbox");
         }
     }
@@ -101,8 +103,6 @@ struct Writer {
     panel: bool,
     /// How many headings are written.
     heading: usize,
-    /// How many tasks are written. Jira has none: a sign stands before the text, and `wiki_to_markdown` knows most of them.
-    tasks: usize,
     headings: Headings,
 }
 
@@ -169,7 +169,6 @@ impl Writer {
                 self.list(if ordered { '#' } else { '*' }, items.into_iter().map(|item| (String::new(), item)));
             }
             Block::Tasks(tasks) => {
-                self.tasks += tasks.len();
                 let sign = |done| if done { "☑ " } else { "☐ " }.to_owned();
                 self.list('*', tasks.into_iter().map(|task| (sign(task.done), task.body)));
             }

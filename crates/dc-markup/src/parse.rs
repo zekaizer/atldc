@@ -868,19 +868,19 @@ impl Parser<'_> {
         if ordered && list.start != 1 {
             self.lost.add("list start number");
         }
-        let is_task = |item: Node<'_>| matches!(item.data().value, NodeValue::TaskItem(_));
+        let done_of = |item: Node<'_>| match &item.data().value {
+            NodeValue::TaskItem(task) => Some(task.symbol.is_some()),
+            _ => None,
+        };
         let mut lists = Vec::new();
         for item in node.children() {
-            let done = match &item.data().value {
-                NodeValue::TaskItem(task) => Some(task.symbol.is_some()),
-                _ => None,
-            };
+            let mut done = done_of(item);
             // A list with one paragraph has no place for the blank line that makes it loose.
             let mut around = item.previous_sibling().into_iter().chain(item.next_sibling());
-            let is_alone = !ordered && around.all(|other| is_task(other) != done.is_some());
+            let is_alone = !ordered && around.all(|other| done_of(other).is_some() != done.is_some());
             let tight = list.tight || is_alone && item.children().count() == 1;
             let mut body = self.blocks(item, if tight { Place::Tight } else { Place::Loose });
-            if let Some(done) = done.filter(|_| ordered) {
+            if let Some(done) = done.take_if(|_| ordered) {
                 self.lost.add("checkbox");
                 let sign = Inline::Text(if done { "☑ " } else { "☐ " }.to_owned());
                 match body.first_mut() {
@@ -888,7 +888,7 @@ impl Parser<'_> {
                     _ => body.insert(0, Block::Plain(vec![sign])),
                 }
             }
-            match (done.filter(|_| !ordered), lists.last_mut()) {
+            match (done, lists.last_mut()) {
                 (Some(done), Some(Block::Tasks(tasks))) => tasks.push(Task { done, body }),
                 (Some(done), _) => lists.push(Block::Tasks(vec![Task { done, body }])),
                 (None, Some(Block::List { items, .. })) => items.push(body),
