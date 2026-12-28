@@ -62,11 +62,14 @@ Commands:
   atldc <preview|write> issue edit <ISSUE>... [--set <FIELD=VALUE>]... [--add <FIELD=VALUE>]... [--remove <FIELD=VALUE>]...
                                      Change fields other than the description: title, assignee, labels, versions,
                                      sprint, epic, type, ...
-  atldc <preview|write> issue attach <ISSUE> <FILE>...
-                                     Attach files as they are
   atldc <preview|write> issue rank <ISSUE>... (--before <ISSUE> | --after <ISSUE>)
                                      Put issues before or after another one on the boards and in the backlog, in the
                                      order given. issue search shows the present order with 'ORDER BY Rank'
+  atldc <preview|write> issue link <ISSUE> <RELATION> <ISSUE>
+                                     Reads as a sentence: PROJ-1 blocks PROJ-2, PROJ-1 \"is blocked by\" PROJ-2
+  atldc <preview|write> issue unlink <ISSUE> <RELATION> <ISSUE>
+  atldc <preview|write> issue attach <ISSUE> <FILE>...
+                                     Attach files as they are
   atldc <preview|write> issue delete <ISSUE> --body-hash <HASH>
                                      With its comments and attachments, for good
   atldc <preview|write> issue delete-comment <ISSUE> <COMMENT> --body-hash <HASH>
@@ -467,6 +470,30 @@ pub enum ChangeIssue {
         #[command(flatten)]
         common: Common,
     },
+    /// Link an issue to another one
+    Link {
+        /// Issue key or URL
+        issue: String,
+        /// What the first issue does to the second, such as blocks or "is blocked by"
+        relation: String,
+        /// Issue key or URL
+        #[arg(value_name = "ISSUE")]
+        other: String,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Remove the link between two issues
+    Unlink {
+        /// Issue key or URL
+        issue: String,
+        /// The relation, as read shows it
+        relation: String,
+        /// Issue key or URL
+        #[arg(value_name = "ISSUE")]
+        other: String,
+        #[command(flatten)]
+        common: Common,
+    },
     /// Delete an issue with its comments and attachments, for good
     Delete {
         /// Issue key or URL
@@ -792,6 +819,7 @@ impl Change {
             Change::Issue(ChangeIssue::Transition { issue, .. } | ChangeIssue::Edit { issue, .. }) => {
                 issue.iter().skip(1).collect()
             }
+            Change::Issue(ChangeIssue::Link { other, .. } | ChangeIssue::Unlink { other, .. }) => vec![other],
             Change::Page(ChangePage::Move { parent, .. }) => vec![parent],
             Change::Issue(ChangeIssue::Rank { issue, place, .. }) => {
                 issue.iter().skip(1).chain(&place.before).chain(&place.after).collect()
@@ -809,6 +837,8 @@ impl Change {
                 | ChangeIssue::LogWork { issue, common, .. }
                 | ChangeIssue::Update { issue, common, .. }
                 | ChangeIssue::Attach { issue, common, .. }
+                | ChangeIssue::Link { issue, common, .. }
+                | ChangeIssue::Unlink { issue, common, .. }
                 | ChangeIssue::UpdateComment { issue, common, .. },
             ) => (false, (Product::Jira, Some(issue), common)),
             Change::Issue(
@@ -862,7 +892,7 @@ mod tests {
     fn help_lists_every_command_with_its_options() {
         let mut all = Vec::new();
         leaves(&Cli::command(), "atldc", &mut all);
-        assert_eq!(all.len(), 65);
+        assert_eq!(all.len(), 69);
         for (path, command) in all {
             let shown = path
                 .replace("atldc preview ", "atldc <preview|write> ")
@@ -871,15 +901,14 @@ mod tests {
             let line = line.unwrap_or_else(|| panic!("{path} is not in the help"));
             for arg in command.get_arguments() {
                 let name = match arg.get_long() {
-                    None => format!("<{}>", arg.get_id().as_str().to_uppercase()),
+                    None => format!("<{}>", arg.get_value_names().expect("name")[0]),
                     Some("json") => "--json ".to_owned(),
                     Some(flag) if !arg.get_action().takes_values() => format!("[--{flag}]"),
                     Some(option) => format!("--{option} "),
                 };
                 let common = ["--server ", "--json ", "--limit ", "--part ", "--save "].contains(&name.as_str());
-                let query = name == "<QUERY>" && (line.contains("<JQL>") || line.contains("<CQL>"));
                 assert!(
-                    query || if common { HELP.contains(&format!("  {name}")) } else { line.contains(&name) },
+                    if common { HELP.contains(&format!("  {name}")) } else { line.contains(&name) },
                     "{path}: {name}"
                 );
             }

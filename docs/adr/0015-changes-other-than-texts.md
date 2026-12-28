@@ -52,6 +52,8 @@ Measured with Jira 9.12 and Confluence 7.19 and 9.2:
   it is with a 204.
 - Two sprints can have the same name, and one sprint can be on several boards. A closed sprint takes no issue, and stays
   with those that it had.
+- Jira answers 201 to a request for a link that is there already, and makes nothing. The same link the other way round
+  is a second one.
 - Confluence moves no page to another space by REST, and answers an attempt with a 500 that gives no reason. The same
   goes for a page that is to be below itself.
 - Confluence keeps the body of a page if a change of the title or parent has none.
@@ -71,7 +73,8 @@ Measured with Jira 9.12 and Confluence 7.19 and 9.2:
    gives it the form that the REST API wants. `FIELD=` empties a field, and a call without the `=` is refused.
 3. **`issue transition --to` takes the name of the new status**, or of the transition. `read issue show` lists what is
    possible.
-4. **`issue link` and `issue unlink` read as a sentence**: `PROJ-1 "is blocked by" PROJ-2`.
+4. **`issue link` and `issue unlink` read as a sentence**: `PROJ-1 "is blocked by" PROJ-2`. A link that is there already
+   is no change, and atldc says so.
 5. **A value that the server does not know is refused with those that it has**: fields, options, statuses, relations and
    users. There are no commands that only list them.
 6. **`page rename`, `page move` and `page label`** change the title, the parent and the labels, and never the body.

@@ -324,9 +324,14 @@ impl<'a> Client<'a> {
         let status = response.status().as_u16();
         // A 5xx can come from a proxy that did not wait for the server, or from a step after the change.
         let unsure = matches!(status, 200..300 | 500..);
-        // Jira answers 201 without a body for a new link.
-        let is_empty = status == 204 || status == 201 && header(&response, "Content-Length").as_deref() == Some("0");
-        let made = if is_empty { Ok(Value::Null) } else { self.answer(response) };
+        let made = match status {
+            204 => Ok(Value::Null),
+            // Jira has nothing to say about a new link. Its answer can have a length all the same, as it is compressed.
+            201 => self
+                .content(response)
+                .and_then(|content| if content.is_empty() { Ok(Value::Null) } else { self.parsed(&content) }),
+            _ => self.answer(response),
+        };
         let made = made.map_err(|failure| Failure { unsure, ..failure })?;
         if !names(&made) {
             let message = format!("the answer of server {} does not name what was changed", self.server);
@@ -414,8 +419,12 @@ impl<'a> Client<'a> {
     }
 
     fn answer(&self, response: Response<Body>) -> Result<Value, Failure> {
+        self.parsed(&self.content(response)?)
+    }
+
+    fn parsed(&self, content: &[u8]) -> Result<Value, Failure> {
         let message = format!("the answer of server {} is not JSON; is {} the right URL?", self.server, self.base);
-        serde_json::from_slice(&self.content(response)?).map_err(|_| Failure::new(Failure::OTHER, message))
+        serde_json::from_slice(content).map_err(|_| Failure::new(Failure::OTHER, message))
     }
 
     fn content(&self, response: Response<Body>) -> Result<Vec<u8>, Failure> {

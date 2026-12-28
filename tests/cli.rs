@@ -124,6 +124,8 @@ const WRITES: &[&[&str]] = &[
     &["page", "label", "123456", "--add", "a, b", "--add", "c", "--remove", "d"],
     &["issue", "attach", "PROJ-123", "note.md", "f.json"],
     &["page", "attach", "123456", "note.md", "--new-version"],
+    &["issue", "link", "PROJ-123", "is blocked by", "PROJ-7"],
+    &["issue", "unlink", "PROJ-123", "blocks", "PROJ-7"],
     &["issue", "delete", "PROJ-123", "--body-hash", "x"],
     &["issue", "delete-comment", "PROJ-123", "10100", "--body-hash", "x"],
     &["page", "delete", "123456", "--body-hash", "x"],
@@ -165,6 +167,7 @@ fn refuses_other_shapes() {
         &["write", "page", "delete-attachment", "123456"],
         &["write", "page", "delete", "123456"],
         &["write", "page", "delete", "123456", "778", "--body-hash", "x"],
+        &["write", "issue", "link", "PROJ-123", "PROJ-7"],
         &["r", "issue", "show", "PROJ-123"],
         &["read", "issue", "show", "PROJ-123", "--serv", "lab"],
         &["read", "page", "show", "1", "--part", "2", "--json"],
@@ -303,6 +306,17 @@ fn all_issues_of_a_call_are_on_one_server() {
         let rank = atldc("several", Some(TWO), &["preview", "issue", "rank", lab, place, corp]);
         refused(&rank, &[corp, "is on server corp, not on lab"]);
     }
+}
+
+#[test]
+fn both_issues_of_a_link_are_on_one_server() {
+    let link =
+        |issue: &str, other: &str| atldc("link", Some(TWO), &["preview", "issue", "link", issue, "blocks", other]);
+    let (lab, corp) = ("https://jira.lab.example.com/browse/PROJ-7", "https://jira.corp.example.com/browse/PROJ-7");
+    reaches(&link("PROJ-123", lab), "lab");
+    reaches(&link(corp, "PROJ-123"), "corp");
+    refused(&link(lab, corp), &["PROJ-7 is on server corp, not on lab"]);
+    refused(&link("PROJ-123", "PROJ-7"), &["--server", "corp", "lab"]);
 }
 
 #[test]

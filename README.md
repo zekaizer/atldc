@@ -245,6 +245,12 @@ This puts issues at another place in the backlog and on the boards, in the order
 atldc write issue rank PROJ-7 PROJ-8 --before PROJ-1
 ```
 
+A link between two issues reads as a sentence, and `unlink` takes the same one:
+
+```bash
+atldc write issue link PROJ-1 "is blocked by" PROJ-2
+```
+
 A project can need fields that `issue create` has no option for. This lists them, and `--fields-file` takes
 their values as a JSON object:
 

@@ -13,7 +13,7 @@ use crate::fields::Boards;
 use crate::http::{Client, Failure, Method, Request};
 use crate::parts::Output;
 use crate::servers::Selected;
-use crate::{attachments, confluence, fields, jira, mermaid, pages, theme, worklog};
+use crate::{attachments, confluence, fields, jira, links, mermaid, pages, theme, worklog};
 
 /// A body on the server that a command replaces, or deletes with all that has it.
 pub struct Old {
@@ -46,7 +46,8 @@ pub struct Steps {
     pub name: String,
     /// What a browser shows it at.
     pub url: Url,
-    /// What the request changes, with a line for each `NAME: old -> new`.
+    /// What the request changes, with a line for each `NAME: old -> new`. None if all is as it is to be, and `name` then
+    /// says why.
     pub steps: Vec<(String, Request)>,
 }
 
@@ -222,6 +223,14 @@ pub fn run<'a>(
                 }
                 Ok(steps)
             })?)
+        }
+        Change::Issue(ChangeIssue::Link { issue, relation, other, .. }) => {
+            let (key, other) = (jira::key(issue)?, jira::key(other)?);
+            printer.steps(&[links::link(connected()?, &key, relation, &other)?])
+        }
+        Change::Issue(ChangeIssue::Unlink { issue, relation, other, .. }) => {
+            let (key, other) = (jira::key(issue)?, jira::key(other)?);
+            printer.steps(&[links::unlink(connected()?, &key, relation, &other)?])
         }
         Change::Issue(ChangeIssue::Delete { issue, body_hash, .. }) => {
             let key = jira::key(issue)?;
@@ -587,13 +596,14 @@ impl Printer<'_> {
             return Ok(Output { text: crate::json_line(&out), note: None });
         }
         let each = all.iter().map(|one| match self.client {
+            _ if one.steps.is_empty() => format!("No change of {}\n{} (server {server})\n", one.name, one.url),
             None => format!("Change of {}\n{}", one.name, lines(one)),
             Some(_) => format!("Changed {}\n{} (server {server})\n{}", one.name, one.url, lines(one)),
         });
         let each = each.collect::<Vec<_>>().join("\n");
         let text = match self.client {
-            None => format!("{}\n\n{each}", preview("changed", server, base)),
-            Some(_) => each,
+            None if !steps.is_empty() => format!("{}\n\n{each}", preview("changed", server, base)),
+            _ => each,
         };
         Ok(Output { text, note: None })
     }
