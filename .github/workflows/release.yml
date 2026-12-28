@@ -57,7 +57,9 @@ jobs:
         run: |
           name=atldc-$TARGET.tar.gz
           mkdir dist
-          tar -czf "dist/$name" -C "target/$TARGET/release" atldc -C "$GITHUB_WORKSPACE" README.md
+          python3 .github/third-party-licenses.py "$TARGET" third-party-licenses
+          tar -czf "dist/$name" -C "target/$TARGET/release" atldc \
+            -C "$GITHUB_WORKSPACE" README.md LICENSE third-party-licenses
           cd dist
           sha256sum "$name" > "$name.sha256"
 

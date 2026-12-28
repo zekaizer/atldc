@@ -64,3 +64,8 @@ jobs:
 
       - name: Test
         run: cargo test --locked --workspace --target ${{ matrix.target }}
+
+      # As in a release, which would else stop at a crate without a license file when its tag is there already.
+      - name: Collect the licenses of the crates
+        if: endsWith(matrix.target, '-musl')
+        run: python3 .github/third-party-licenses.py ${{ matrix.target }} "$RUNNER_TEMP/licenses"
