@@ -5,6 +5,26 @@ people. Text comes out as Markdown and goes in as Markdown.
 
 Tested on Linux with Jira 9.12 and Confluence 7.19 and 9.2. It does not work with Atlassian Cloud.
 
+## Scope
+
+Goals:
+
+- An agent finds, reads and writes issues and pages itself, so that nobody has to copy text for it.
+- `atldc --help` is enough to call every command correctly.
+- The output does not fill the context of an agent. A long text comes in parts, and a search gives 20 results if
+  `--limit` does not say otherwise.
+- A change that nobody wants is seen before it is on the server. `preview` shows what `write` would send, and an update
+  that would overwrite the change of somebody else, or lose something, is refused.
+
+Not goals:
+
+- Atlassian Cloud, and services other than Jira and Confluence.
+- Administration, such as users, permissions and projects, and making versions or sprints. An issue can be given those
+  that exist.
+- Guesses about the content. atldc shows facts in a fixed form, and what they mean is for the reader to decide.
+- An interactive screen in the terminal.
+- Control of a browser. If Jira can change something only there, atldc names the page for it.
+
 ## Set up
 
 ### 1. Install
