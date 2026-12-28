@@ -805,7 +805,8 @@ fn object(value: &Value) -> Option<String> {
         return Some(text("name").map_or(shown.to_owned(), |name| format!("{shown} ({name})")));
     }
     if let (Some(key), Some(summary)) = (text("key"), value["fields"]["summary"].as_str()) {
-        return Some(format!("{key} {summary}"));
+        let status = value["fields"]["status"]["name"].as_str().map_or(String::new(), |status| format!(" ({status})"));
+        return Some(format!("{key} {summary}{status}"));
     }
     if let (Some(parent), Some(child)) = (text("value"), value["child"]["value"].as_str()) {
         return Some(format!("{parent} > {child}"));

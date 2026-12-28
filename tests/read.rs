@@ -21,7 +21,8 @@ fn issue() -> Value {
         "names": {"summary": "Summary", "status": "Status", "assignee": "Assignee", "customfield_10001": "Epic Link",
                   "customfield_10002": "Team", "customfield_10003": "Odd", "customfield_10004": "개발", "customfield_10005": "순위", "customfield_10006": "Sprint", "resolution": "Resolution", "labels": "Labels",
                   "environment": "환경", "customfield_10007": "Test plan",
-                  "issuelinks": "Linked Issues", "description": "Description", "comment": "Comment"},
+                  "issuelinks": "Linked Issues", "subtasks": "Sub-Tasks", "parent": "Parent",
+                  "description": "Description", "comment": "Comment"},
         "schema": {
             "customfield_10001": {"type": "any", "custom": "com.pyxis.greenhopper.jira:gh-epic-link"},
             "customfield_10004": {"custom": "com.atlassian.jira.plugins.jira-development-integration-plugin:devsummary"},
@@ -37,9 +38,12 @@ fn issue() -> Value {
             "customfield_10003": {"unknown": 1},
             "issuelinks": [
                 {"type": {"inward": "is blocked by", "outward": "blocks"},
-                 "outwardIssue": {"key": "PROJ-3", "fields": {"summary": "Release"}}},
+                 "outwardIssue": {"key": "PROJ-3", "fields": {"summary": "Release", "status": {"name": "In Progress"}}}},
                 {"type": {"inward": "is blocked by", "outward": "blocks"},
-                 "inwardIssue": {"key": "PROJ-4", "fields": {"summary": "Fix"}}}],
+                 "inwardIssue": {"key": "PROJ-4", "fields": {"summary": "Fix", "status": {"name": "Done"}}}}],
+            "subtasks": [{"key": "PROJ-5", "fields": {"summary": "Write tests", "status": {"name": "Open"}}},
+                         {"key": "PROJ-6", "fields": {"summary": "Tell users", "status": {"name": "Done"}}}],
+            "parent": {"key": "PROJ-2", "fields": {"summary": "Sign in", "status": {"name": "Open"}}},
             "description": "h2. Steps\r\n# open\r\n#* a_b *{color:red}now{color}*",
             "environment": "Ubuntu {{24.04}}\n", "customfield_10007": "* [Login|https://a.b/c]\r\n* logout",
             "attachment": [{"id": "1", "filename": "a.log"}],
@@ -225,11 +229,13 @@ Body hash: ab261b6891894d15
 Status: Open
 Can go to: In Progress, Done (Close issue)
 Assignee: Kim (kim)
+Parent: PROJ-2 Sign in (Open)
 Labels: a, b
 Epic Link: PROJ-9
-Linked Issues: blocks PROJ-3 Release, is blocked by PROJ-4 Fix
+Linked Issues: blocks PROJ-3 Release (In Progress), is blocked by PROJ-4 Fix (Done)
 Odd: (only in --json)
 Sprint: Sprint 1, a (CLOSED), Sprint 2 (ACTIVE)
+Sub-Tasks: PROJ-5 Write tests (Open), PROJ-6 Tell users (Done)
 Team: Core
 
 Description (Markdown; simplified: colour; --json has the original, but no write takes it):
