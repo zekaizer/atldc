@@ -168,9 +168,9 @@ Options:
                        this it is refused, with a list of what that is. Of a page or a comment on it, that counts only
                        in the parts that are replaced. With page copy and page move: go on although a restriction of who
                        can view the page, its own or that of a page above it, does not hold at the new place
-  --set <FIELD=VALUE>  Give a field this value, both as issue show prints them: \"Priority=High\", \"Labels=a, b\". A user is
-                       given by the user name, or as currentUser(), and a sprint by its name or id. \"Assignee=\" empties the
-                       field, and \"Sprint=\" moves the issue to the backlog
+  --set <FIELD=VALUE>  Give a field this value, both as issue show prints them: \"Priority=High\", \"Labels=a, b\". A user can
+                       be given by the user name alone, or as currentUser(), and a sprint by its name or id. \"Assignee=\"
+                       empties the field, and \"Sprint=\" moves the issue to the backlog
   --add <FIELD=VALUE>, --remove <FIELD=VALUE>
                        Add a value to a field that can have several, such as labels, or remove it. The others stay
   --time <TIME>        In weeks, days, hours and minutes, each with its unit: \"1h 30m\", \"2d\"

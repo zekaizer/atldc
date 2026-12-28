@@ -1,7 +1,7 @@
 //! The fields of an issue, given by name and value as `read` shows them.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::str::FromStr;
 
@@ -513,7 +513,13 @@ impl Form<'_> {
             }]);
         }
         let kind = schema["items"].as_str().unwrap_or_default();
-        each_value(field, &field["allowedValues"], given, |part| self.value(field, name, kind, part))
+        let mut all = field["allowedValues"].clone();
+        if kind == "user" && given.contains(',') {
+            let mut users = self.in_brackets(given)?;
+            users.retain(|user| or_dash(user).contains(','));
+            all = Value::Array(users);
+        }
+        each_value(field, &all, given, |part| self.value(field, name, kind, part))
     }
 
     /// The values in `given`, all of which are in `old`, the present value of `field`. The field can have some that it does
@@ -674,14 +680,34 @@ impl Form<'_> {
         Ok((epic["key"].clone(), text(&epic["key"])))
     }
 
-    /// The user with this name. `currentUser()` is what JQL calls the one that the token is of.
+    /// The user with this name, also as `NAME (username)`. `currentUser()` is what JQL calls the one that the token is of.
     fn user(&self, given: &str) -> Result<Known, Failure> {
-        let user = if given.eq_ignore_ascii_case("currentUser()") {
-            self.client.get(&["rest", "api", "2", "myself"], &[], "name")?
-        } else {
-            jira::user(self.client, given)?
-        };
-        Ok(for_api(&user))
+        if given.eq_ignore_ascii_case("currentUser()") {
+            return Ok(for_api(&self.client.get(&["rest", "api", "2", "myself"], &[], "name")?));
+        }
+        match jira::user(self.client, given) {
+            Err(failure) if failure.code == Failure::REFUSED => {
+                let users = self.in_brackets(given)?;
+                if let Some(user) = users.iter().find(|user| is_same(&or_dash(user), given)) {
+                    return Ok(for_api(user));
+                }
+                Err(match plain(&Value::Array(users)) {
+                    Some(users) => failure.and(&format!("the name in brackets is that of {users}")),
+                    None => failure,
+                })
+            }
+            user => Ok(for_api(&user?)),
+        }
+    }
+
+    /// The users that the server has of those in `given` whose user name is in brackets, as in the form `NAME (username)`.
+    fn in_brackets(&self, given: &str) -> Result<Vec<Value>, Failure> {
+        let names = given.split(')').filter_map(|part| part.rsplit_once(" (")).map(|(_, name)| name);
+        let users = names.collect::<BTreeSet<_>>().into_iter().map(|name| match jira::user(self.client, name) {
+            Err(failure) if failure.code == Failure::REFUSED => Ok(None),
+            user => user.map(Some),
+        });
+        users.filter_map(Result::transpose).collect()
     }
 }
 

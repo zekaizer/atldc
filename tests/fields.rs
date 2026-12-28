@@ -580,6 +580,55 @@ fn what_the_issue_has_can_be_removed() {
     }
 }
 
+/// `read` and the refusals show a user as `NAME (username)`, and the name can have a comma.
+#[test]
+fn a_user_is_given_as_read_shows_one() {
+    let server = || {
+        Server::by_line(|line, _| match line {
+            "GET /rest/api/2/user?username=gone" => ok(json!({"name": "gone", "displayName": "Lee, Jr."})),
+            "GET /rest/api/2/user?username=x" => ok(json!({"name": "x", "displayName": "X"})),
+            // A user name can have this form too.
+            "GET /rest/api/2/user?username=X+%28x%29" => ok(json!({"name": "X (x)", "displayName": "Other"})),
+            line if line.starts_with("GET /rest/api/2/issue/PROJ-1?") => {
+                let mut issue = issue();
+                let mut reviewers = issue["editmeta"]["fields"]["labels"].clone();
+                reviewers["name"] = json!("Reviewers");
+                reviewers["schema"] = json!({"type": "array", "items": "user", "custom": "multiuserpicker"});
+                issue["editmeta"]["fields"]["customfield_13"] = reviewers;
+                ok(issue)
+            }
+            line => answer(line),
+        })
+    };
+    let users = |names: &[&str]| json!(names.iter().map(|name| json!({"name": name})).collect::<Vec<_>>());
+    for (at, (option, id, expected)) in [
+        ("Assignee=Lee (lee)", "assignee", json!({"name": "lee"})),
+        ("Assignee=lee (lee)", "assignee", json!({"name": "lee"})),
+        ("Assignee=Lee, Jr. (gone)", "assignee", json!({"name": "gone"})),
+        ("Assignee=X (x)", "assignee", json!({"name": "X (x)"})),
+        ("Tester=Lee (lee)", "customfield_8", json!({"name": "lee"})),
+        ("Reviewers=Lee (lee), X (x)", "customfield_13", users(&["lee", "X (x)"])),
+        ("Reviewers=x, Lee, Jr. (gone), Lee (lee)", "customfield_13", users(&["x", "gone", "lee"])),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let sent = sent_to(&server(), &format!("shown-user-{at}"), &["--set", option]);
+        assert_eq!(sent, json!({"fields": {id: expected}}), "{option}");
+    }
+    let of_server = server();
+    done(&edit("shown-watcher", &of_server, "write", &["--add", "Watchers=Lee (lee)"]));
+    assert_eq!(changes_of(&of_server), [("POST /rest/api/2/issue/PROJ-1/watchers".to_owned(), json!("lee"))]);
+
+    let other = "there is no user \"Lee Min (lee)\"; the name in brackets is that of Lee (lee)\n";
+    refused_by(&server(), "PROJ-1", "shown-other", &["--set", "Assignee=Lee Min (lee)"], &[other]);
+    refused_by(&server(), "PROJ-1", "shown-others", &["--add", "Watchers=x, Lee Min (lee)"], &[other]);
+    let nobody = "there is no user \"Lee (nobody)\"\n";
+    refused_by(&server(), "PROJ-1", "shown-nobody", &["--set", "Assignee=Lee (nobody)"], &[nobody]);
+    let mention = "there is no user \"Lee (lee)\"; \\[~Lee (lee)] mentions nobody";
+    refused_by(&server(), "PROJ-1", "shown-mention", &["--set", "Notes=Ask [~Lee (lee)]"], &[mention]);
+}
+
 /// Jira 9.12 answers with success and keeps it, whatever the request says.
 #[test]
 fn an_archived_version_stays_with_the_issue() {
