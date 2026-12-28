@@ -175,6 +175,7 @@ fn taking(special: impl Fn(&str, usize) -> Option<Reply> + Send + 'static) -> Se
         line if line.starts_with("GET /rest/api/content/123/child/attachment?") => ok(json!({"results": []})),
         "POST /rest/api/content/123/child/attachment" => ok(json!({"results": [page_file("new.txt")]})),
         "POST /rest/api/content/123/child/attachment/att9/data" => ok(page_file("old.txt")),
+        line if line.starts_with("DELETE ") => Reply { body: vec![], ..status(204, Value::Null) },
         _ => status(404, json!({"message": "Not in this test"})),
     };
     Server::by_line(move |line, _| {
@@ -391,5 +392,106 @@ fn a_large_file_arrives_byte_by_byte() {
         let all = sent(&server);
         assert_eq!((all.len(), all[0].0.as_str(), all[0].1.as_str()), (1, path, "large.bin"));
         assert!(all[0].2 == content, "{what}");
+    }
+}
+
+fn delete(name: &str, server: &Server, grade: &str, what: &str, attachment: &str) -> Out {
+    let config = lab(server).replace("[servers.lab]\n", "[servers.lab]\nallow_delete = true\n");
+    let target = if what == "issue" { "PROJ-1" } else { "123" };
+    run(name, &config, &[grade, what, "delete-attachment", target, attachment])
+}
+
+#[test]
+fn one_attachment_is_deleted() {
+    let by = "2026-12-28T11:00:53.057+0000, Kim (kim)";
+    let (issue, page) = ("issue PROJ-1 Login fails", "page 123 Notes");
+    let (of_issue, of_page) = ("/rest/api/2/attachment/", "/rest/api/content/");
+    let in_trash = "Attachment old.txt: 70 bytes, version 3, 2026-12-25, Kim (kim) -> in the trash of its space\n";
+    for (what, name, wanted, changes, path) in [
+        (
+            "issue",
+            issue,
+            "보고 a\\b;1%.pdf",
+            format!("Attachment 보고 a\\b;1%.pdf: 12 bytes, id 100, {by} -> deleted for good\n"),
+            format!("{of_issue}100"),
+        ),
+        (
+            "issue",
+            issue,
+            "9",
+            format!("Attachment a.log: 70000000 bytes, id 9, {by} -> deleted for good\n"),
+            format!("{of_issue}9"),
+        ),
+        ("page", page, "old.txt", in_trash.to_owned(), format!("{of_page}att9")),
+    ] {
+        let server = taking(|_, _| None);
+        let out = delete("delete", &server, "preview", what, wanted);
+        done(&out);
+        assert!(out.stdout.ends_with(&format!("\n\nChange of {name}\n{changes}")), "{}", out.stdout);
+        assert!(server.lines().iter().all(|line| line.starts_with("GET ")), "{:?}", server.lines());
+
+        let out = delete("delete", &server, "write", what, wanted);
+        done(&out);
+        assert!(out.stdout.starts_with(&format!("Changed {name}\n")), "{}", out.stdout);
+        assert!(out.stdout.ends_with(&format!(" (server lab)\n{changes}")), "{}", out.stdout);
+        let lines = server.lines();
+        let deletes: Vec<_> = lines.iter().filter(|line| !line.starts_with("GET ")).collect();
+        assert_eq!(deletes, [&format!("DELETE {path}")]);
+    }
+}
+
+#[test]
+fn an_attachment_that_is_not_clear_is_not_deleted() {
+    let several = [
+        "issue PROJ-1 has 2 attachments with the name a.log",
+        "11 (5 bytes, 2026",
+        "9 (70000000 bytes",
+        "nothing was changed",
+    ];
+    for (what, wanted, code, words) in [
+        ("issue", "a.log", 2, &several[..]),
+        ("issue", "7", 4, &["no attachment \"7\"", "a.log (9)"]),
+        ("page", "gone.txt", 4, &["page 123 has no attachment \"gone.txt\"", "read page attachments"]),
+    ] {
+        for grade in ["preview", "write"] {
+            let server = taking(|_, _| None);
+            failed(&delete("not-deleted", &server, grade, what, wanted), code, words);
+            assert!(server.lines().iter().all(|line| line.starts_with("GET ")), "{:?}", server.lines());
+        }
+    }
+}
+
+#[test]
+fn a_failure_says_if_the_attachment_can_be_gone() {
+    for (reply, code, words) in [
+        (status(403, json!({"message": "No"})), 4, "403: No; not changed: Attachment old.txt: 70 bytes"),
+        (
+            status(500, json!({"message": "Disk"})),
+            1,
+            "may have been changed all the same: Attachment old.txt: 70 bytes",
+        ),
+    ] {
+        let reply = Mutex::new(Some(reply));
+        let server = taking(move |line, _| line.starts_with("DELETE ").then(|| reply.lock().expect("reply").take())?);
+        failed(&delete("delete-fails", &server, "write", "page", "old.txt"), code, &[words]);
+    }
+}
+
+/// A server can take a blank name for none, and then gives any attachment.
+#[test]
+fn an_attachment_with_another_name_is_left_alone() {
+    let home = clean("other-name");
+    fs::write(home.join("a.txt"), "a").expect("file");
+    for wanted in ["", " ", "a.txt"] {
+        let server = taking(|line, _| {
+            let any =
+                json!({"id": "att9", "title": "old.txt", "extensions": {"fileSize": 70}, "version": {"number": 3}});
+            line.contains("child/attachment?filename=").then(|| ok(json!({"results": [any]})))
+        });
+        let words = [&*format!("page 123 has no attachment {wanted:?}")];
+        failed(&delete("other-name", &server, "write", "page", wanted), 4, &words);
+        let args = ["read", "page", "attachment", "123", wanted, "--save", "b.txt"];
+        failed(&run("other-name", &lab(&server), &args), 4, &words);
+        assert!(server.lines().iter().all(|line| line.starts_with("GET /rest/")), "{:?}", server.lines());
     }
 }

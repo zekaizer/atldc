@@ -34,7 +34,8 @@ ca_file = "corp-ca.pem"
 - The URL is what stands before `/browse/` in the address of an issue, and before `/display/`,
   `/spaces/` or `/pages/` in that of a page.
 - `read_only = true` refuses every `write` to the server.
-- `allow_delete = true` lets `write` delete issues, pages and comments on the server. Without it, atldc refuses to.
+- `allow_delete = true` lets `write` delete issues, pages, comments and attachments on the server. Without it, atldc
+  refuses to.
 - `ca_file` is for a server whose certificate the system does not trust. The path starts at the config.
 - `confluence_macros` is for a Confluence with an app that draws diagrams from their source, such as PlantUML.
   The code blocks of the language go to a page as the macro of the app, and come back as code blocks:
@@ -172,6 +173,8 @@ which keeps the old one as an earlier version:
 ```bash
 atldc write issue attach PROJ-1 "report 1.pdf" build.log
 ```
+
+`issue delete-attachment` and `page delete-attachment` delete one of them.
 
 This saves the description of an issue, and each comment to a file of its own beside it:
 

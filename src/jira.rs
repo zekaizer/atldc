@@ -333,12 +333,12 @@ pub fn attachments_text(client: &Client<'_>, issue: &Value) -> Long {
 }
 
 /// When the attachment was made, and by whom.
-fn added(attachment: &Value) -> String {
+pub fn added(attachment: &Value) -> String {
     format!("{}, {}", text(&attachment["created"]), or_dash(&attachment["author"]))
 }
 
 /// The newest attachment with the name `wanted`, and the older ones. If there is none, that with the id `wanted`.
-fn named<'a>(issue: &'a Value, wanted: &str) -> Result<(&'a Value, Vec<&'a Value>), Failure> {
+pub fn named<'a>(issue: &'a Value, wanted: &str) -> Result<(&'a Value, Vec<&'a Value>), Failure> {
     let all = by_age(issue);
     let with = |field: &str| all.iter().copied().filter(|one| one[field] == wanted).collect::<Vec<_>>();
     let mut found = with("filename");
@@ -546,8 +546,7 @@ pub fn contents(base: &Url, issue: &Value) -> Result<Contents, Failure> {
     }
     let attachment = |attachment: &Value| {
         let id = attachment["id"].as_str()?;
-        let url = below(base, &["rest", "api", "2", "attachment", id]);
-        Some(Attachment { url, name: attachment["filename"].as_str()?.to_owned() })
+        Some(Attachment { url: attachment_url(base, id), name: attachment["filename"].as_str()?.to_owned() })
     };
     let mut texts: Vec<_> = shown.iter().map(|comment| wiki_of(comment).to_owned()).collect();
     texts.push(description(issue).to_owned());
@@ -599,6 +598,11 @@ pub fn update(base: &Url, key: &str, description: &str) -> Request {
 /// Without a visibility here, the comment keeps the one that it has.
 pub fn update_comment(base: &Url, key: &str, id: &str, body: &str) -> Request {
     Request::put(comment_url(base, key, id), json!({"body": body}))
+}
+
+/// Where a DELETE of the attachment goes.
+pub fn attachment_url(base: &Url, id: &str) -> Url {
+    below(base, &["rest", "api", "2", "attachment", id])
 }
 
 pub fn attachments_url(base: &Url, key: &str) -> Url {

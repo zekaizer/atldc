@@ -199,6 +199,10 @@ pub fn run<'a>(
             let contents = || jira::contents(base, &found);
             printer.delete(&old, body_hash, jira::comment_url(base, &key, comment), FOR_GOOD, contents)
         }
+        Change::Issue(ChangeIssue::DeleteAttachment { issue, name, .. }) => {
+            let key = jira::key(issue)?;
+            printer.steps(&attachments::delete_from_issue(connected()?, &key, name)?)
+        }
         Change::Issue(ChangeIssue::DeleteUnusedImages { issue, .. }) => {
             let key = jira::key(issue)?;
             let (found, old) = jira::old_issue(connected()?, &key)?;
@@ -288,6 +292,10 @@ pub fn run<'a>(
             let contents = || confluence::contents(connected()?, &found);
             let effect = format!("{FOR_GOOD} The replies to it stay.");
             printer.delete(&old, body_hash, confluence::url_of(base, &found), &effect, contents)
+        }
+        Change::Page(ChangePage::DeleteAttachment { page, name, .. }) => {
+            let page = confluence::page(page, base)?;
+            printer.steps(&attachments::delete_from_page(connected()?, &page, name)?)
         }
         Change::Page(ChangePage::DeleteUnusedImages { page, .. }) => {
             let page = confluence::page(page, base)?;

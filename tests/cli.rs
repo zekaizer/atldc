@@ -128,6 +128,8 @@ const WRITES: &[&[&str]] = &[
     &["issue", "delete-comment", "PROJ-123", "10100", "--body-hash", "x"],
     &["page", "delete", "123456", "--body-hash", "x"],
     &["page", "delete-comment", "123456", "778", "--body-hash", "x"],
+    &["issue", "delete-attachment", "PROJ-123", "a b.pdf"],
+    &["page", "delete-attachment", "123456", "a b.pdf"],
     &["issue", "delete-unused-images", "PROJ-123"],
     &["page", "delete-unused-images", "123456"],
 ];
@@ -160,6 +162,7 @@ fn refuses_other_shapes() {
         &["write", "issue", "attach", "PROJ-123"],
         &["write", "issue", "attach", "PROJ-123", "note.md", "--new-version"],
         &["write", "page", "attach", "123456", "--new-version"],
+        &["write", "page", "delete-attachment", "123456"],
         &["write", "page", "delete", "123456"],
         &["write", "page", "delete", "123456", "778", "--body-hash", "x"],
         &["r", "issue", "show", "PROJ-123"],
@@ -334,11 +337,14 @@ fn a_server_deletes_only_if_its_config_allows_it() {
         &["issue", "delete-comment", "PROJ-1", "5"],
         &["page", "delete", "1"],
         &["page", "delete-comment", "1", "5"],
+        &["issue", "delete-attachment", "PROJ-1", "a.pdf"],
+        &["page", "delete-attachment", "1", "a.pdf"],
         &["issue", "delete-unused-images", "PROJ-1"],
         &["page", "delete-unused-images", "1"],
     ] {
         let call = |config: &str, grade: &str, server: &str| {
-            let hash: &[&str] = if command[1] == "delete-unused-images" { &[] } else { &["--body-hash", "x"] };
+            let has_body = !["delete-unused-images", "delete-attachment"].contains(&command[1]);
+            let hash: &[&str] = if has_body { &["--body-hash", "x"] } else { &[] };
             let args = [&[grade], command, hash, &["--server", server]].concat();
             atldc("allow-delete", Some(config), &args)
         };

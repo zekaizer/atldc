@@ -219,13 +219,18 @@ pub fn attachment(client: &Client<'_>, page: &str, name: &str) -> Result<Option<
     Ok(found["results"].get_mut(0).map(Value::take).filter(is_same))
 }
 
+/// As `attachment`, but fails if the page has none of this name.
+pub fn known_attachment(client: &Client<'_>, page: &str, name: &str) -> Result<Value, Failure> {
+    attachment(client, page, name)?.ok_or_else(|| {
+        let message = format!("page {page} has no attachment {name:?}; read page attachments lists what it has");
+        Failure::new(Failure::NOT_FOUND, message)
+    })
+}
+
 /// Writes the attachment `name` of the page to `file` as it is.
 pub fn save_attachment(client: &Client<'_>, page: &Page, name: &str, file: &Path) -> Result<String, Failure> {
     let page = page_id(Some(client), page)?;
-    let Some(found) = attachment(client, &page, name)? else {
-        let message = format!("page {page} has no attachment {name:?}; read page attachments lists what it has");
-        return Err(Failure::new(Failure::NOT_FOUND, message));
-    };
+    let found = known_attachment(client, &page, name)?;
     let name = found["title"].as_str().unwrap_or(name);
     let size = found["extensions"]["fileSize"].as_u64().unwrap_or_default();
     let (url, name) = (attachment_file(client, &page, name), one_line(name));
@@ -424,7 +429,7 @@ fn version(content: &Value) -> String {
 }
 
 /// When the version was made, and by whom.
-fn modified(version: &Value) -> String {
+pub fn modified(version: &Value) -> String {
     format!("{}, {}", text(&version["when"]), user(&version["by"]))
 }
 

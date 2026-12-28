@@ -110,3 +110,35 @@ pub fn to_page(client: &Client<'_>, page: &Page, files: Vec<Image>, new_version:
     }
     Ok(Steps { name, url: confluence::page_link(client, &id), steps })
 }
+
+/// Deletes the attachment `wanted`, which is a name or an id, of the issue `key`.
+pub fn delete_from_issue(client: &Client<'_>, key: &str, wanted: &str) -> Result<Steps, Failure> {
+    let issue = jira::attached(client, key)?;
+    let (newest, others) = jira::named(&issue, wanted)?;
+    if !others.is_empty() {
+        let all = [newest].into_iter().chain(others);
+        let all = all.map(|one| format!("{} ({} bytes, {})", jira::text(&one["id"]), one["size"], jira::added(one)));
+        let all: Vec<_> = all.collect();
+        return Err(Failure::refused(format!(
+            "issue {key} has {} attachments with the name {wanted}; give the id of one: {}; {UNCHANGED}",
+            all.len(),
+            all.join(", ")
+        )));
+    }
+    let (id, size, added) = (jira::text(&newest["id"]), &newest["size"], jira::added(newest));
+    let name = jira::text(&newest["filename"]);
+    let line = format!("Attachment {name}: {size} bytes, id {id}, {added} -> deleted for good\n");
+    let request = Request::delete(jira::attachment_url(client.base, &id));
+    Ok(Steps { name: jira::name(&issue), url: client.url(&["browse", key]), steps: vec![(line, request)] })
+}
+
+/// Deletes the attachment `wanted` of the page.
+pub fn delete_from_page(client: &Client<'_>, page: &Page, wanted: &str) -> Result<Steps, Failure> {
+    let (id, name) = confluence::named(client, page)?;
+    let found = confluence::known_attachment(client, &id, wanted)?;
+    let (size, version) = (&found["extensions"]["fileSize"], &found["version"]);
+    let old = format!("{size} bytes, version {}, {}", version["number"], confluence::modified(version));
+    let line = format!("Attachment {}: {old} -> in the trash of its space\n", jira::text(&found["title"]));
+    let request = Request::delete(confluence::url_of(client.base, &found));
+    Ok(Steps { name, url: confluence::page_link(client, &id), steps: vec![(line, request)] })
+}

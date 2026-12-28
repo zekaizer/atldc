@@ -60,6 +60,8 @@ Commands:
   atldc <preview|write> issue delete <ISSUE> --body-hash <HASH>
                                      With its comments and attachments, for good
   atldc <preview|write> issue delete-comment <ISSUE> <COMMENT> --body-hash <HASH>
+  atldc <preview|write> issue delete-attachment <ISSUE> <NAME>
+                                     For good. NAME can also be its id, which it must be if several have the name
   atldc <preview|write> issue delete-unused-images <ISSUE>
                                      Attached by atldc and shown in no text of the issue, for good
   atldc <preview|write> page create --space <KEY> --title <TEXT> [--parent <PAGE>] --body-file <FILE>
@@ -78,6 +80,8 @@ Commands:
   atldc <preview|write> page delete <PAGE> --body-hash <HASH>
                                      To the trash of its space
   atldc <preview|write> page delete-comment <PAGE> <COMMENT> --body-hash <HASH>
+  atldc <preview|write> page delete-attachment <PAGE> <NAME>
+                                     To the trash of its space
   atldc <preview|write> page delete-unused-images <PAGE>
                                      Attached by atldc and shown neither in the page nor in its comments. Old versions
                                      and other pages lose them too
@@ -422,6 +426,15 @@ pub enum ChangeIssue {
         #[command(flatten)]
         common: Common,
     },
+    /// Delete an attachment, for good
+    DeleteAttachment {
+        /// Issue key or URL
+        issue: String,
+        /// The name of the attachment, or its id
+        name: String,
+        #[command(flatten)]
+        common: Common,
+    },
     /// Delete the images that atldc attached and that no text shows
     DeleteUnusedImages {
         /// Issue key or URL
@@ -573,6 +586,15 @@ pub enum ChangePage {
         #[command(flatten)]
         common: Common,
     },
+    /// Move an attachment to the trash of its space
+    DeleteAttachment {
+        /// Page id or URL
+        page: String,
+        /// The name of the attachment
+        name: String,
+        #[command(flatten)]
+        common: Common,
+    },
     /// Delete the images that atldc attached and that no text shows
     DeleteUnusedImages {
         /// Page id or URL
@@ -707,6 +729,7 @@ impl Change {
             Change::Issue(
                 ChangeIssue::Delete { issue, common, .. }
                 | ChangeIssue::DeleteComment { issue, common, .. }
+                | ChangeIssue::DeleteAttachment { issue, common, .. }
                 | ChangeIssue::DeleteUnusedImages { issue, common },
             ) => (true, (Product::Jira, Some(issue), common)),
             Change::Page(ChangePage::Create { parent, common, .. }) => {
@@ -724,6 +747,7 @@ impl Change {
             Change::Page(
                 ChangePage::Delete { page, common, .. }
                 | ChangePage::DeleteComment { page, common, .. }
+                | ChangePage::DeleteAttachment { page, common, .. }
                 | ChangePage::DeleteUnusedImages { page, common },
             ) => (true, (Product::Confluence, Some(page), common)),
         }
@@ -748,7 +772,7 @@ mod tests {
     fn help_lists_every_command_with_its_options() {
         let mut all = Vec::new();
         leaves(&Cli::command(), "atldc", &mut all);
-        assert_eq!(all.len(), 55);
+        assert_eq!(all.len(), 59);
         for (path, command) in all {
             let shown = path
                 .replace("atldc preview ", "atldc <preview|write> ")
