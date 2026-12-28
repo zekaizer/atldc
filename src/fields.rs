@@ -124,6 +124,11 @@ fn is_same(known: &str, wanted: &str) -> bool {
     known.trim().to_lowercase() == wanted.trim().to_lowercase()
 }
 
+/// What `table` has beside the `id` of a field.
+fn beside<'a>(table: &[(&str, &'a str)], id: &str) -> Option<&'a str> {
+    table.iter().find(|(known, _)| *known == id).map(|(_, other)| *other)
+}
+
 /// If a field with this `schema` is the one for the sprint or for the epic.
 fn on_board(schema: &Value) -> Option<OnBoard> {
     match schema["custom"].as_str()? {
@@ -411,8 +416,8 @@ impl Form<'_> {
             fields.filter(|(id, field)| field["required"] == true && field["hasDefaultValue"] != true && !has(id));
         let missing: Vec<_> = missing
             .map(|(id, field)| {
-                if let Some((_, option)) = self.options.iter().find(|(known, _)| known == id) {
-                    return (*option).to_owned();
+                if let Some(option) = beside(self.options, id) {
+                    return option.to_owned();
                 }
                 let values = jira::values(&field["allowedValues"]).map_or(String::new(), |all| format!(" ({all})"));
                 format!("--set \"{}=...\"{values}", text(&field["name"]))
@@ -452,12 +457,10 @@ impl Form<'_> {
             self.refuse_fixed(all.first().map_or(&wanted.to_lowercase(), |(id, _)| id))?;
         }
         match all[..] {
-            [(id, _)] if self.options.iter().any(|(known, _)| *known == id) => {
-                let option = self.options.iter().find(|(known, _)| *known == id).map_or("", |(_, option)| option);
+            [(id, _)] if let Some(option) = beside(self.options, id) => {
                 Err(Failure::refused(format!("{wanted} is given with {option}")))
             }
-            [(id, _)] if ELSEWHERE.iter().any(|(other, _)| *other == id) => {
-                let command = ELSEWHERE.iter().find(|(other, _)| *other == id).map_or("", |(_, command)| command);
+            [(id, _)] if let Some(command) = beside(&ELSEWHERE, id) => {
                 Err(Failure::refused(format!("{wanted} is changed with {command}")))
             }
             [(id, _)] if !self.fields[id].is_null() => Ok((id, &self.fields[id])),
