@@ -107,12 +107,14 @@ pub fn parse_with(
         }
     }
     let sign = free_sign(&source);
-    let source = keep_text(&mark_mentions(&source, &sign), &mark);
+    let (source, marked) = mark_mentions(&source, &sign);
+    let source = keep_text(&source, &mark);
     let arena = Arena::new();
     let mut options = options();
     let to_user = |link: BrokenLinkReference<'_>| {
         let label = link.original.strip_suffix(&sign)?.replace(&sign, "");
-        Some(ResolvedReference::new(format!("{sign}{}", user(&label)), ""))
+        // The first bracket of a mention can be in code. The parser then takes one before it.
+        marked.contains(&joined(&label)).then(|| ResolvedReference::new(format!("{sign}{}", user(&label)), ""))
     };
     options.parse.broken_link_callback = Some(Arc::new(to_user));
     let root = parse_document(&arena, &source, &options);
@@ -192,7 +194,10 @@ fn free_sign(source: &str) -> String {
 ///
 /// The parser takes no label with a bracket in it, so such a bracket gets a backslash behind two signs. `clean` takes it
 /// out. In the text of a link a mention is text, as the link would be none. It then has the sign behind its `~`.
-fn mark_mentions(source: &str, sign: &str) -> String {
+///
+/// Also gives the labels of the others, as `joined` has them.
+fn mark_mentions(source: &str, sign: &str) -> (String, HashSet<String>) {
+    let mut marked = HashSet::new();
     let starts = source.match_indices("[~").map(|(at, _)| at).filter(|at| !is_escaped(source, *at));
     let labels = starts.filter_map(|start| Some((start, mention(&source[start + 1..])?)));
     let end = |start: usize, label: &str| start + "[]".len() + label.len();
@@ -207,15 +212,24 @@ fn mark_mentions(source: &str, sign: &str) -> String {
         done = end(start, label);
         let escape = if is_linked { "\\".to_owned() } else { format!("{sign}{sign}\\") };
         text.extend(if is_linked { ["\\[~", sign] } else { ["[~", ""] });
-        let mut from = "~".len();
+        let (mut escaped, mut from) = (String::new(), "~".len());
         for (at, _) in label.match_indices(['[', ']']).filter(|(at, _)| !is_escaped(label, *at)) {
-            text.extend([&label[from..at], &escape]);
+            escaped.extend([&label[from..at], &escape]);
             from = at;
         }
-        text.extend([&label[from..], if is_linked { "\\" } else { sign }, "]"]);
+        escaped += &label[from..];
+        text.extend([&*escaped, if is_linked { "\\" } else { sign }, "]"]);
         text += if !is_linked && source[done..].starts_with(['[', ':']) { sign } else { "" };
+        if !is_linked {
+            marked.insert(joined(&format!("~{escaped}").replace(sign, "")));
+        }
     }
-    text + &source[done..]
+    (text + &source[done..], marked)
+}
+
+/// `label` without what the parser can take out: where a line of it ends, and before a `|` in a table.
+fn joined(label: &str) -> String {
+    label.replace(|c: char| c.is_whitespace() || matches!(c, '>' | '\\'), "")
 }
 
 /// The numbers of those of `labels` that are in the text of a link.
@@ -254,8 +268,8 @@ fn is_escaped(text: &str, at: usize) -> bool {
 /// The label at the start of `text`, which is behind a bracket, if it is meant as a mention. It can have pairs of brackets
 /// in it, but no link, note or mention.
 fn mention(text: &str) -> Option<&str> {
-    let first = text.strip_prefix('~')?.chars().next()?;
-    if first.is_whitespace() || matches!(first, '~' | ']') {
+    let name = text.strip_prefix('~')?;
+    if name.starts_with(|c: char| c.is_whitespace() || matches!(c, '~' | ']')) || name.starts_with("\\]") {
         return None;
     }
     let (mut depth, mut is_escaped) = (0, false);

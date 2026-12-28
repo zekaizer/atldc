@@ -348,6 +348,18 @@
     "lost": "mention in a link"
   },
   {
+    "name": "bracket-before-a-mention-in-code",
+    "markdown": "[a `[~b` c] [~d]\n\n> [~Kim\n> Lee]",
+    "storage": "<p>[a <code>[~b</code> c] <ac:link><ri:user ri:username=\"d\" /></ac:link></p><blockquote><p><ac:link><ri:user ri:username=\"Kim Lee\" /></ac:link></p></blockquote>",
+    "lost": ""
+  },
+  {
+    "name": "no-name-before-an-escaped-bracket",
+    "markdown": "[~\\](\nb]",
+    "storage": "<p>[~](<br />b]</p>",
+    "lost": ""
+  },
+  {
     "name": "mentions-in-blocks",
     "markdown": "## [~kim]\n\n- [ ] [~kim] a\n\n> [!note] [~kim] b\n> c\n\n| [~kim] |\n| --- |\n| [~lee]: d |",
     "storage": "<h2><ac:link><ri:user ri:username=\"kim\" /></ac:link></h2><ac:task-list><ac:task><ac:task-id>1</ac:task-id><ac:task-status>incomplete</ac:task-status><ac:task-body><ac:link><ri:user ri:username=\"kim\" /></ac:link> a</ac:task-body></ac:task></ac:task-list><ac:structured-macro ac:name=\"info\"><ac:rich-text-body><p><strong><ac:link><ri:user ri:username=\"kim\" /></ac:link> b</strong></p><p>c</p></ac:rich-text-body></ac:structured-macro><table><thead><tr><th><ac:link><ri:user ri:username=\"kim\" /></ac:link></th></tr></thead><tbody><tr><td><ac:link><ri:user ri:username=\"lee\" /></ac:link>: d</td></tr></tbody></table>",
