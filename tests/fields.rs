@@ -9,6 +9,7 @@ use common::{Out, Reply, Server, done, failed, json_of, lab, ok, run, status};
 
 const USER: &str = "com.atlassian.jira.plugin.system.customfieldtypes:userpicker";
 const SPRINT: &str = "com.pyxis.greenhopper.jira:gh-sprint";
+const EPIC: &str = "com.pyxis.greenhopper.jira:gh-epic-link";
 const TEXT: &str = "com.atlassian.jira.plugin.system.customfieldtypes:textarea";
 
 fn issue() -> Value {
@@ -35,12 +36,17 @@ fn issue() -> Value {
     custom["schema"]["custom"] = json!("com.atlassian.jira.plugin.system.customfieldtypes:float");
     let mut sprint = list("Sprint", "string", Value::Null);
     sprint["schema"]["custom"] = json!(SPRINT);
+    let mut epic = field("Epic Link", "any", Value::Null);
+    epic["schema"]["custom"] = json!(EPIC);
+    let mut kind = field("Issue Type", "issuetype", named(&["Task", "Bug"]));
+    kind["operations"] = json!([]);
     let mut notes = field("Notes", "string", Value::Null);
     notes["schema"]["custom"] = json!(TEXT);
     let mut tester = field("Tester", "user", Value::Null);
     tester["schema"]["custom"] = json!(USER);
     let editable = json!({
         "summary": field("Summary", "string", Value::Null),
+        "issuetype": kind,
         "description": field("Description", "string", Value::Null),
         "comment": field("Comment", "comments-page", Value::Null),
         "issuelinks": list("Linked Issues", "issuelinks", Value::Null),
@@ -56,24 +62,66 @@ fn issue() -> Value {
         "customfield_2": field("Team", "option", options.clone()),
         "customfield_3": list("Colours", "option", options),
         "customfield_4": field("Area", "option-with-child", areas),
-        "customfield_5": field("Epic Link", "any", Value::Null),
+        "customfield_5": epic,
         "customfield_6": sprint,
         "customfield_7": notes,
         "customfield_8": tester,
         "customfield_9": field("Twice", "string", Value::Null),
         "customfield_10": field("Twice", "string", Value::Null),
     });
-    let names = editable.as_object().expect("fields").iter().map(|(id, field)| (id.clone(), field["name"].clone()));
-    let mut names = Value::Object(names.collect());
+    let of_each = |part: &str| {
+        let fields = editable.as_object().expect("fields").iter();
+        Value::Object(fields.map(|(id, field)| (id.clone(), field[part].clone())).collect())
+    };
+    let (mut names, schema) = (of_each("name"), of_each("schema"));
     names["status"] = json!("Status");
+    names["project"] = json!("Project");
     json!({
-        "key": "PROJ-1", "names": names, "editmeta": {"fields": editable},
+        "id": "100", "key": "PROJ-1", "names": names, "schema": schema, "editmeta": {"fields": editable},
         "fields": {
-            "summary": "Login fails", "status": {"name": "Open"},
+            "summary": "Login fails", "status": {"name": "Open"}, "issuetype": {"name": "Task", "subtask": false},
+            "customfield_6": [sprint_text(3, "CLOSED", "Old"), sprint_text(1, "ACTIVE", "Sprint 1, a")],
             "assignee": {"name": "kim", "displayName": "Kim"}, "priority": {"id": "2", "name": "Low"},
             "labels": ["old", "web"], "fixVersions": [{"id": "1", "name": "1.2"}], "customfield_2": null
         }
     })
+}
+
+/// As Jira 9.12 gives a sprint in an issue.
+fn sprint_text(id: u32, state: &str, name: &str) -> String {
+    let parts = format!("id={id},rapidViewId=1,state={state},name={name},startDate=<null>,goal=<null>");
+    format!("com.atlassian.greenhopper.service.sprint.Sprint@1a[{parts}]")
+}
+
+/// An issue whose edit screen does not have the sprint, as in a project that had its board later.
+fn issue_without_sprint() -> Value {
+    let mut issue = issue();
+    issue["key"] = json!("PROJ-5");
+    issue["fields"]["customfield_6"] = Value::Null;
+    issue["editmeta"]["fields"].as_object_mut().expect("fields").remove("customfield_6");
+    issue
+}
+
+/// What the API of the boards says to a question.
+fn agile(line: &str) -> Reply {
+    let sprint = |id: u32, state: &str, name: &str, board: u32| json!({"id": id, "state": state, "name": name, "originBoardId": board});
+    let second = sprint(7, "future", "Sprint 2", 1);
+    let all = |values: Value| ok(json!({"maxResults": 50, "startAt": 0, "isLast": true, "values": values}));
+    match line {
+        "GET /rest/agile/1.0/board?projectKeyOrId=PROJ&type=scrum&startAt=0" => {
+            all(json!([{"id": 1, "name": "Team A"}, {"id": 2, "name": "Team B"}]))
+        }
+        "GET /rest/agile/1.0/board/1/sprint?state=active%2Cfuture&startAt=0" => {
+            all(json!([sprint(1, "active", "Sprint 1, a", 1), second, sprint(9, "future", "Twin", 1)]))
+        }
+        "GET /rest/agile/1.0/board/2/sprint?state=active%2Cfuture&startAt=0" => {
+            all(json!([second, sprint(10, "future", "Twin", 2), sprint(11, "future", "Guest", 5)]))
+        }
+        "GET /rest/agile/1.0/sprint/7" => ok(second),
+        "GET /rest/agile/1.0/sprint/3" => ok(sprint(3, "closed", "Old", 1)),
+        "GET /rest/agile/1.0/epic/PROJ-9" => ok(json!({"id": 109, "key": "PROJ-9", "name": "Login"})),
+        _ => status(404, json!({"errorMessages": ["It does not exist"], "errors": {}})),
+    }
 }
 
 fn transitions() -> Value {
@@ -89,6 +137,10 @@ fn transitions() -> Value {
     ]})
 }
 
+fn done_without_a_word() -> Reply {
+    Reply { body: vec![], ..status(204, json!(0)) }
+}
+
 fn answer(line: &str) -> Reply {
     match line {
         "GET /rest/api/2/myself" => ok(json!({"name": "kim", "displayName": "Kim"})),
@@ -101,10 +153,14 @@ fn answer(line: &str) -> Reply {
         }
         line if line.starts_with("GET /rest/api/2/user/search?") => ok(json!([])),
         line if line.starts_with("GET /rest/api/2/issue/PROJ-1?") => ok(issue()),
+        line if line.starts_with("GET /rest/api/2/issue/PROJ-5?") => ok(issue_without_sprint()),
+        line if line.starts_with("GET /rest/agile/") => agile(line),
         "GET /rest/api/2/issue/PROJ-1/transitions?expand=transitions.fields" => ok(transitions()),
-        "POST /rest/api/2/issue/PROJ-1/transitions" | "PUT /rest/api/2/issue/PROJ-1" => {
-            Reply { body: vec![], ..status(204, json!(0)) }
-        }
+        "POST /rest/api/2/issue/PROJ-1/transitions"
+        | "PUT /rest/api/2/issue/PROJ-1"
+        | "PUT /rest/api/2/issue/PROJ-5"
+        | "POST /rest/agile/1.0/sprint/7/issue"
+        | "POST /rest/agile/1.0/backlog/issue" => done_without_a_word(),
         _ => status(404, json!({"errorMessages": ["Issue Does Not Exist"], "errors": {}})),
     }
 }
@@ -118,7 +174,18 @@ fn transition(name: &str, server: &Server, grade: &str, options: &[&str]) -> Out
 }
 
 fn edit(name: &str, server: &Server, grade: &str, options: &[&str]) -> Out {
-    run(name, &lab(server), &[&[grade, "issue", "edit", "PROJ-1"], options].concat())
+    edit_of("PROJ-1", name, server, grade, options)
+}
+
+fn edit_of(key: &str, name: &str, server: &Server, grade: &str, options: &[&str]) -> Out {
+    run(name, &lab(server), &[&[grade, "issue", "edit", key], options].concat())
+}
+
+/// Every change that `server` got, with its body.
+fn changes(server: &Server) -> Vec<(String, Value)> {
+    let requests = server.requests.lock().expect("requests");
+    let changes = requests.iter().filter(|request| !request.line.starts_with("GET "));
+    changes.map(|request| (request.line.clone(), serde_json::from_slice(&request.body).expect("JSON"))).collect()
 }
 
 /// What `options` send.
@@ -134,10 +201,15 @@ fn sent(name: &str, options: &[&str]) -> Value {
 
 #[track_caller]
 fn refused(name: &str, options: &[&str], words: &[&str]) {
+    refused_of("PROJ-1", name, options, words);
+}
+
+#[track_caller]
+fn refused_of(key: &str, name: &str, options: &[&str], words: &[&str]) {
     for grade in ["preview", "write"] {
         let server = server();
-        failed(&edit(name, &server, grade, options), 2, words);
-        assert!(server.lines().iter().all(|line| line.starts_with("GET ")), "{:?}", server.lines());
+        failed(&edit_of(key, name, &server, grade, options), 2, words);
+        assert_eq!(changes(&server), []);
     }
 }
 
@@ -159,6 +231,12 @@ fn a_field_gets_its_value_in_the_form_of_the_api() {
         ("Area=Seoul > Mapo", "customfield_4", json!({"id": "20", "child": {"id": "21"}})),
         ("Epic Link=PROJ-9", "customfield_5", json!("PROJ-9")),
         ("Sprint=7", "customfield_6", json!(7)),
+        ("Sprint=Sprint 2", "customfield_6", json!(7)),
+        ("Sprint=sprint 2 (future)", "customfield_6", json!(7)),
+        ("Sprint=Sprint 1, a", "customfield_6", json!(1)),
+        ("Sprint=", "customfield_6", Value::Null),
+        ("Epic Link=", "customfield_5", Value::Null),
+        ("Issue Type=bug", "issuetype", json!({"id": "2"})),
         ("Notes=**now**", "customfield_7", json!("*now*")),
         ("Tester=lee", "customfield_8", json!({"name": "lee"})),
         ("customfield_9=x", "customfield_9", json!("x")),
@@ -231,7 +309,6 @@ fn what_cannot_be_right_is_refused_with_what_can() {
         (&["--set", "Component/s=x"], &["Component/s", "\"x\"", "no values"]),
         (&["--set", "Area=Seoul > Jung"], &["\"Jung\"", "Mapo"]),
         (&["--set", "Story Points=many"], &["Story Points", "number"]),
-        (&["--set", "Sprint=Next"], &["Sprint", "number"]),
         (&["--set", "Labels=two words"], &["Labels", "space"]),
         (&["--add", "Priority=High"], &["Priority", "one value", "--set"]),
         (&["--remove", "Labels=nope"], &["Labels", "\"nope\"", "old, web"]),
@@ -251,6 +328,82 @@ fn what_cannot_be_right_is_refused_with_what_can() {
     {
         refused(&format!("refused-{at}"), options, words);
     }
+}
+
+/// A closed sprint stays with the issue, whatever follows it.
+#[test]
+fn a_sprint_is_shown_by_its_name_and_closed_ones_stay() {
+    for (at, (option, new)) in
+        [("Sprint=7", "Old (CLOSED), Sprint 2 (FUTURE)"), ("Sprint=", "Old (CLOSED)")].into_iter().enumerate()
+    {
+        let out = edit(&format!("sprint-shown-{at}"), &server(), "write", &["--set", option]);
+        done(&out);
+        let line = format!("\nSprint: Old (CLOSED), Sprint 1, a (ACTIVE) -> {new}\n");
+        assert!(out.stdout.ends_with(&line), "{}", out.stdout);
+    }
+}
+
+#[test]
+fn a_sprint_that_is_open_or_wrong_is_refused_with_those_that_there_are() {
+    let all = "Sprint 1, a (ACTIVE), id 1, board Team A; Sprint 2 (FUTURE), id 7, board Team A; \
+               Twin (FUTURE), id 9, board Team A; Twin (FUTURE), id 10, board Team B; Guest (FUTURE), id 11. \
+               A sprint of any other board is given by its id\n";
+    let twins = "Twin (FUTURE), id 9, board Team A; Twin (FUTURE), id 10, board Team B\n";
+    for (at, (option, words)) in [
+        ("Sprint=Next", &["Sprint has no value \"Next\"", "project PROJ", all][..]),
+        ("Sprint=Twin", &["several sprints have the name \"Twin\"", "id", twins]),
+        ("Sprint=3", &["Old (CLOSED)", "closed"]),
+        ("Sprint=999", &["no sprint with the id 999"]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        refused(&format!("sprint-refused-{at}"), &["--set", option], words);
+    }
+    for (name, boards) in [("no-board", json!([])), ("no-sprint", json!([{"id": 4, "name": "New"}]))] {
+        let server = Server::by_line(move |line, _| match line {
+            "GET /rest/agile/1.0/board?projectKeyOrId=PROJ&type=scrum&startAt=0" => ok(json!({"values": boards})),
+            "GET /rest/agile/1.0/board/4/sprint?state=active%2Cfuture&startAt=0" => ok(json!({"values": []})),
+            line => answer(line),
+        });
+        let out = edit(name, &server, "write", &["--set", "Sprint=Next"]);
+        failed(&out, 2, &["no board of project PROJ has an active or future sprint", "given by its id"]);
+    }
+}
+
+/// The API of the boards takes a sprint for each issue, and that of the issues only if the edit screen has it.
+#[test]
+fn a_sprint_that_is_not_on_the_edit_screen_goes_by_the_board() {
+    let to = |name: &str, options: &[&str]| {
+        let server = server();
+        let out = edit_of("PROJ-5", name, &server, "write", options);
+        done(&out);
+        (changes(&server), out.stdout)
+    };
+    let issues = json!({"issues": ["PROJ-5"]});
+    let (sent, shown) = to("board-sprint", &["--set", "Sprint=Sprint 2"]);
+    assert_eq!(sent, [("POST /rest/agile/1.0/sprint/7/issue".to_owned(), issues.clone())]);
+    assert!(shown.ends_with("\nSprint: - -> Sprint 2 (FUTURE)\n"), "{shown}");
+    let (sent, _) = to("board-backlog", &["--set", "Sprint="]);
+    assert_eq!(sent, [("POST /rest/agile/1.0/backlog/issue".to_owned(), issues.clone())]);
+    let (sent, shown) = to("board-both", &["--set", "Sprint=7", "--set", "Priority=High"]);
+    let put = ("PUT /rest/api/2/issue/PROJ-5".to_owned(), json!({"fields": {"priority": {"id": "1"}}}));
+    assert_eq!(sent, [put, ("POST /rest/agile/1.0/sprint/7/issue".to_owned(), issues)]);
+    assert!(shown.ends_with("\nPriority: Low -> High\nSprint: - -> Sprint 2 (FUTURE)\n"), "{shown}");
+
+    let server = Server::by_line(|line, _| match line {
+        "POST /rest/agile/1.0/sprint/7/issue" => status(403, json!({"errorMessages": ["No"], "errors": {}})),
+        line => answer(line),
+    });
+    let out = edit_of("PROJ-5", "board-fails", &server, "write", &["--set", "Sprint=7", "--set", "Priority=High"]);
+    failed(&out, 4, &["changed: Priority: Low -> High; not changed: Sprint: - -> Sprint 2 (FUTURE)"]);
+}
+
+/// Jira itself answers with `gh.epic.error.not.found` only.
+#[test]
+fn an_epic_has_to_be_one() {
+    refused("epic", &["--set", "Epic Link=PROJ-2"], &["Epic Link", "PROJ-2 is no epic"]);
+    refused("epic-key", &["--set", "Epic Link=Login"], &["Epic Link takes the key of an epic", "\"Login\""]);
 }
 
 #[test]

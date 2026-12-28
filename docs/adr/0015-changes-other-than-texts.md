@@ -45,6 +45,11 @@ Measured with Jira 9.12 and Confluence 7.19 and 9.2:
 - A status is no field. It changes by a transition, and which ones there are depends on the present status.
 - Jira takes `1,5h` for 15 hours of work, and has a setting for what a number without a unit is. It answers a start in
   another form than its own with a 500. An issue has its first 20 work logs only, the list of them has all.
+- The field for the sprint takes a number, and only if the edit screen of the project has it. The screen lacks it if the
+  project was made without a board. The API of the boards takes a sprint for every issue but a sub-task, which it leaves as
+  it is with a 204.
+- Two sprints can have the same name, and one sprint can be on several boards. A closed sprint takes no issue, and stays
+  with those that it had.
 - Confluence moves no page to another space by REST, and answers an attempt with a 500 that gives no reason. The same
   goes for a page that is to be below itself.
 - Confluence keeps the body of a page if a change of the title or parent has none.
@@ -88,7 +93,10 @@ Measured with Jira 9.12 and Confluence 7.19 and 9.2:
     the size, the author and the date, and no hash is needed.
 12. **`issue log-work` takes a time with units only, and a start with its time zone.** Its comment can have no images.
     Its `preview` shows what is sent, as that of a comment does. `read issue worklog` lists what is logged.
-13. **None of the others needs `allow_delete`.** Every one of these changes can be taken back by the same command, or
+13. **A sprint is given by its name**, which has to be one of the active and future sprints on the boards of the project,
+    or by its number. A name that two sprints have is refused. If the edit screen lacks the sprint, the API of the boards
+    gets it in a request of its own.
+14. **None of the others needs `allow_delete`.** Every one of these changes can be taken back by the same command, or
     an attached file by the one that deletes it. Logged work is the exception.
 
 ## Consequences
@@ -101,6 +109,7 @@ Measured with Jira 9.12 and Confluence 7.19 and 9.2:
 - Confluence 7.19 and 9.2 list the versions only in the part of the REST API that they call experimental. Another
   release can do without it.
 - Work that is logged by mistake has to be corrected in the browser. The `preview` shows the time and the start.
+- The name of a sprint costs a request for each board of the project.
 
 ## Alternatives rejected
 

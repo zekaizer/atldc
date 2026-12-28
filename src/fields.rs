@@ -56,15 +56,56 @@ const ELSEWHERE: [(&str, &str); 5] = [
     ("attachment", "issue attach"),
 ];
 
+/// Kinds of custom field that Jira Software has.
+const SPRINT: &str = "com.pyxis.greenhopper.jira:gh-sprint";
+const EPIC: &str = "com.pyxis.greenhopper.jira:gh-epic-link";
+
+/// What a request says to change fields.
+pub struct Filled {
+    fields: Map<String, Value>,
+    update: Map<String, Value>,
+    /// The id of each field, and its change as a line.
+    lines: Vec<(String, String)>,
+}
+
+impl Filled {
+    fn body(self) -> Map<String, Value> {
+        let parts = [("fields", self.fields), ("update", self.update)].into_iter().filter(|(_, part)| !part.is_empty());
+        parts.map(|(name, part)| (name.to_owned(), Value::Object(part))).collect()
+    }
+
+    /// Takes the lines out of the fields for which `is_wanted` holds.
+    fn take_lines(&mut self, is_wanted: impl Fn(&str) -> bool) -> String {
+        self.lines.extract_if(.., |(id, _)| is_wanted(id)).map(|(_, line)| line).collect()
+    }
+}
+
 /// Changes the fields of the issue `key` as `entries` say.
 pub fn edit(client: &Client<'_>, key: &str, entries: &Entries) -> Result<Steps, Failure> {
-    let issue = client.get(&["rest", "api", "2", "issue", key], &[("expand", "names,editmeta")], "key")?;
-    let form = Form { client, place: format!("issue {key}"), issue: &issue, fields: &issue["editmeta"]["fields"] };
-    let (body, changes) = form.fill(&entries.set, &entries.add, &entries.remove)?;
+    let query = [("expand", "names,schema,editmeta")];
+    let mut issue = client.get(&["rest", "api", "2", "issue", key], &query, "key")?;
+    let mut fields = issue["editmeta"]["fields"].take();
+    // A board can have issues whose edit screen has no sprint. The API of the boards takes it for them.
+    let kinds = issue["schema"].as_object().into_iter().flatten();
+    let sprint = kinds.filter(|(_, kind)| kind["custom"] == SPRINT).map(|(id, _)| id.as_str());
+    let by_board = sprint.into_iter().find(|id| fields[id].is_null()).unwrap_or_default();
+    if !by_board.is_empty() {
+        let (name, schema) = (&issue["names"][by_board], &issue["schema"][by_board]);
+        fields[by_board] = json!({"name": name, "schema": schema, "operations": ["set"]});
+    }
+    let form = Form { client, place: format!("issue {key}"), issue: &issue, fields: &fields };
+    let mut filled = form.fill(&entries.set, &entries.add, &entries.remove)?;
+    let sprint = filled.fields.remove(by_board).map(|sprint| {
+        let request = jira::to_sprint(client.base, &text(&issue["key"]), &sprint);
+        (filled.take_lines(|id| id == by_board), request)
+    });
+    let lines = filled.take_lines(|_| true);
+    let put = (!lines.is_empty())
+        .then(|| (lines, Request::put(jira::issue_url(client.base, key), Value::Object(filled.body()))));
     Ok(Steps {
         name: jira::name(&issue),
         url: client.url(&["browse", key]),
-        steps: vec![(changes, Request::put(jira::issue_url(client.base, key), Value::Object(body)))],
+        steps: put.into_iter().chain(sprint).collect(),
     })
 }
 
@@ -92,8 +133,10 @@ pub fn transition(client: &Client<'_>, key: &str, to: &str, set: &[Entry]) -> Re
     };
     let place = format!("the transition {}", text(&transition["name"]));
     let form = Form { client, place, issue: &issue, fields: &transition["fields"] };
-    let (mut body, changes) = form.fill(set, &[], &[])?;
-    form.refuse_missing(&body)?;
+    let mut filled = form.fill(set, &[], &[])?;
+    form.refuse_missing(&filled.fields)?;
+    let changes = filled.take_lines(|_| true);
+    let mut body = filled.body();
     body.insert("transition".to_owned(), json!({"id": transition["id"]}));
     let url = below(client.base, &path);
     let changes = format!("Status: {status} -> {}\n{changes}", or_dash(&transition["to"]));
@@ -116,13 +159,8 @@ pub struct Form<'a> {
 }
 
 impl Form<'_> {
-    /// `fields` and `update` of a request, and what changes, a line for each field.
-    pub fn fill(
-        &self,
-        set: &[Entry],
-        add: &[Entry],
-        remove: &[Entry],
-    ) -> Result<(Map<String, Value>, String), Failure> {
+    /// What gives the fields these values.
+    pub fn fill(&self, set: &[Entry], add: &[Entry], remove: &[Entry]) -> Result<Filled, Failure> {
         let mut changes: Vec<Change<'_>> = Vec::new();
         let all = set.iter().map(|e| ("--set", e)).chain(add.iter().map(|e| ("--add", e)));
         for (option, entry) in all.chain(remove.iter().map(|e| ("--remove", e))) {
@@ -147,13 +185,13 @@ impl Form<'_> {
                 _ => change.remove.extend(values),
             }
         }
-        let mut lines = String::new();
-        let (mut fields, mut update) = (Map::new(), Map::new());
+        let (mut fields, mut update, mut lines) = (Map::new(), Map::new(), Vec::new());
         for Change { id, field, set, add, remove } in changes {
             let (name, old) = (text(&field["name"]), &self.issue["fields"][id]);
             let new = match set {
                 Some(values) => {
-                    let new = shown(&values);
+                    let new =
+                        shown(&[closed(field, old), values.iter().map(|(_, new)| new.clone()).collect()].concat());
                     let mut values = values.into_iter().map(|(value, _)| value);
                     let value = if is_list(field) { values.collect() } else { values.next().unwrap_or_default() };
                     fields.insert(id.to_owned(), value);
@@ -167,15 +205,14 @@ impl Form<'_> {
                     new
                 }
             };
-            lines += &format!("{name}: {} -> {new}\n", or_dash(old));
+            lines.push((id.to_owned(), format!("{name}: {} -> {new}\n", or_dash(old))));
         }
-        let parts = [("fields", fields), ("update", update)].into_iter().filter(|(_, part)| !part.is_empty());
-        Ok((parts.map(|(name, part)| (name.to_owned(), Value::Object(part))).collect(), lines))
+        Ok(Filled { fields, update, lines })
     }
 
-    /// Refuses `body` if it lacks a field that has to be there.
-    fn refuse_missing(&self, body: &Map<String, Value>) -> Result<(), Failure> {
-        let given = |id: &str| body.get("fields").is_some_and(|fields| !fields[id].is_null());
+    /// Refuses `given` if it lacks a field that has to be there.
+    fn refuse_missing(&self, given: &Map<String, Value>) -> Result<(), Failure> {
+        let given = |id: &str| given.get(id).is_some_and(|value| !value.is_null());
         let fields = self.fields.as_object().into_iter().flatten();
         let missing =
             fields.filter(|(id, field)| field["required"] == true && field["hasDefaultValue"] != true && !given(id));
@@ -203,7 +240,7 @@ impl Form<'_> {
         }
         let new = add.iter().map(|(_, new)| new).filter(|new| !values.contains(new)).cloned().collect::<Vec<_>>();
         values.extend(new);
-        Ok(if values.is_empty() { "-".to_owned() } else { values.join(", ") })
+        Ok(shown(&values))
     }
 
     /// The field with this name or id, in capitals or not.
@@ -237,7 +274,7 @@ impl Form<'_> {
         let own = fields.filter(|(id, _)| !ELSEWHERE.iter().any(|(other, _)| other == id));
         let mut names: Vec<_> = own.map(|(_, field)| text(&field["name"])).collect();
         names.sort_unstable();
-        listed(&names)
+        listed(&names, ", ")
     }
 
     /// The values in `given`. An empty text has none.
@@ -247,8 +284,11 @@ impl Form<'_> {
             return Ok(Vec::new());
         }
         if !is_list(field) {
-            let kind = if schema["custom"] == SPRINT { "number" } else { schema["type"].as_str().unwrap_or_default() };
-            return Ok(vec![self.value(field, name, kind, given)?]);
+            return Ok(vec![match schema["custom"].as_str() {
+                Some(SPRINT) => self.sprint(name, given)?,
+                Some(EPIC) => self.epic(name, given)?,
+                _ => self.value(field, name, schema["type"].as_str().unwrap_or_default(), given)?,
+            }]);
         }
         let kind = schema["items"].as_str().unwrap_or_default();
         let parts: Vec<_> = given.split(',').collect();
@@ -307,6 +347,85 @@ impl Form<'_> {
         }
     }
 
+    /// The sprint with this number, or the active or future one with this name on a board of the project.
+    fn sprint(&self, name: &str, given: &str) -> Result<Known, Failure> {
+        let known = |sprint: &Value| (sprint["id"].clone(), sprint_name(sprint));
+        if given.bytes().all(|b| b.is_ascii_digit()) {
+            let sprint = self.client.get(&["rest", "agile", "1.0", "sprint", given], &[], "id");
+            let sprint = sprint.map_err(|failure| match failure.status {
+                Some(404) => Failure::refused(format!("there is no sprint with the id {given} that you can see")),
+                _ => failure,
+            })?;
+            if sprint["state"] == "closed" {
+                let name = sprint_name(&sprint);
+                return Err(Failure::refused(format!("sprint {given} is {name}, and a closed sprint takes no issue")));
+            }
+            return Ok(known(&sprint));
+        }
+        let key = text(&self.issue["key"]);
+        let project = key.rsplit_once('-').map_or("", |(project, _)| project);
+        let (boards, sprints) = self.sprints(project)?;
+        let named = |is_same: &dyn Fn(&str) -> bool| {
+            let is = |sprint: &&Value| is_same(text(&sprint["name"]).trim()) || is_same(&sprint_name(sprint));
+            sprints.iter().filter(is).collect::<Vec<_>>()
+        };
+        let mut found = named(&|name| name == given);
+        if found.is_empty() {
+            found = named(&|name| name.to_lowercase() == given.to_lowercase());
+        }
+        let list = |sprints: &[&Value]| {
+            let all = sprints.iter().map(|sprint| {
+                let board = boards.iter().find(|board| board["id"] == sprint["originBoardId"]);
+                let board = board.map_or(String::new(), |board| format!(", board {}", text(&board["name"])));
+                format!("{}, id {}{board}", sprint_name(sprint), sprint["id"])
+            });
+            listed(&all.collect::<Vec<_>>(), "; ")
+        };
+        let others = "A sprint of any other board is given by its id";
+        Err(Failure::refused(match found[..] {
+            [sprint] => return Ok(known(sprint)),
+            [] if sprints.is_empty() => {
+                let none = format!("no board of project {project} has an active or future sprint");
+                format!("{name} has no value {given:?}; {none}. {others}")
+            }
+            [] => {
+                let all = list(&sprints.iter().collect::<Vec<_>>());
+                format!("{name} has no value {given:?}; the boards of project {project} have: {all}. {others}")
+            }
+            _ => format!("several sprints have the name {given:?}; give the id of one: {}", list(&found)),
+        }))
+    }
+
+    /// The boards of a project that can have sprints, and the active and future sprints on them. Two boards can show the
+    /// same one.
+    fn sprints(&self, project: &str) -> Result<(Vec<Value>, Vec<Value>), Failure> {
+        let api = ["rest", "agile", "1.0", "board"];
+        let boards = self.client.all(&api, &[("projectKeyOrId", project), ("type", "scrum")], "values")?;
+        let mut sprints: Vec<Value> = Vec::new();
+        for board in &boards {
+            let id = board["id"].to_string();
+            let path = [&api[..], &[&id, "sprint"]].concat();
+            for sprint in self.client.all(&path, &[("state", "active,future")], "values")? {
+                if sprints.iter().all(|known| known["id"] != sprint["id"]) {
+                    sprints.push(sprint);
+                }
+            }
+        }
+        Ok((boards, sprints))
+    }
+
+    fn epic(&self, name: &str, given: &str) -> Result<Known, Failure> {
+        if !jira::is_key(given) {
+            return Err(Failure::refused(format!("{name} takes the key of an epic, such as PROJ-123, not {given:?}")));
+        }
+        let epic = self.client.get(&["rest", "agile", "1.0", "epic", given], &[], "key");
+        let epic = epic.map_err(|failure| match failure.status {
+            Some(404) => Failure::refused(format!("{name}: {given} is no epic that you can see")),
+            _ => failure,
+        })?;
+        Ok((epic["key"].clone(), text(&epic["key"])))
+    }
+
     /// The user with this name. `currentUser()` is what JQL calls the one that the token is of.
     fn user(&self, given: &str) -> Result<Known, Failure> {
         let path = |last| ["rest", "api", "2", last];
@@ -333,7 +452,16 @@ fn is_list(field: &Value) -> bool {
     field["schema"]["type"] == "array" && field["schema"]["custom"] != SPRINT
 }
 
-const SPRINT: &str = "com.pyxis.greenhopper.jira:gh-sprint";
+/// The sprint as `read` shows it.
+fn sprint_name(sprint: &Value) -> String {
+    format!("{} ({})", text(&sprint["name"]).trim(), text(&sprint["state"]).to_uppercase())
+}
+
+/// The closed sprints in `old` if `field` is that of the sprints. They stay with the issue, whatever the new value is.
+fn closed(field: &Value, old: &Value) -> Vec<String> {
+    let all = old.as_array().filter(|_| field["schema"]["custom"] == SPRINT).into_iter().flatten();
+    all.filter_map(plain).filter(|sprint| sprint.ends_with(" (CLOSED)")).collect()
+}
 
 /// The one of the `allowed` values that `given` names.
 fn known<'a>(allowed: &'a Value, given: &str) -> Option<&'a Value> {
@@ -347,18 +475,18 @@ fn known<'a>(allowed: &'a Value, given: &str) -> Option<&'a Value> {
 
 fn unknown(name: &str, allowed: &Value, given: &str) -> Failure {
     let values: Vec<_> = allowed.as_array().into_iter().flatten().filter_map(plain).collect();
-    let values = if values.is_empty() { "it has no values".to_owned() } else { format!("it has: {}", listed(&values)) };
+    let values =
+        if values.is_empty() { "it has no values".to_owned() } else { format!("it has: {}", listed(&values, ", ")) };
     Failure::refused(format!("{name} has no value {given:?}; {values}"))
 }
 
 /// The names, or the first of them and how many more there are.
-pub fn listed(names: &[String]) -> String {
+pub fn listed(names: &[String], separator: &str) -> String {
     let more = names.len().saturating_sub(MOST_NAMES);
-    let shown = names[..names.len() - more].join(", ");
-    if more == 0 { shown } else { format!("{shown}, and {more} more") }
+    let shown = names[..names.len() - more].join(separator);
+    if more == 0 { shown } else { format!("{shown}{separator}and {more} more") }
 }
 
-fn shown(values: &[Known]) -> String {
-    let all: Vec<_> = values.iter().map(|(_, shown)| shown.as_str()).collect();
-    if all.is_empty() { "-".to_owned() } else { all.join(", ") }
+fn shown(values: &[String]) -> String {
+    if values.is_empty() { "-".to_owned() } else { values.join(", ") }
 }

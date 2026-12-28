@@ -228,6 +228,8 @@ This logs work on an issue, and `read issue worklog` lists what is logged:
 atldc write issue log-work PROJ-1 --time "1h 30m" --started 2026-12-27T09:00+09:00
 ```
 
+A sprint is given by its name, as in `--set "Sprint=Sprint 2"`, and `Sprint=` moves the issue to the backlog.
+
 A project can need fields that `issue create` has no option for. This lists them, and `--fields-file` takes
 their values as a JSON object:
 

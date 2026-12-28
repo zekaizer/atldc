@@ -30,7 +30,7 @@ pub fn key(target: &str) -> Result<String, Failure> {
         .ok_or_else(|| Failure::refused(format!("{target:?} is not an issue key such as PROJ-123, or its URL")))
 }
 
-fn is_key(text: &str) -> bool {
+pub fn is_key(text: &str) -> bool {
     text.split_once('-').is_some_and(|(project, number)| {
         !project.is_empty()
             && project.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
@@ -404,7 +404,7 @@ pub fn named<'a>(issue: &'a Value, wanted: &str) -> Result<(&'a Value, Vec<&'a V
     let newest = newest.ok_or_else(|| {
         let names: Vec<_> =
             all.iter().map(|one| format!("{} ({})", text(&one["filename"]), text(&one["id"]))).collect();
-        let known = if names.is_empty() { "none".to_owned() } else { fields::listed(&names) };
+        let known = if names.is_empty() { "none".to_owned() } else { fields::listed(&names, ", ") };
         let message = format!("issue {} has no attachment {wanted:?}; it has: {known}", text(&issue["key"]));
         Failure::new(Failure::NOT_FOUND, message)
     })?;
@@ -664,6 +664,14 @@ fn loss(issue: &Value, wiki: &str) -> Option<String> {
 
 pub fn update(base: &Url, key: &str, description: &str) -> Request {
     Request::put(issue_url(base, key), json!({"fields": {"description": description}}))
+}
+
+/// Moves the issue `key` to a sprint, or to the backlog for null. `key` must be as the server gives it.
+pub fn to_sprint(base: &Url, key: &str, sprint: &Value) -> Request {
+    let sprint = if sprint.is_null() { None } else { Some(sprint.to_string()) };
+    let place = sprint.as_ref().map_or(vec!["backlog"], |id| vec!["sprint", id]);
+    let url = below(base, &[&["rest", "agile", "1.0"], &place[..], &["issue"]].concat());
+    Request::act(url, json!({"issues": [key]}), Value::is_null)
 }
 
 /// Without a visibility here, the comment keeps the one that it has.

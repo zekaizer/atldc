@@ -60,7 +60,8 @@ Commands:
   atldc <preview|write> issue transition <ISSUE> --to <STATUS> [--set <FIELD=VALUE>]...
                                      Move it to another status. issue show lists those that it can go to
   atldc <preview|write> issue edit <ISSUE> [--set <FIELD=VALUE>]... [--add <FIELD=VALUE>]... [--remove <FIELD=VALUE>]...
-                                     Change fields other than the description: title, assignee, labels, versions, ...
+                                     Change fields other than the description: title, assignee, labels, versions,
+                                     sprint, epic, type, ...
   atldc <preview|write> issue attach <ISSUE> <FILE>...
                                      Attach files as they are
   atldc <preview|write> issue delete <ISSUE> --body-hash <HASH>
@@ -121,7 +122,8 @@ Options:
   --allow-loss         Replace a body although it has something that Markdown cannot hold, which is then gone. Without
                        this it is refused, with a list of what that is
   --set <FIELD=VALUE>  Give a field this value, both as issue show prints them: \"Priority=High\", \"Labels=a, b\". A user is
-                       given by the user name, or as currentUser(). \"Assignee=\" empties the field
+                       given by the user name, or as currentUser(), and a sprint by its name or id. \"Assignee=\" empties the
+                       field, and \"Sprint=\" moves the issue to the backlog
   --add <FIELD=VALUE>, --remove <FIELD=VALUE>
                        Add a value to a field that can have several, such as labels, or remove it. The others stay
   --time <TIME>        In weeks, days, hours and minutes, each with its unit: \"1h 30m\", \"2d\"
