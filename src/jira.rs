@@ -749,13 +749,22 @@ pub fn plain(value: &Value) -> Option<String> {
     shown.map(|text| one_line(&text))
 }
 
-/// Jira 9.12 sends a sprint as the text that Java makes of the object.
+/// Jira sends a sprint as the text that Java makes of the object.
 const SPRINT: &str = "com.atlassian.greenhopper.service.sprint.Sprint@";
 
 fn sprint(text: &str) -> Option<String> {
-    let (_, rest) = text.split_once("state=")?;
-    let (state, rest) = rest.split_once(",name=")?;
-    let (name, _) = rest.split_once(",startDate=")?;
+    let (_, parts) = text.split_once('[')?;
+    // Jira 9.12 starts with the id and has the goal, which can be any text, after the name. Jira 10.3 sorts the parts, so
+    // that the goal comes before the name.
+    let (name, state) = if parts.starts_with("id=") {
+        let (_, rest) = parts.split_once(",state=")?;
+        let (state, rest) = rest.split_once(",name=")?;
+        (rest.split_once(",startDate=")?.0, state)
+    } else {
+        let (rest, state) = parts.rsplit_once(",state=")?;
+        let (_, name) = rest.rsplit_once(",name=")?;
+        (name.rsplit_once(",rapidViewId=")?.0, state.split_once(',')?.0)
+    };
     Some(format!("{name} ({state})"))
 }
 

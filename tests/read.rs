@@ -913,6 +913,25 @@ fn a_description_is_not_taken_for_a_sprint() {
     assert!(out.stdout.contains(&format!("\nDescription (Markdown):\n> {text}\n> end\n")), "{}", out.stdout);
 }
 
+/// Jira 10.3 gives the parts of a sprint in alphabetical order, with the goal, which can be any text, before the name.
+#[test]
+fn a_sprint_is_read_in_the_order_of_jira_10() {
+    let sprint = |goal: &str, name: &str| {
+        format!(
+            "com.atlassian.greenhopper.service.sprint.Sprint@246a9af[activatedDate=<null>,autoStartStop=false,\
+             completeDate=<null>,endDate=<null>,goal={goal},id=96,incompleteIssuesDestinationId=<null>,name={name},\
+             rapidViewId=64,sequence=96,startDate=<null>,state=ACTIVE,synced=false]"
+        )
+    };
+    let sprints = [sprint("<null>", "Community Day 1, a"), sprint("a,name=b,rapidViewId=1,state=CLOSED,x", "Day 2")];
+    let issue = json!({"key": "PROJ-1", "names": {"customfield_1": "Sprint"},
+                       "fields": {"summary": "a", "customfield_1": sprints}});
+    let server = Server::start(move |_, _| ok(issue.clone()));
+    let out = run("sprint-10", &lab(&server), &["read", "issue", "show", "PROJ-1"]);
+    done(&out);
+    assert!(out.stdout.contains("\nSprint: Community Day 1, a (ACTIVE), Day 2 (ACTIVE)\n"), "{}", out.stdout);
+}
+
 #[test]
 fn page_show_says_what_the_markdown_does_not_show() {
     let with = |body: &'static str| {
