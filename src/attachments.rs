@@ -139,13 +139,23 @@ pub fn delete_from_issue(client: &Client<'_>, key: &str, wanted: &str) -> Result
     Ok(Steps { name: jira::name(&issue), url: client.url(&["browse", key]), steps: vec![(line, request)] })
 }
 
-/// Deletes the attachment `wanted` of the page.
+/// Deletes the attachment `wanted` of the page with all its versions.
 pub fn delete_from_page(client: &Client<'_>, page: &Page, wanted: &str) -> Result<Steps, Failure> {
     let (id, name) = confluence::named(client, page)?;
     let found = confluence::known_attachment(client, &id, wanted)?;
     let (size, version) = (&found["extensions"]["fileSize"], &found["version"]);
     let old = format!("{size} bytes, version {}, {}", version["number"], confluence::modified(version));
-    let line = format!("Attachment {}: {old} -> in the trash of its space\n", jira::text(&found["title"]));
+    // The number does not say how many there are, as one of them can be deleted alone.
+    let earlier = match version["number"].as_u64() {
+        Some(1) => 0,
+        _ => confluence::versions(client, &jira::text(&found["id"]))?.len().saturating_sub(1),
+    };
+    let earlier = match earlier {
+        0 => String::new(),
+        1 => ", with 1 earlier version".to_owned(),
+        several => format!(", with {several} earlier versions"),
+    };
+    let line = format!("Attachment {}: {old} -> in the trash of its space{earlier}\n", jira::text(&found["title"]));
     let request = Request::delete(confluence::url_of(client.base, &found));
     Ok(Steps { name, url: confluence::page_link(client, &id), steps: vec![(line, request)] })
 }

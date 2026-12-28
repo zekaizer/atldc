@@ -183,7 +183,7 @@ which keeps the old one as an earlier version:
 atldc write issue attach PROJ-1 "report 1.pdf" build.log
 ```
 
-`issue delete-attachment` and `page delete-attachment` delete one of them.
+`issue delete-attachment` and `page delete-attachment` delete one of them, on a page with all its versions.
 
 This saves the description of an issue, and each comment to a file of its own beside it:
 

@@ -174,6 +174,10 @@ fn taking(special: impl Fn(&str, usize) -> Option<Reply> + Send + 'static) -> Se
         }
         line if line.starts_with("GET /rest/api/content/123/child/attachment?") => ok(json!({"results": []})),
         "POST /rest/api/content/123/child/attachment" => ok(json!({"results": [page_file("new.txt")]})),
+        // The second one was deleted.
+        "GET /rest/experimental/content/att9/version?limit=100&start=0" => {
+            ok(json!({"results": [{"number": 3}, {"number": 1}], "limit": 100, "_links": {}}))
+        }
         "POST /rest/api/content/123/child/attachment/att9/data" => ok(page_file("old.txt")),
         line if line.starts_with("DELETE ") => Reply { body: vec![], ..status(204, Value::Null) },
         _ => status(404, json!({"message": "Not in this test"})),
@@ -410,7 +414,8 @@ fn one_attachment_is_deleted() {
     let by = "2026-12-28T11:00:53.057+0000, Kim (kim)";
     let (issue, page) = ("issue PROJ-1 Login fails", "page 123 Notes");
     let (of_issue, of_page) = ("/rest/api/2/attachment/", "/rest/api/content/");
-    let in_trash = "Attachment old.txt: 70 bytes, version 3, 2026-12-25, Kim (kim) -> in the trash of its space\n";
+    let in_trash = "Attachment old.txt: 70 bytes, version 3, 2026-12-25, Kim (kim) -> in the trash of its space, \
+                    with 1 earlier version\n";
     for (what, name, wanted, changes, path) in [
         (
             "issue",
@@ -442,6 +447,40 @@ fn one_attachment_is_deleted() {
         let deletes: Vec<_> = lines.iter().filter(|line| !line.starts_with("GET ")).collect();
         assert_eq!(deletes, [&format!("DELETE {path}")]);
     }
+}
+
+/// Confluence deletes all versions at once.
+#[test]
+fn the_versions_that_go_along_are_counted() {
+    let delete = |versions: Vec<Value>, number: u64| {
+        let server = taking(move |line, _| {
+            let version = json!({"number": number, "when": "2026-12-25", "by": {"username": "kim"}});
+            let file = json!({"id": "att9", "title": "a.txt", "extensions": {"fileSize": 7}, "version": version});
+            match line {
+                line if line.contains("/child/attachment?filename=a.txt") => Some(ok(json!({"results": [file]}))),
+                line if line.contains("/att9/version?") => Some(match versions.is_empty() {
+                    true => status(500, json!({"message": "Busy"})),
+                    false => ok(json!({"results": versions, "limit": 100, "_links": {}})),
+                }),
+                _ => None,
+            }
+        });
+        (delete("versions", &server, "write", "page", "a.txt"), server.lines())
+    };
+    let all = |numbers: &[u64]| numbers.iter().map(|number| json!({"number": number})).collect::<Vec<_>>();
+    for (versions, number, end) in [
+        (all(&[4, 3, 1]), 4, "-> in the trash of its space, with 2 earlier versions\n"),
+        (all(&[4]), 4, "-> in the trash of its space\n"),
+        // There is nothing to ask for.
+        (vec![], 1, "-> in the trash of its space\n"),
+    ] {
+        let (out, _) = delete(versions, number);
+        done(&out);
+        assert!(out.stdout.ends_with(end), "{}", out.stdout);
+    }
+    let (out, lines) = delete(vec![], 2);
+    failed(&out, 1, &["500: Busy"]);
+    assert!(lines.iter().all(|line| line.starts_with("GET ")), "{lines:?}");
 }
 
 #[test]

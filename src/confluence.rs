@@ -177,10 +177,14 @@ pub fn attachments(client: &Client<'_>, page: &Page) -> Result<(Value, Vec<Value
 /// The page, without its body, and all its versions, the newest first.
 pub fn history(client: &Client<'_>, page: &Page) -> Result<(Value, Vec<Value>), Failure> {
     let page = find(client, page, "space")?;
-    // Confluence 7.19 and 9.2 list them only here, and not below /rest/api.
-    let path = ["rest", "experimental", "content", &text(&page["id"]), "version"];
-    let versions = client.all(&path, &[("limit", "100")], "results")?;
+    let versions = versions(client, &text(&page["id"]))?;
     Ok((page, versions))
+}
+
+/// All versions of the page or attachment `id`, the newest first.
+pub fn versions(client: &Client<'_>, id: &str) -> Result<Vec<Value>, Failure> {
+    // Confluence 7.19 and 9.2 list them only here, and not below /rest/api.
+    client.all(&["rest", "experimental", "content", id, "version"], &[("limit", "100")], "results")
 }
 
 pub fn history_text(client: &Client<'_>, page: &Value, versions: &[Value]) -> Long {

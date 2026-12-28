@@ -114,7 +114,7 @@ Commands:
                                      To the trash of its space
   atldc <preview|write> page delete-comment <PAGE> <COMMENT> --body-hash <HASH>
   atldc <preview|write> page delete-attachment <PAGE> <NAME>
-                                     To the trash of its space
+                                     To the trash of its space, with all its versions
   atldc <preview|write> page delete-unused-images <PAGE>
                                      Attached by atldc and shown neither in the page nor in its comments. Old versions
                                      and other pages lose them too
@@ -772,7 +772,7 @@ pub enum ChangePage {
         #[command(flatten)]
         common: Common,
     },
-    /// Move an attachment to the trash of its space
+    /// Move an attachment with all its versions to the trash of its space
     DeleteAttachment {
         /// Page id or URL
         page: String,

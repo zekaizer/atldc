@@ -79,6 +79,8 @@ Measured with Jira 9.12 and Confluence 7.19 and 9.2:
   answer, each at the page that it belongs to.
 - Of the 132 pages with attachments, 60 have one that the body does not name. All attachments of a page have less than
   50 MB together, but for two pages with 1,100 files and 760 MB.
+- Confluence 9.2 deletes an attachment with all its versions at once. It can also delete one earlier version alone, so the
+  number of the present one does not say how many there are.
 - Both choose the type of an attached file by its name if the request says `application/octet-stream`. Jira then shows
   an image with a preview. A name without an ending gets `text/html` in Jira, which serves it as a download.
 - Jira says how large a file may be. It answers one that is a byte larger with a 404, and closes the connection while a
@@ -130,7 +132,8 @@ Measured with Jira 9.12 and Confluence 7.19 and 9.2:
 11. **`issue delete-attachment` and `page delete-attachment` take back what was attached.** They need `allow_delete`,
     as Jira has no trash. In 200 issues of the Apache Software Foundation with attachments, people had added 384 files
     and removed 38. If several files of an issue have the name, the refusal gives their ids. The preview shows
-    the size, the author and the date, and no hash is needed.
+    the size, the author and the date, and no hash is needed. On a page it also shows how many earlier versions go
+    along.
 12. **`issue log-work` takes a time with units only, and a start with its time zone.** Its comment can have no images.
     Its `preview` shows what is sent, as that of a comment does. `read issue worklog` lists what is logged.
 13. **A sprint is given by its name**, which has to be one of the active and future sprints on the boards of the project,
@@ -158,8 +161,11 @@ Measured with Jira 9.12 and Confluence 7.19 and 9.2:
       of a `preview`, names those who can view the page, and `--allow-loss` copies it all the same. A page of which the
       server does not say who can view it counts as restricted. A restriction of who can edit is no reason to refuse.
 18. **None of the others needs `allow_delete`.** These changes can be taken back by the same command or its opposite, or an
-    attached file by the one that deletes it. The exceptions are logged work and a removed link to a web page that
-    another app had made.
+    attached file by the one that deletes it. The exceptions:
+    - Logged work.
+    - A removed link to a web page that another app had made.
+    - A new version of a file. `page delete-attachment` takes the earlier ones along, and `read` saves the present one
+      only. An earlier file has to come from a browser or from the caller, and `--new-version` makes it the present one.
 
 ## Consequences
 
