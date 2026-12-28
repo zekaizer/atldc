@@ -352,6 +352,7 @@ fn what_cannot_be_right_is_refused_with_what_can() {
         (&["--set", "Time Tracking=3d"], &["Time Tracking", "timetracking"]),
         (&["--set", "Assignee=Lee Min"], &["\"Lee Min\"", "Lee Min (lee)", "Lee Min (min2)"]),
         (&["--set", "Assignee=nobody"], &["\"nobody\"", "no user"]),
+        (&["--set", "Notes=Ask [~lee] or [~Lee Min]"], &["\"Lee Min\"", "Lee Min (lee)", "\\[~Lee Min]"]),
     ]
     .into_iter()
     .enumerate()

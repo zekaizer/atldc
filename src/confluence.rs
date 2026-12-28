@@ -2,14 +2,14 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use dc_markup::{Converted, Files, Image, Macros, Users, storage_to_markdown};
+use dc_markup::{Converted, Files, Image, Macros, USER_KEY, Users, storage_to_markdown};
 use percent_encoding::percent_decode_str;
 use serde_json::{Value, json};
 use url::Url;
 
 use crate::change::{self, Attachment, Contents, Old};
 use crate::http::{Client, Failure, Request, below};
-use crate::jira::{one_line, quote};
+use crate::jira::{no_mention, one_line, quote};
 use crate::parts::Long;
 use crate::save::{self, Text};
 use crate::servers::Selected;
@@ -609,12 +609,14 @@ pub fn named(client: &Client<'_>, page: &Page) -> Result<(String, String), Failu
 /// The page as it is, for a change of it.
 pub fn old_page(client: &Client<'_>, page: &Page, macros: &Macros) -> Result<(Value, Old), Failure> {
     let found = find_page(client, page, "body.storage,version,space")?;
+    let (loss, users) = held(client, &found, macros);
     let old = Old {
         name: name(&found),
         url: page_link(client, &text(&found["id"])),
         body: stored(&found).to_owned(),
         format: change::STORAGE,
-        loss: loss(client, &found, macros),
+        loss,
+        users,
     };
     Ok((found, old))
 }
@@ -623,21 +625,23 @@ pub fn old_page(client: &Client<'_>, page: &Page, macros: &Macros) -> Result<(Va
 pub fn old_comment(client: &Client<'_>, page: &Page, id: &str, macros: &Macros) -> Result<(Value, Old), Failure> {
     let found = show_comment(client, page, id)?;
     let page = text(&found["container"]["id"]);
+    let (loss, users) = held(client, &found, macros);
     let old = Old {
         name: format!("comment {id} on page {page}"),
         url: comment_link(client, &page, id),
         body: stored(&found).to_owned(),
         format: change::STORAGE,
-        loss: loss(client, &found, macros),
+        loss,
+        users,
     };
     Ok((found, old))
 }
 
-/// What Markdown cannot hold of the body.
-fn loss(client: &Client<'_>, content: &Value, macros: &Macros) -> Option<String> {
+/// What Markdown cannot hold of the body, and who the body mentions.
+fn held(client: &Client<'_>, content: &Value, macros: &Macros) -> (Option<String>, BTreeSet<String>) {
     match markdown(client, content, &|_| None, macros, &|_| None) {
-        Ok(markdown) => (!markdown.lost.is_empty()).then(|| markdown.lost.to_string()),
-        Err(e) => Some(format!("all of it, as it is not converted: {e}")),
+        Ok(markdown) => ((!markdown.lost.is_empty()).then(|| markdown.lost.to_string()), markdown.users),
+        Err(e) => (Some(format!("all of it, as it is not converted: {e}")), BTreeSet::new()),
     }
 }
 
@@ -705,6 +709,25 @@ pub fn refuse_unknown(client: &Client<'_>, server: &Selected<'_>, used: &BTreeSe
                 server.name
             )));
         }
+    }
+    Ok(())
+}
+
+/// Refuses if the server lacks one of the users that a body is to mention: it would take the body and tell nobody. A key
+/// comes from what the server gave, so it is not asked for.
+pub fn refuse_unknown_users<'a>(
+    client: &Client<'_>,
+    users: impl IntoIterator<Item = &'a String>,
+) -> Result<(), Failure> {
+    for name in users.into_iter().filter(|name| !name.starts_with(USER_KEY)) {
+        client.get(&["rest", "api", "user"], &[("username", name)], "username").map_err(|failure| {
+            let failure = if failure.status == Some(404) {
+                Failure::refused(format!("server {} has no user {name:?}; {}", client.server, no_mention(name)))
+            } else {
+                failure
+            };
+            failure.and("nothing was sent")
+        })?;
     }
     Ok(())
 }

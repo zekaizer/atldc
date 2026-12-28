@@ -126,6 +126,11 @@ those that nothing shows any more. This lists all of them, and with `write` it d
 atldc preview page delete-unused-images 123456
 ```
 
+`[~kim]` in a text mentions the user `kim`, who gets a notification. The user name is the one in brackets where
+`read` prints a user, as in `Kim Lee (kim)`. If the server has no such user, `write` sends nothing and says so.
+On Confluence, `[~userkey:...]` stands for a user whose name the server does not give. It can be written again as
+it is.
+
 Confluence and Jira cannot mix checkboxes with other items in one list. atldc splits such a list where the kind
 changes, so that the checkboxes stay checkboxes, and names it as `simplified`.
 

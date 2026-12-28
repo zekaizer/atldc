@@ -20,6 +20,7 @@ fn answer(line: &str) -> Reply {
     match line {
         "GET /rest/api/2/myself" => ok(json!({"name": "kim"})),
         MADE => status(201, entry("10100", 5400, "")),
+        "GET /rest/api/2/user/search?username=lee&maxResults=10" => ok(json!([])),
         "GET /rest/api/2/issue/PROJ-1/worklog" => {
             let all = [entry("10100", 5400, ""), entry("10101", 172_800, "*Fixed* [^a.log]\r\n\r\n[10102] Lee")];
             ok(json!({"startAt": 0, "maxResults": 2, "total": 2, "worklogs": all}))
@@ -207,4 +208,13 @@ fn a_list_that_is_not_whole_or_empty_says_so() {
         done(&out);
         assert!(out.stdout.contains(&format!("\n\n{line}, every")), "{}", out.stdout);
     }
+}
+
+#[test]
+fn a_mention_of_nobody_stops_the_write() {
+    let server = server();
+    let body = file("log-nobody", "Done with [~lee]\n");
+    let out = log("log-nobody", &server, "write", &["--time", "1h", "--body-file", &body]);
+    failed(&out, 2, &["no user \"lee\"", "; nothing was sent\n"]);
+    assert!(server.lines().iter().all(|line| line.starts_with("GET ")), "{:?}", server.lines());
 }

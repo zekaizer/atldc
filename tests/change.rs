@@ -353,6 +353,39 @@ fn a_macro_that_the_server_does_not_have_stops_the_update() {
     assert!(!changes(&server).iter().any(|line| line.starts_with("PUT ")), "{:?}", server.lines());
 }
 
+/// Somebody who left stays in the text, and only a new mention is meant to reach someone.
+#[test]
+fn only_a_new_mention_of_nobody_stops_the_update() {
+    let link = "<p><ac:link><ri:user ri:username=\"old\" /></ac:link></p>";
+    let bodies =
+        Bodies { page: link, page_comment: link, issue: json!("Ask [~old]"), issue_comment: "[~old]", attached: &[] };
+    for command in UPDATES {
+        for (text, code) in [("[~old] and more", 0), ("[~old] and [~new]", 2)] {
+            let answers = bodies.clone();
+            let server = Server::by_line(move |line, _| match line.split_once("/user") {
+                Some((_, "/search?username=new&maxResults=10")) => ok(json!([])),
+                Some((_, question)) if question.starts_with('?') => {
+                    status(404, json!({"message": "No user", "errorMessages": [], "errors": {}}))
+                }
+                _ => answers.answer(line),
+            });
+            let body = file("mentions", text);
+            let hash = bodies.hash(command);
+            let args = [&["write"], command, &["--body-file", &body, "--body-hash", &hash]].concat();
+            let out = run("mentions", &lab(&server), &args);
+            let asked: Vec<_> = server.lines().into_iter().filter(|line| line.contains("/user?")).collect();
+            if code == 0 {
+                done(&out);
+                assert_eq!(asked, [""; 0]);
+            } else {
+                failed(&out, code, &["no user \"new\"", "nothing was sent", "was not changed"]);
+                assert!(asked.len() == 1 && asked[0].ends_with("/user?username=new"), "{asked:?}");
+                assert_eq!(changes(&server), [""; 0]);
+            }
+        }
+    }
+}
+
 /// Runs a deletion on a server that allows it.
 fn delete(name: &str, server: &Server, grade: &str, command: &[&str], hash: &str, more: &[&str]) -> Out {
     clean(name, server, grade, command, &[&["--body-hash", hash], more].concat())

@@ -48,7 +48,6 @@ struct Change<'a> {
 
 /// More names or values than this are only counted.
 const MOST_NAMES: usize = 60;
-const MOST_USERS: &str = "10";
 
 /// Fields that another command changes.
 const ELSEWHERE: [(&str, &str); 5] = [
@@ -463,6 +462,7 @@ impl Form<'_> {
             "string" if is_wiki => {
                 let body = markdown_to_wiki(given, &|_| None, &|_| None, &theme::MARKUP);
                 let body = body.map_err(|e| Failure::refused(format!("cannot convert {name}: {e}")))?;
+                jira::refuse_unknown_users(self.client, &body.users)?;
                 Ok((json!(body.text), one_line(&body.text)))
             }
             "string" if is_list(field) && given.contains(char::is_whitespace) => {
@@ -611,22 +611,12 @@ impl Form<'_> {
 
     /// The user with this name. `currentUser()` is what JQL calls the one that the token is of.
     fn user(&self, given: &str) -> Result<Known, Failure> {
-        let path = |last| ["rest", "api", "2", last];
         let user = if given.eq_ignore_ascii_case("currentUser()") {
-            self.client.get(&path("myself"), &[], "name")
+            self.client.get(&["rest", "api", "2", "myself"], &[], "name")?
         } else {
-            self.client.get(&path("user"), &[("username", given)], "name")
+            jira::user(self.client, given)?
         };
-        match user {
-            Ok(user) => Ok((json!({"name": user["name"]}), or_dash(&user))),
-            Err(failure) if failure.status == Some(404) => {
-                let query = [("username", given), ("maxResults", MOST_USERS)];
-                let found = self.client.any(&["rest", "api", "2", "user", "search"], &query)?;
-                let found = plain(&found).map_or(String::new(), |found| format!("; users that match: {found}"));
-                Err(Failure::refused(format!("there is no user {given:?}{found}")))
-            }
-            Err(failure) => Err(failure),
-        }
+        Ok((json!({"name": user["name"]}), or_dash(&user)))
     }
 }
 

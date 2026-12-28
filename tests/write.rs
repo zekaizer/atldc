@@ -1487,3 +1487,107 @@ fn a_read_only_server_is_not_asked_for_a_macro() {
     failed(&out, 2, &["server lab is read_only"]);
     assert_eq!(server.lines(), [""; 0]);
 }
+
+const TEXTS: [&[&str]; 4] = [&PAGE, &PAGE_COMMENT, &ISSUE, &ISSUE_COMMENT];
+
+/// As `attaching`, for a server that has the user `kim` and one with the name `Lee Min`.
+fn with_users(reply: impl Fn() -> Reply + Send + 'static) -> Server {
+    attaching(move |path| match path.split_once("/user?")? {
+        (_, "username=kim") => {
+            Some(ok(json!({"type": "known", "username": "kim", "name": "kim", "displayName": "Kim"})))
+        }
+        _ => Some(reply()),
+    })
+}
+
+fn no_user() -> Reply {
+    status(404, json!({"message": "No user", "errorMessages": ["The user named 'x' does not exist"], "errors": {}}))
+}
+
+/// The questions for users.
+fn asked_users(server: &Server) -> Vec<String> {
+    let lines = server.lines();
+    lines
+        .iter()
+        .filter_map(|line| Some(line.split_once("/user")?.1.to_owned()))
+        .filter(|line| line != "/current")
+        .collect()
+}
+
+#[test]
+fn a_mention_is_sent_once_the_server_knows_the_user() {
+    let body = file("mention", "[~kim] and *[~kim]*, but not `[~lee]` or \\[~min].\n");
+    for args in TEXTS {
+        let server = with_users(no_user);
+        let call = |grade| run("mention", &lab(&server), &[&[grade], args, &[&body, "--json"]].concat());
+        let preview = json_of(&call("preview"));
+        assert_eq!(server.lines(), [""; 0]);
+        let text = preview["request"]["body"].to_string();
+        let sent = if args[0] == "page" { "<ri:user ri:username=\\\"kim\\\" />" } else { "[~kim]" };
+        assert_eq!(text.matches(sent).count(), 2, "{text}");
+        done(&call("write"));
+        assert_eq!(asked_users(&server), ["?username=kim"]);
+        assert_eq!(changes(&server).len(), 1);
+    }
+}
+
+#[test]
+fn a_mention_of_nobody_stops_the_write() {
+    let body = drawn("nobody", "[~kim] and [~Lee Min]\n\n![a](그림.svg)\n");
+    for args in TEXTS {
+        let is_jira = args[0] == "issue";
+        let server = attaching(move |path| match path.split_once("/user")?.1 {
+            "?username=kim" => Some(ok(json!({"username": "kim", "name": "kim"}))),
+            "/search?username=Lee+Min&maxResults=10" if is_jira => {
+                Some(ok(json!([{"name": "lee", "displayName": "Lee Min"}, {"name": "min2", "displayName": "Min Lee"}])))
+            }
+            "/current" => None,
+            _ => Some(no_user()),
+        });
+        let out = run("nobody", &lab(&server), &[&["write"], args, &[&body]].concat());
+        failed(&out, 2, &["no user \"Lee Min\"", "\\[~Lee Min]", "; nothing was sent\n"]);
+        assert_eq!(
+            out.stderr.contains("; users that match: Lee Min (lee), Min Lee (min2);"),
+            is_jira,
+            "{}",
+            out.stderr
+        );
+        assert_eq!(changes(&server), [""; 0]);
+    }
+}
+
+/// `read` gives a key where Confluence has no name of the user, and only what it gave has one.
+#[test]
+fn a_mention_by_key_is_sent_as_it_was_read() {
+    let body = file("by-key", "[~userkey:2c92]\n");
+    for args in &TEXTS[..2] {
+        let server = with_users(no_user);
+        let out = run("by-key", &lab(&server), &[&["write"], *args, &[&body]].concat());
+        done(&out);
+        assert_eq!(asked_users(&server), [""; 0]);
+        let sent = sent_to(&server, "POST /rest/api/content")["body"].to_string();
+        assert!(sent.contains("<ri:user ri:userkey=\\\"2c92\\\" />"), "{sent}");
+    }
+}
+
+#[test]
+fn a_question_for_a_user_that_fails_stops_the_write() {
+    type Case = (fn() -> Reply, i32, &'static str);
+    let body = file("user-question", "[~lee]\n");
+    let busy = || status(429, json!({"message": "Rate limit exceeded"})).header("Retry-After", "0");
+    let cases: [Case; 4] = [
+        (|| status(500, json!({"message": "Boom"})), 1, "500: Boom"),
+        (refusal, 4, "403: No permission"),
+        (|| ok(json!({"message": "Blocked"})), 1, "name\""),
+        (busy, 5, "rate limit"),
+    ];
+    for (reply, code, reason) in cases {
+        for args in TEXTS {
+            let server = with_users(reply);
+            let out = run("user-question", &lab(&server), &[&["write"], args, &[&body]].concat());
+            failed(&out, code, &["server lab", reason, "; nothing was sent"]);
+            says(&out.stderr, &[], &["may have", "no user"]);
+            assert_eq!(changes(&server), [""; 0]);
+        }
+    }
+}

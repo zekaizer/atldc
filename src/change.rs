@@ -2,6 +2,7 @@
 
 use std::borrow::Borrow;
 use std::cell::LazyCell;
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use dc_markup::{Body, Draw, Image, markdown_to_storage, markdown_to_wiki, own_images};
@@ -26,6 +27,8 @@ pub struct Old {
     pub format: &'static str,
     /// What Markdown cannot hold of `body`.
     pub loss: Option<String>,
+    /// Who `body` mentions, as in `dc_markup::Body`.
+    pub users: BTreeSet<String>,
 }
 
 impl Old {
@@ -116,7 +119,10 @@ pub fn run<'a>(
             request,
             body,
             || jira::contents(connected()?, found),
-            |client| attach_missing(client, &jira::attachments_url(base, key), &jira::missing(found, &body.images)),
+            |client| {
+                jira::refuse_unknown_users(client, body.users.difference(&old.users))?;
+                attach_missing(client, &jira::attachments_url(base, key), &jira::missing(found, &body.images))
+            },
         )
     };
     // A page or a comment on it.
@@ -126,6 +132,7 @@ pub fn run<'a>(
         let put = confluence::update(base, found, &body.text, note);
         printer.replace(old, replace, &put, body, contents, |client| {
             confluence::refuse_unknown(client, server, &body.macros)?;
+            confluence::refuse_unknown_users(client, body.users.difference(&old.users))?;
             let missing = confluence::missing(client, page, &body.images)?;
             attach_missing(client, &confluence::attachments_url(base, page), &missing)
         })
@@ -149,6 +156,7 @@ pub fn run<'a>(
                 format!("New issue\nProject: {project}\nType: {kind}\nTitle: {title}\n{shown_more}{description}");
             let body = body.unwrap_or_default();
             let send = |client: &Client<'_>| {
+                jira::refuse_unknown_users(client, &body.users)?;
                 create_then_attach(client, &post, &body.images, "issue", "key", jira::attachments_url).map_err(
                     |failure| {
                         // Jira names each field that is missing or has a value that it does not take.
@@ -170,6 +178,7 @@ pub fn run<'a>(
             let post = jira::comment(base, &key, &body.text);
             let about = format!("New comment\nIssue: {key}\n{}", shown("Body", WIKI, &body));
             let send = |client: &Client<'_>| {
+                jira::refuse_unknown_users(client, &body.users)?;
                 let issue = if body.images.is_empty() { Value::Null } else { jira::with_attachments(client, &key)? };
                 let missing = jira::missing(&issue, &body.images);
                 create_comment(client, &post, &jira::attachments_url(base, &key), &missing)
@@ -191,7 +200,10 @@ pub fn run<'a>(
             // Without an estimate, Jira makes it 0.
             let estimate = "Remaining Estimate: less this time, but not under 0m";
             let about = format!("New work log\nIssue: {key}\nTime: {time}\nStarted: {started}\n{estimate}\n{comment}");
-            let send = |client: &Client<'_>| create(client, &post);
+            let send = |client: &Client<'_>| {
+                jira::refuse_unknown_users(client, &body.users)?;
+                create(client, &post)
+            };
             printer.finish(&post, &body, &[], &about, send, |made| worklog::made_text(base, &key, made))
         }
         Change::Issue(ChangeIssue::Update { issue, replace, .. }) => {
@@ -282,6 +294,7 @@ pub fn run<'a>(
             let about = format!("New page\nSpace: {space}\nTitle: {title}\n{parent}{}", shown("Body", STORAGE, &body));
             let send = |client: &Client<'_>| {
                 confluence::refuse_unknown(client, server, &body.macros)?;
+                confluence::refuse_unknown_users(client, &body.users)?;
                 if body.images.is_empty() {
                     return create(client, &post);
                 }
@@ -308,6 +321,7 @@ pub fn run<'a>(
             let about = format!("New comment\nPage: {page}\n{reply}{}", shown("Body", STORAGE, &body));
             let send = |client: &Client<'_>| {
                 confluence::refuse_unknown(client, server, &body.macros)?;
+                confluence::refuse_unknown_users(client, &body.users)?;
                 let missing = confluence::missing(client, &page, &body.images)?;
                 create_comment(client, &post, &confluence::attachments_url(base, &page), &missing)
             };

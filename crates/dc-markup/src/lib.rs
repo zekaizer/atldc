@@ -19,6 +19,7 @@ mod wiki_read;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+pub use model::USER_KEY;
 pub use raster::has_image_ending;
 pub use read::storage_to_markdown;
 pub use source::{CodeBlock, source, with_source};

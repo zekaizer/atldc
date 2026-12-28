@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use dc_markup::{Image, wiki_to_markdown};
@@ -627,12 +628,14 @@ pub fn name(issue: &Value) -> String {
 /// The issue, and its description as it is, for a change of it.
 pub fn old_issue(client: &Client<'_>, key: &str) -> Result<(Value, Old), Failure> {
     let issue = show(client, key)?;
+    let (loss, users) = held(&issue, description(&issue));
     let old = Old {
         name: name(&issue),
         url: client.url(&["browse", key]),
         body: description(&issue).to_owned(),
         format: change::WIKI,
-        loss: loss(&issue, description(&issue)),
+        loss,
+        users,
     };
     Ok((issue, old))
 }
@@ -694,20 +697,57 @@ pub fn old_comment(client: &Client<'_>, key: &str, id: &str) -> Result<(Value, O
         // The issue has all that the user can see, so this answer says what is wrong.
         None => wiki_of(&show_comment(client, key, id)?).to_owned(),
     };
+    let (loss, users) = held(&issue, &body);
     let old = Old {
         name: format!("comment {id} on {key}"),
         url: comment_link(client.base, key, id),
-        loss: loss(&issue, &body),
+        loss,
+        users,
         body,
         format: change::WIKI,
     };
     Ok((issue, old))
 }
 
-/// What Markdown cannot hold of `wiki`, a text of the issue.
-fn loss(issue: &Value, wiki: &str) -> Option<String> {
-    let lost = wiki_to_markdown(wiki, &attachment_names(issue), &|_| None, &theme::MARKUP).lost;
-    (!lost.is_empty()).then(|| lost.to_string())
+/// What Markdown cannot hold of `wiki`, a text of the issue, and who it mentions.
+fn held(issue: &Value, wiki: &str) -> (Option<String>, BTreeSet<String>) {
+    let markdown = wiki_to_markdown(wiki, &attachment_names(issue), &|_| None, &theme::MARKUP);
+    ((!markdown.lost.is_empty()).then(|| markdown.lost.to_string()), markdown.users)
+}
+
+/// Refuses if the server lacks one of the users that a text is to mention: it would take the text and tell nobody.
+pub fn refuse_unknown_users<'a>(
+    client: &Client<'_>,
+    users: impl IntoIterator<Item = &'a String>,
+) -> Result<(), Failure> {
+    for name in users {
+        user(client, name).map_err(|failure| {
+            let failure = if failure.code == Failure::REFUSED { failure.and(&no_mention(name)) } else { failure };
+            failure.and("nothing was sent")
+        })?;
+    }
+    Ok(())
+}
+
+/// How to keep the text of a mention that is refused.
+pub fn no_mention(name: &str) -> String {
+    format!("\\[~{name}] mentions nobody and stays text")
+}
+
+const MOST_USERS: &str = "10";
+
+/// The user with this name. Refuses one that the server does not have, with those that match.
+pub fn user(client: &Client<'_>, name: &str) -> Result<Value, Failure> {
+    let path = ["rest", "api", "2", "user"];
+    match client.get(&path, &[("username", name)], "name") {
+        Err(failure) if failure.status == Some(404) => {
+            let query = [("username", name), ("maxResults", MOST_USERS)];
+            let found = client.any(&[&path[..], &["search"]].concat(), &query)?;
+            let found = plain(&found).map_or(String::new(), |found| format!("; users that match: {found}"));
+            Err(Failure::refused(format!("there is no user {name:?}{found}")))
+        }
+        user => user,
+    }
 }
 
 pub fn update(base: &Url, key: &str, description: &str) -> Request {
