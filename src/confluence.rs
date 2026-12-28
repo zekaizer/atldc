@@ -1,7 +1,8 @@
-use std::collections::BTreeSet;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use dc_markup::{Converted, Files, Image, Macros, storage_to_markdown};
+use dc_markup::{Converted, Files, Image, Macros, Users, storage_to_markdown};
 use percent_encoding::percent_decode_str;
 use serde_json::{Value, json};
 use url::Url;
@@ -261,36 +262,102 @@ pub fn show_comment(client: &Client<'_>, page: &Page, id: &str) -> Result<Value,
     Ok(found)
 }
 
-pub fn show_text(client: &Client<'_>, page: &Value, macros: &Macros) -> Long {
-    long("page", &head(client, page), client, page, macros)
+/// The users that bodies mention by their key. The server is asked for each of them once, and no more after a failure: that
+/// must not hide the body, and the next answer would be the same.
+pub struct Names<'a> {
+    client: Option<&'a Client<'a>>,
+    /// As the server gives them, by key. Null is one that it does not have.
+    users: RefCell<BTreeMap<String, Value>>,
+    failure: RefCell<Option<String>>,
+    mentioned: RefCell<BTreeSet<String>>,
 }
 
-pub fn comment_text(client: &Client<'_>, comment: &Value, macros: &Macros) -> Long {
-    long("comment", &comment_head(client, comment), client, comment, macros)
+impl<'a> Names<'a> {
+    /// `contents` are pages and comments, which name some users themselves. Without a client the others stay unknown.
+    pub fn new(client: Option<&'a Client<'a>>, contents: &[Value]) -> Self {
+        let users = contents.iter().flat_map(|content| [&content["version"]["by"], &content["history"]["createdBy"]]);
+        let users = users.filter_map(|user| Some((user["userKey"].as_str()?.to_owned(), user.clone()))).collect();
+        Self { client, users: RefCell::new(users), failure: RefCell::default(), mentioned: RefCell::default() }
+    }
+
+    fn name(&self, key: &str) -> Option<String> {
+        let known = self.users.borrow().get(key).cloned();
+        let found = match (known, self.client) {
+            (Some(user), _) => user,
+            (None, Some(client)) if self.failure.borrow().is_none() => {
+                let user = match client.get(&["rest", "api", "user"], &[("key", key)], "username") {
+                    Err(failure) if failure.status == Some(404) => Value::Null,
+                    Err(failure) => {
+                        self.failure.replace(Some(failure.message));
+                        return None;
+                    }
+                    Ok(user) => user,
+                };
+                self.users.borrow_mut().insert(key.to_owned(), user.clone());
+                user
+            }
+            _ => return None,
+        };
+        let name = found["username"].as_str()?;
+        self.mentioned.borrow_mut().insert(user(&found));
+        Some(name.to_owned())
+    }
+
+    /// Who the mentions are of, for the head, and why some have only a key.
+    fn text(&self) -> String {
+        let mentioned = self.mentioned.borrow().iter().cloned().collect::<Vec<_>>().join(", ");
+        let known = if mentioned.is_empty() { String::new() } else { format!("Mentioned: {mentioned}\n") };
+        let unknown = self.failure.borrow().as_ref().map_or(String::new(), |failure| {
+            format!("Mentioned by key, as the server gave no names: {}\n", one_line(failure))
+        });
+        known + &unknown
+    }
 }
 
-fn long(what: &'static str, head: &str, client: &Client<'_>, content: &Value, macros: &Macros) -> Long {
-    let (format, body, markdown) = body(client, content, macros);
-    Long { what, head: format!("{head}\nBody ({format}):\n"), body: body + "\n", markdown }
+pub fn show_text(client: &Client<'_>, page: &Value, macros: &Macros, names: &Names<'_>) -> Long {
+    long("page", &head(client, page), client, page, macros, names)
+}
+
+pub fn comment_text(client: &Client<'_>, comment: &Value, macros: &Macros, names: &Names<'_>) -> Long {
+    long("comment", &comment_head(client, comment), client, comment, macros, names)
+}
+
+fn long(
+    what: &'static str,
+    head: &str,
+    client: &Client<'_>,
+    content: &Value,
+    macros: &Macros,
+    names: &Names<'_>,
+) -> Long {
+    let (format, body, markdown) = body(client, content, macros, names);
+    Long { what, head: format!("{head}{}\nBody ({format}):\n", names.text()), body: body + "\n", markdown }
 }
 
 /// What the text is, the text, and if it is Markdown.
-fn body(client: &Client<'_>, content: &Value, macros: &Macros) -> (String, String, bool) {
-    match markdown(client, content, &|_| None, macros) {
+fn body(client: &Client<'_>, content: &Value, macros: &Macros, names: &Names<'_>) -> (String, String, bool) {
+    match markdown(client, content, &|_| None, macros, &|key| names.name(key)) {
         Ok(markdown) => (save::format(&markdown), markdown.text, true),
         Err(e) => (format!("Confluence storage format; not converted: {e}"), stored(content).to_owned(), false),
     }
 }
 
-pub fn comments_text(client: &Client<'_>, page: &Value, comments: &[Value], macros: &Macros) -> Long {
+pub fn comments_text(
+    client: &Client<'_>,
+    page: &Value,
+    comments: &[Value],
+    macros: &Macros,
+    names: &Names<'_>,
+) -> Long {
     let rule = if comments.is_empty() { "" } else { ", every line of a body starts with >" };
-    let mut out = format!("Comments: {}{rule}\n", comments.len());
+    let mut out = String::new();
     for comment in comments {
-        let (format, body, _) = body(client, comment, macros);
+        let (format, body, _) = body(client, comment, macros, names);
         let (id, hash) = (text(&comment["id"]), crate::body_hash(stored(comment)));
         out += &format!("\n[{id}] {}, body hash {hash} ({format})\n{}\n", origin(comment), quote(&body));
     }
-    Long { what: "list of comments", head: page_line(client, page), body: out, markdown: true }
+    let body = format!("Comments: {}{rule}\n{}{out}", comments.len(), names.text());
+    Long { what: "list of comments", head: page_line(client, page), body, markdown: true }
 }
 
 /// Who made the comment, when, and on what.
@@ -323,17 +390,36 @@ fn comment_link(client: &Client<'_>, page: &str, id: &str) -> Url {
 }
 
 /// Writes the body to `file` and says what `show_text` says of the rest.
-pub fn save(client: &Client<'_>, page: &Value, file: &Path, macros: &Macros) -> Result<String, Failure> {
-    Ok(head(client, page) + &save_body(client, page, &text(&page["id"]), file, macros)?)
+pub fn save(
+    client: &Client<'_>,
+    page: &Value,
+    file: &Path,
+    macros: &Macros,
+    names: &Names<'_>,
+) -> Result<String, Failure> {
+    Ok(head(client, page) + &save_body(client, page, &text(&page["id"]), file, macros, names)?)
 }
 
-pub fn save_comment(client: &Client<'_>, comment: &Value, file: &Path, macros: &Macros) -> Result<String, Failure> {
+pub fn save_comment(
+    client: &Client<'_>,
+    comment: &Value,
+    file: &Path,
+    macros: &Macros,
+    names: &Names<'_>,
+) -> Result<String, Failure> {
     let page = text(&comment["container"]["id"]);
-    Ok(comment_head(client, comment) + &save_body(client, comment, &page, file, macros)?)
+    Ok(comment_head(client, comment) + &save_body(client, comment, &page, file, macros, names)?)
 }
 
 /// The images of `content` are attached to the page `id`.
-fn save_body(client: &Client<'_>, content: &Value, id: &str, file: &Path, macros: &Macros) -> Result<String, Failure> {
+fn save_body(
+    client: &Client<'_>,
+    content: &Value,
+    id: &str,
+    file: &Path,
+    macros: &Macros,
+    names: &Names<'_>,
+) -> Result<String, Failure> {
     let download = |name: &str| {
         // The server answers a request for an attachment that is not there as if the token were wrong.
         if !is_attached(client, id, name)? {
@@ -341,9 +427,10 @@ fn save_body(client: &Client<'_>, content: &Value, id: &str, file: &Path, macros
         }
         client.download(&attachment_file(client, id, name))
     };
-    let convert = Box::new(|image: Files<'_>| markdown(client, content, image, macros));
+    let convert = Box::new(|image: Files<'_>| markdown(client, content, image, macros, &|key| names.name(key)));
     let body = Text { what: "Body".to_owned(), file: file.to_owned(), convert };
-    save::save(file.parent().unwrap_or(Path::new("")), &[body], download)
+    let saved = save::save(file.parent().unwrap_or(Path::new("")), &[body], download)?;
+    Ok(names.text() + &saved)
 }
 
 /// Where the file of an attachment is.
@@ -358,14 +445,20 @@ fn stored(content: &Value) -> &str {
     content["body"]["storage"]["value"].as_str().unwrap_or("")
 }
 
-fn markdown(client: &Client<'_>, content: &Value, image: Files<'_>, macros: &Macros) -> Result<Converted, String> {
+fn markdown(
+    client: &Client<'_>,
+    content: &Value,
+    image: Files<'_>,
+    macros: &Macros,
+    users: Users<'_>,
+) -> Result<Converted, String> {
     storage_to_markdown(
         stored(content),
         client.base,
         content["space"]["key"].as_str().unwrap_or(""),
         image,
         macros,
-        &|_| None,
+        users,
         &theme::MARKUP,
     )
 }
@@ -542,7 +635,7 @@ pub fn old_comment(client: &Client<'_>, page: &Page, id: &str, macros: &Macros) 
 
 /// What Markdown cannot hold of the body.
 fn loss(client: &Client<'_>, content: &Value, macros: &Macros) -> Option<String> {
-    match markdown(client, content, &|_| None, macros) {
+    match markdown(client, content, &|_| None, macros, &|_| None) {
         Ok(markdown) => (!markdown.lost.is_empty()).then(|| markdown.lost.to_string()),
         Err(e) => Some(format!("all of it, as it is not converted: {e}")),
     }

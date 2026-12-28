@@ -1070,6 +1070,110 @@ fn a_macro_that_the_config_names_is_shown_as_its_code_block() {
     }
 }
 
+/// A link to the user with this key, as Confluence stores it.
+fn mention(key: &str) -> String {
+    format!("<ac:link><ri:user ri:userkey=\"{key}\" /></ac:link>")
+}
+
+fn known_user(name: &str, shown: &str, key: &str) -> Value {
+    json!({"type": "known", "username": name, "userKey": key, "displayName": shown})
+}
+
+/// The page 123 of the user `k1`, with these mentions in its body.
+fn mentioning(keys: &[&str]) -> Value {
+    let mut page = page("123");
+    page["version"]["by"] = known_user("kim", "Kim", "k1");
+    page["body"]["storage"]["value"] =
+        json!(format!("<p>{}</p>", keys.iter().map(|key| mention(key)).collect::<Vec<_>>().join(" ")));
+    page
+}
+
+/// The users that the server was asked for.
+fn asked_users(server: &Server) -> Vec<String> {
+    let lines = server.lines();
+    lines.iter().filter_map(|line| line.strip_prefix("GET /rest/api/user?")).map(str::to_owned).collect()
+}
+
+#[test]
+fn the_mentioned_users_of_a_page_are_named() {
+    let server = Server::start(|path, _| match path {
+        "/rest/api/user?key=k2" => ok(known_user("lee", "Lee\nMin", "k2")),
+        path if path.starts_with("/rest/api/user?") => status(404, json!({"message": "No user found with key"})),
+        // Somebody who left has only a key, and the one who changed the page last is known.
+        _ => ok(mentioning(&["k2", "k9", "k1", "k2", "k9"])),
+    });
+    let out = run("mentions", &lab(&server), &["read", "page", "show", "123"]);
+    done(&out);
+    assert_eq!(asked_users(&server), ["key=k2", "key=k9"]);
+    let body = "[~lee] [~userkey:k9] [~kim] [~lee] [~userkey:k9]";
+    let end = format!("\nMentioned: Kim (kim), Lee Min (lee)\n\nBody (Markdown):\n{body}\n");
+    assert!(out.stdout.ends_with(&end), "{}", out.stdout);
+
+    done(&run("mentions", &lab(&server), &["read", "page", "show", "123", "--json"]));
+    assert_eq!(asked_users(&server).len(), 2);
+}
+
+/// Who may read a page may not always look at the users.
+#[test]
+fn a_page_is_shown_without_the_names_that_the_server_does_not_give() {
+    for (reply, reason) in [
+        (status(403, json!({"message": "User not permitted\nto view"})), "answered 403: User not permitted to view"),
+        (status(0, Value::Null), "cannot reach server lab"),
+        (ok(json!({"message": "Blocked"})), "has no \"username\""),
+    ] {
+        let (code, headers, body) = (reply.status, reply.headers, reply.body);
+        let server = Server::start(move |path, _| {
+            if path.starts_with("/rest/api/user?") {
+                return Reply { status: code, headers: headers.clone(), body: body.clone() };
+            }
+            ok(mentioning(&["k2", "k1", "k3"]))
+        });
+        let out = run("no-names", &lab(&server), &["read", "page", "show", "123"]);
+        done(&out);
+        assert_eq!(asked_users(&server), ["key=k2"]);
+        let (head, body) = out.stdout.split_once("\n\nBody (Markdown):\n").expect("body");
+        assert_eq!(body, "[~userkey:k2] [~kim] [~userkey:k3]\n");
+        let lines: Vec<_> = head.lines().rev().take(2).collect();
+        assert_eq!(lines[1], "Mentioned: Kim (kim)");
+        assert!(lines[0].starts_with("Mentioned by key, as the server gave no names: "), "{}", lines[0]);
+        assert!(lines[0].contains(reason), "{}", lines[0]);
+    }
+}
+
+#[test]
+fn the_mentioned_users_of_comments_are_asked_for_once() {
+    let comments = || {
+        let mut all = page_comments();
+        for (comment, keys) in all.iter_mut().zip([&["k2", "k5"][..], &["k5", "k1"], &["k2"]]) {
+            comment["history"]["createdBy"] = known_user("kim", "Kim", "k1");
+            comment["body"]["storage"]["value"] = json!(keys.iter().map(|key| mention(key)).collect::<String>());
+        }
+        all
+    };
+    let server = Server::start(move |path, _| match path {
+        "/rest/api/user?key=k2" => ok(known_user("lee", "Lee", "k2")),
+        "/rest/api/user?key=k5" => ok(known_user("park", "Park", "k5")),
+        path if path.contains("/child/") => ok(json!({"results": comments(), "_links": {}})),
+        path if path.contains("/778") => ok(comments()[0].clone()),
+        _ => ok(page("123")),
+    });
+    let out = run("mentions-in-comments", &lab(&server), &["read", "page", "comments", "123"]);
+    done(&out);
+    assert_eq!(asked_users(&server), ["key=k2", "key=k5"]);
+    let line = "\nMentioned: Kim (kim), Lee (lee), Park (park)\n\n[778] ";
+    assert!(
+        out.stdout.contains(&format!("\n\nComments: 3, every line of a body starts with >{line}")),
+        "{}",
+        out.stdout
+    );
+    assert!(out.stdout.contains("(Markdown)\n> [~park][~kim]\n"), "{}", out.stdout);
+
+    let out = run("mentions-in-comments", &lab(&server), &["read", "page", "comment", "123", "778"]);
+    done(&out);
+    let end = "\nMentioned: Lee (lee), Park (park)\n\nBody (Markdown):\n[~lee][~park]\n";
+    assert!(out.stdout.ends_with(end), "{}", out.stdout);
+}
+
 /// Three sections of 15,000 characters: one for each part.
 fn long_page() -> Value {
     let section = |title: &str| format!("<h1>{title}</h1><p>{}</p><p>end of {title}</p>", "가".repeat(15_000));

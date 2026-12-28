@@ -79,6 +79,23 @@ fn save(name: &str, server: &Server, file: &str) -> Out {
 }
 
 #[test]
+fn a_saved_page_names_the_users_that_it_mentions() {
+    let home = clean("mentions");
+    let link = |key: &str| format!("<ac:link><ri:user ri:userkey=\"{key}\" /></ac:link>");
+    let server = page_with(&format!("<p>{} {}</p>{}", link("k2"), link("k9"), image("a.png")), |path| match path {
+        "/rest/api/user?key=k2" => Some(ok(json!({"type": "known", "username": "lee", "displayName": "Lee"}))),
+        _ => None,
+    });
+    let out = save("mentions", &server, "notes.md");
+    done(&out);
+    assert!(out.stdout.contains("\nMentioned: Lee (lee)\n\nBody (Markdown): saved to notes.md\n"), "{}", out.stdout);
+    let saved = fs::read_to_string(home.join("notes.md")).expect("Markdown");
+    assert_eq!(saved, "[~lee] [~userkey:k9]\n\n![그림](a.png)\n");
+    let asked = server.lines().into_iter().filter(|line| line.contains("/rest/api/user?")).count();
+    assert_eq!(asked, 2);
+}
+
+#[test]
 fn a_page_is_saved_with_its_images() {
     let home = clean("page");
     let body = [image("구조 도.svg"), image("a.png"), image("구조 도.svg"), "<h1>End</h1><hr />".to_owned()].concat();
