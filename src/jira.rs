@@ -59,7 +59,7 @@ pub fn search_text(client: &Client<'_>, found: &Value, limit: u32) -> String {
 }
 
 pub fn show(client: &Client<'_>, key: &str) -> Result<Value, Failure> {
-    client.get(&["rest", "api", "2", "issue", key], &[("expand", "names,schema")], "key")
+    client.get(&["rest", "api", "2", "issue", key], &[("expand", "names,schema,transitions")], "key")
 }
 
 /// Shown elsewhere in the text, or of no use in it.
@@ -84,7 +84,7 @@ const INTERNAL: [&str; 2] = [
     "com.pyxis.greenhopper.jira:gh-lexo-rank",
 ];
 /// The kind of a custom field with several lines of text.
-const TEXT: &str = "com.atlassian.jira.plugin.system.customfieldtypes:textarea";
+pub const TEXT: &str = "com.atlassian.jira.plugin.system.customfieldtypes:textarea";
 const FIRST: [&str; 11] = [
     "issuetype",
     "status",
@@ -148,7 +148,7 @@ pub fn new_fields_text(client: &Client<'_>, project: &str, kind: &str, found: &V
 }
 
 /// The values that a field allows. `None` if it does not say.
-fn values(allowed: &Value) -> Option<String> {
+pub fn values(allowed: &Value) -> Option<String> {
     let all = allowed.as_array().filter(|all| !all.is_empty())?;
     let shown = all.iter().take(MOST_VALUES).map(|value| {
         let shown = plain(value).unwrap_or_default();
@@ -159,7 +159,7 @@ fn values(allowed: &Value) -> Option<String> {
     Some(if more == 0 { shown } else { format!("{shown}, and {more} more in --json") })
 }
 
-fn text(value: &Value) -> String {
+pub fn text(value: &Value) -> String {
     one_line(value.as_str().unwrap_or_default())
 }
 
@@ -172,7 +172,7 @@ pub fn one_line(text: &str) -> String {
 const LINE_ENDS: [char; 2] = ['\u{2028}', '\u{2029}'];
 
 /// `plain`, or a dash if there is nothing.
-fn or_dash(value: &Value) -> String {
+pub fn or_dash(value: &Value) -> String {
     plain(value).unwrap_or_else(|| "-".to_owned())
 }
 
@@ -230,6 +230,7 @@ fn fields_text<'a>(issue: &'a Value, only: &[String]) -> (String, Vec<(&'a str, 
         })
         .collect();
     names.sort_unstable();
+    let reachable = reachable(&issue["transitions"]);
     let mut bodies: Vec<_> = wiki(&fields["description"]).map(|wiki| ("Description", wiki)).into_iter().collect();
     for (_, name, id) in names {
         let is_wiki = id == "environment" || issue["schema"][id]["custom"] == TEXT;
@@ -240,8 +241,21 @@ fn fields_text<'a>(issue: &'a Value, only: &[String]) -> (String, Vec<(&'a str, 
         } else if !only.is_empty() {
             out += &format!("{name}: -\n");
         }
+        if let Some(reachable) = reachable.as_ref().filter(|_| id == "status") {
+            out += &format!("Can go to: {reachable}\n");
+        }
     }
     (out, bodies)
+}
+
+/// The statuses that `transitions` go to, each with the name of the transition if that is another one. `None` if there are
+/// none.
+pub fn reachable(transitions: &Value) -> Option<String> {
+    let all = transitions.as_array()?.iter().map(|transition| {
+        let (name, status) = (text(&transition["name"]), text(&transition["to"]["name"]));
+        if name.eq_ignore_ascii_case(&status) { status } else { format!("{status} ({name})") }
+    });
+    Some(all.collect::<Vec<_>>().join(", ")).filter(|all| !all.is_empty())
 }
 
 fn comments(issue: &Value) -> (&[Value], u64) {
@@ -427,11 +441,16 @@ pub fn comment(base: &Url, key: &str, body: &str) -> Request {
     Request::post(below(&issue_url(base, key), &["comment"]), json!({"body": body}))
 }
 
+/// What a message calls the issue.
+pub fn name(issue: &Value) -> String {
+    format!("issue {} {}", text(&issue["key"]), text(&issue["fields"]["summary"]))
+}
+
 /// The issue, and its description as it is, for a change of it.
 pub fn old_issue(client: &Client<'_>, key: &str) -> Result<(Value, Old), Failure> {
     let issue = show(client, key)?;
     let old = Old {
-        name: format!("issue {key} {}", text(&issue["fields"]["summary"])),
+        name: name(&issue),
         url: client.url(&["browse", key]),
         body: description(&issue).to_owned(),
         format: change::WIKI,
@@ -545,7 +564,7 @@ fn wiki(value: &Value) -> Option<&str> {
 }
 
 /// A field value as one would read it, in one line. `None` if the field is empty.
-fn plain(value: &Value) -> Option<String> {
+pub fn plain(value: &Value) -> Option<String> {
     let shown = match value {
         Value::Null => None,
         Value::String(text) if text.starts_with(SPRINT) => Some(sprint(text).unwrap_or_else(|| text.clone())),

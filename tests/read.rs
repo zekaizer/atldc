@@ -119,16 +119,20 @@ fn an_empty_search_says_so() {
 
 #[test]
 fn issue_show_prints_fields_description_and_comments() {
-    let server = Server::start(|_, _| ok(issue()));
+    let mut found = issue();
+    found["transitions"] = json!([{"id": "21", "name": "in progress", "to": {"name": "In Progress"}},
+                                  {"id": "31", "name": "Close issue", "to": {"name": "Done"}}]);
+    let server = Server::start(move |_, _| ok(found.clone()));
     let out = run("issue-show", &lab(&server), &["read", "issue", "show", "PROJ-1"]);
     done(&out);
-    assert_eq!(server.lines(), ["GET /rest/api/2/issue/PROJ-1?expand=names%2Cschema"]);
+    assert_eq!(server.lines(), ["GET /rest/api/2/issue/PROJ-1?expand=names%2Cschema%2Ctransitions"]);
     let expected = format!(
         "PROJ-1 Login fails
 {}/browse/PROJ-1 (server lab)
 
 Body hash: ab261b6891894d15
 Status: Open
+Can go to: In Progress, Done (Close issue)
 Assignee: Kim (kim)
 Labels: a, b
 Epic Link: PROJ-9
@@ -193,7 +197,7 @@ fn an_issue_url_gives_its_key() {
         done(&run("issue-url", &lab(&server), &["read", "issue", "show", &format!("{}{path}", server.url)]));
         assert_eq!(
             server.lines().last().expect("request"),
-            "GET /rest/api/2/issue/PROJ-1?expand=names%2Cschema",
+            "GET /rest/api/2/issue/PROJ-1?expand=names%2Cschema%2Ctransitions",
             "{path}"
         );
     }

@@ -150,6 +150,18 @@ This saves the description of an issue, and each comment to a file of its own be
 atldc read issue show PROJ-1 --save PROJ-1.md --with-comments
 ```
 
+`read issue show` names the statuses that an issue can go to. A field is given by its name and value as they stand there:
+
+```bash
+atldc write issue transition PROJ-1 --to Done --set "Resolution=Fixed"
+```
+
+```bash
+atldc write issue edit PROJ-1 --set "Assignee=kim" --set "Due Date=" --add "Labels=backend"
+```
+
+`FIELD=` empties a field. If a value is wrong, atldc names those that the field takes.
+
 A project can need fields that `issue create` has no option for. This lists them, and `--fields-file` takes
 their values as a JSON object:
 

@@ -75,19 +75,27 @@ pub struct Request {
     /// Null for a DELETE, which has none.
     #[serde(skip_serializing_if = "Value::is_null")]
     pub body: Value,
+    /// Says if an answer, which is null if it is empty, names what was changed.
+    #[serde(skip)]
+    names: fn(&Value) -> bool,
 }
 
 impl Request {
     pub fn post(url: Url, body: Value) -> Self {
-        Self { method: Method::Post, url, body }
+        Self { method: Method::Post, url, body, names: has_id }
+    }
+
+    /// A POST that makes nothing with an id, so that `is_done` has to know its answer.
+    pub fn act(url: Url, body: Value, is_done: fn(&Value) -> bool) -> Self {
+        Self { names: is_done, ..Self::post(url, body) }
     }
 
     pub fn put(url: Url, body: Value) -> Self {
-        Self { method: Method::Put, url, body }
+        Self { method: Method::Put, url, body, names: |made| made.is_null() || has_id(made) }
     }
 
     pub fn delete(url: Url) -> Self {
-        Self { method: Method::Delete, url, body: Value::Null }
+        Self { method: Method::Delete, url, body: Value::Null, names: Value::is_null }
     }
 }
 
@@ -135,11 +143,16 @@ impl<'a> Client<'a> {
 
     /// The answer of the API, which always has `name`.
     pub fn get(&self, path: &[&str], query: &[(&str, &str)], name: &str) -> Result<Value, Failure> {
+        self.named(self.any(path, query)?, name)
+    }
+
+    /// As `get`, for an answer that is a list and has no names.
+    pub fn any(&self, path: &[&str], query: &[(&str, &str)]) -> Result<Value, Failure> {
         let mut url = self.url(path);
         if !query.is_empty() {
             url.query_pairs_mut().extend_pairs(query);
         }
-        self.named(self.ask(|| self.fetch(&url))?, name)
+        self.ask(|| self.fetch(&url))
     }
 
     /// All of a list that the server gives in parts, each with some of it in `name`.
@@ -250,9 +263,9 @@ impl<'a> Client<'a> {
             self.signed(request.content_type("application/json")).send(body.as_bytes())
         };
         match request.method {
-            Method::Post => self.change(|| with_body(self.agent.post(url)), has_id),
-            Method::Put => self.change(|| with_body(self.agent.put(url)), |made| made.is_null() || has_id(made)),
-            Method::Delete => self.change(|| self.signed(self.agent.delete(url)).call(), Value::is_null),
+            Method::Post => self.change(|| with_body(self.agent.post(url)), request.names),
+            Method::Put => self.change(|| with_body(self.agent.put(url)), request.names),
+            Method::Delete => self.change(|| self.signed(self.agent.delete(url)).call(), request.names),
         }
     }
 
@@ -296,7 +309,9 @@ impl<'a> Client<'a> {
         let status = response.status().as_u16();
         // A 5xx can come from a proxy that did not wait for the server, or from a step after the change.
         let unsure = matches!(status, 200..300 | 500..);
-        let made = if status == 204 { Ok(Value::Null) } else { self.answer(response) };
+        // Jira answers 201 without a body for a new link.
+        let is_empty = status == 204 || status == 201 && header(&response, "Content-Length").as_deref() == Some("0");
+        let made = if is_empty { Ok(Value::Null) } else { self.answer(response) };
         let made = made.map_err(|failure| Failure { unsure, ..failure })?;
         if !names(&made) {
             let message = format!("the answer of server {} does not name what was changed", self.server);

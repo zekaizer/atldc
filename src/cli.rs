@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
 
+use crate::fields::Entry;
 use crate::parts::Part;
 use crate::servers::{Call, Product};
 
@@ -41,6 +42,10 @@ Commands:
   atldc <preview|write> issue update <ISSUE> --body-file <FILE> --body-hash <HASH> [--allow-loss]
                                      Replace the description
   atldc <preview|write> issue update-comment <ISSUE> <COMMENT> --body-file <FILE> --body-hash <HASH> [--allow-loss]
+  atldc <preview|write> issue transition <ISSUE> --to <STATUS> [--set <FIELD=VALUE>]...
+                                     Move it to another status. issue show lists those that it can go to
+  atldc <preview|write> issue edit <ISSUE> [--set <FIELD=VALUE>]... [--add <FIELD=VALUE>]... [--remove <FIELD=VALUE>]...
+                                     Change fields other than the description: title, assignee, labels, versions, ...
   atldc <preview|write> issue delete <ISSUE> --body-hash <HASH>
                                      With its comments and attachments, for good
   atldc <preview|write> issue delete-comment <ISSUE> <COMMENT> --body-hash <HASH>
@@ -85,6 +90,10 @@ Options:
                        server has another hash by now, nothing is changed
   --allow-loss         Replace a body although it has something that Markdown cannot hold, which is then gone. Without
                        this it is refused, with a list of what that is
+  --set <FIELD=VALUE>  Give a field this value, both as issue show prints them: \"Priority=High\", \"Labels=a, b\". A user is
+                       given by the user name, or as currentUser(). \"Assignee=\" empties the field
+  --add <FIELD=VALUE>, --remove <FIELD=VALUE>
+                       Add a value to a field that can have several, such as labels, or remove it. The others stay
   --fields-file <FILE.json>
                        More fields of the new issue, by id, as a JSON object in the form of the REST API:
                        {\"customfield_10001\": {\"value\": \"Core\"}, \"labels\": [\"a\"]}
@@ -306,6 +315,28 @@ pub enum ChangeIssue {
         #[command(flatten)]
         common: Common,
     },
+    /// Move an issue to another status
+    Transition {
+        /// Issue key or URL
+        issue: String,
+        /// The new status, or the name of the transition
+        #[arg(long, value_name = "STATUS")]
+        to: String,
+        /// Give a field, by name or id, this value on the way
+        #[arg(long, value_name = "FIELD=VALUE")]
+        set: Vec<Entry>,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Change fields other than the description
+    Edit {
+        /// Issue key or URL
+        issue: String,
+        #[command(flatten)]
+        entries: Entries,
+        #[command(flatten)]
+        common: Common,
+    },
     /// Delete an issue with its comments and attachments, for good
     Delete {
         /// Issue key or URL
@@ -336,6 +367,20 @@ pub enum ChangeIssue {
         #[command(flatten)]
         common: Common,
     },
+}
+
+#[derive(Args)]
+#[group(required = true, multiple = true)]
+pub struct Entries {
+    /// Give a field, by name or id, this value; without anything after the = the field gets empty
+    #[arg(long, value_name = "FIELD=VALUE")]
+    pub set: Vec<Entry>,
+    /// Add a value to a field that can have several
+    #[arg(long, value_name = "FIELD=VALUE")]
+    pub add: Vec<Entry>,
+    /// Remove a value from a field that can have several
+    #[arg(long, value_name = "FIELD=VALUE")]
+    pub remove: Vec<Entry>,
 }
 
 #[derive(Args)]
@@ -515,6 +560,8 @@ impl Change {
             Change::Issue(
                 ChangeIssue::Comment { issue, common, .. }
                 | ChangeIssue::Update { issue, common, .. }
+                | ChangeIssue::Transition { issue, common, .. }
+                | ChangeIssue::Edit { issue, common, .. }
                 | ChangeIssue::UpdateComment { issue, common, .. },
             ) => (false, (Product::Jira, Some(issue), common)),
             Change::Issue(
@@ -557,7 +604,7 @@ mod tests {
     fn help_lists_every_command_with_its_options() {
         let mut all = Vec::new();
         leaves(&Cli::command(), "atldc", &mut all);
-        assert_eq!(all.len(), 38);
+        assert_eq!(all.len(), 42);
         for (path, command) in all {
             let shown = path
                 .replace("atldc preview ", "atldc <preview|write> ")

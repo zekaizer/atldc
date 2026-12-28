@@ -1,0 +1,82 @@
+# 15. Changing what is not a text
+
+Date: 2026-12-28
+
+## Status
+
+Accepted. Adds commands to those of ADR 2 and ADR 11.
+
+## Context
+
+atldc could write texts and nothing else. To move an issue on, assign it or link it, or to rename a page, an agent had
+to call the REST API by itself, past the permission grades.
+
+What people do most was counted on the public servers of the Apache Software Foundation on 2026-12-28, without the
+changes that bots made. In 480 issues with a change in the last eight days, people changed these in the last three
+months:
+
+| What | Changes | Part of the issues |
+|---|---|---|
+| Links to other issues | 355 | 32 % |
+| Status | 326 | 47 % |
+| Description | 222 | 25 % |
+| Assignee | 199 | 37 % |
+| Resolution | 188 | 39 % |
+| Fix version | 149 | 28 % |
+| Title | 43 | 6 % |
+| Affected version | 39 | 8 % |
+| Labels | 29 | 6 % |
+| Attachments | 28 | 2 % |
+
+Of the 400 pages that were changed last, 144 have labels and 132 have attachments.
+
+Two shapes were compared on 2026-12-28 by giving claude-haiku-5-5 the help text and one of 20 tasks per call, five times
+each. An answer that says the same with the issues of a link the other way round counts as correct:
+
+| Shape | Correct |
+|---|---|
+| A command for each: `issue transition`, `issue edit`, `page rename`, `page move`, `page label` | 90 of 100 |
+| All of them as options of `issue update` and `page update` | 92 of 100 |
+
+In both, all five calls that were to empty a field left out the `=` of `--set Assignee=`.
+
+Measured with Jira 9.12 and Confluence 7.19 and 9.2:
+
+- A status is no field. It changes by a transition, and which ones there are depends on the present status.
+- Confluence moves no page to another space by REST, and answers an attempt with a 500 that gives no reason. The same
+  goes for a page that is to be below itself.
+- Confluence keeps the body of a page if a change of the title or parent has none.
+- Confluence makes two labels of one with a space, and makes capitals small.
+
+## Decision
+
+1. **Each kind of change is a command of its own.** `update` stays what replaces a text. A command that takes both the
+   status and the description would need several requests, and could fail after the first.
+2. **`issue edit` changes fields**: `--set FIELD=VALUE`, and `--add` and `--remove` for one value of a field with
+   several. The field is given by the name or id that `read` shows, and the value as `read` shows it. atldc
+   gives it the form that the REST API wants. `FIELD=` empties a field, and a call without the `=` is refused.
+3. **`issue transition --to` takes the name of the new status**, or of the transition. `read issue show` lists what is
+   possible.
+4. **`issue link` and `issue unlink` read as a sentence**: `PROJ-1 "is blocked by" PROJ-2`.
+5. **A value that the server does not know is refused with those that it has**: fields, options, statuses, relations and
+   users. There are no commands that only list them.
+6. **`page rename`, `page move` and `page label`** change the title, the parent and the labels, and never the body.
+   They need no hash, as no text is lost.
+7. **`issue attach` and `page attach` send files as they are.** A page has one file of each name, so another one is
+   refused without `--new-version`, which keeps the old one as an earlier version. An issue can have several.
+8. **`preview` asks the server** and shows each change as `old -> new`.
+9. **None of this needs `allow_delete`.** Every one of these changes can be taken back by the same command.
+
+## Consequences
+
+- An agent needs one call for each kind of change, so closing an issue with a comment takes two.
+- Nothing protects a field that somebody else has changed since it was read, other than a text. Jira keeps the old value
+  in the history of the issue, which `read issue history` shows.
+- Fields of apps that want a form of their own cannot be set. atldc says so.
+
+## Alternatives rejected
+
+- **The JSON of the REST API for fields.** An agent would have to know if a field wants `{"name": …}`, `{"value": …}`
+  or a plain text. For `issue create`, `--fields-file` has it.
+- **An option for each field, such as `--assignee`.** Every Jira has its own fields.
+- **A command that lists users.** Who is asked for by a part of the name comes with the refusal.

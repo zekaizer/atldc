@@ -12,7 +12,7 @@ use crate::cli::{Change, ChangeIssue, ChangePage, Replace};
 use crate::http::{Client, Failure, Method, Request};
 use crate::parts::Output;
 use crate::servers::Selected;
-use crate::{confluence, jira, mermaid, theme};
+use crate::{confluence, fields, jira, mermaid, theme};
 
 /// A body on the server that a command replaces, or deletes with all that has it.
 pub struct Old {
@@ -37,6 +37,16 @@ impl Old {
         let name = &self.name;
         Err(Failure::refused(format!("the body of {name} does not have the hash {hash}; {UNCHANGED}; read it again")))
     }
+}
+
+/// Changes that have no text, one for each request.
+pub struct Steps {
+    /// `issue PROJ-1 Login fails`, for example.
+    pub name: String,
+    /// What a browser shows it at.
+    pub url: Url,
+    /// What the request changes, with a line for each `NAME: old -> new`.
+    pub steps: Vec<(String, Request)>,
 }
 
 pub struct Attachment {
@@ -162,6 +172,14 @@ pub fn run<'a>(
             let body = read(&replace.body.body_file, to_wiki)?;
             let old = jira::old_comment(connected()?, &key, comment)?;
             replace_text(&key, &old, replace, &jira::update_comment(base, &key, comment, &body.text), &body)
+        }
+        Change::Issue(ChangeIssue::Transition { issue, to, set, .. }) => {
+            let key = jira::key(issue)?;
+            printer.steps(&fields::transition(connected()?, &key, to, set)?)
+        }
+        Change::Issue(ChangeIssue::Edit { issue, entries, .. }) => {
+            let key = jira::key(issue)?;
+            printer.steps(&fields::edit(connected()?, &key, entries)?)
         }
         Change::Issue(ChangeIssue::Delete { issue, body_hash, .. }) => {
             let key = jira::key(issue)?;
@@ -408,6 +426,41 @@ struct Printer<'a> {
 }
 
 impl Printer<'_> {
+    /// Makes the changes in their order.
+    fn steps(&self, changes: &Steps) -> Result<Output, Failure> {
+        let Steps { name, url, steps } = changes;
+        let Selected { name: server, base, .. } = self.server;
+        let line = |step: &(String, Request)| step.0.trim_end().replace('\n', ", ");
+        let mut answers = Vec::new();
+        for (index, (_, request)) in steps.iter().enumerate() {
+            let Some(client) = self.client else { break };
+            let answer = client.send(request).map_err(|failure| {
+                let made: Vec<_> = steps[..index].iter().map(line).collect();
+                let left: Vec<_> = steps[index + usize::from(failure.unsure)..].iter().map(line).collect();
+                let unsure = format!("this may have been changed all the same: {}", line(&steps[index]));
+                [("changed", made), ("not changed", left)]
+                    .into_iter()
+                    .filter(|(_, lines)| !lines.is_empty())
+                    .fold(failure.if_unsure(&unsure), |failure, (what, lines)| {
+                        failure.and(&format!("{what}: {}", lines.join(", ")))
+                    })
+            })?;
+            answers.push(answer);
+        }
+        let lines: String = steps.iter().map(|(lines, _)| lines.as_str()).collect();
+        let requests: Vec<_> = steps.iter().map(|(_, request)| request).collect();
+        let text = match (self.client, self.json) {
+            (None, true) => crate::json_line(&json!({"server": server, "requests": requests})),
+            (None, false) => format!("{}\n\nChange of {name}\n{lines}", preview("changed", server, base)),
+            (Some(_), true) => {
+                let changed: Vec<_> = lines.lines().collect();
+                crate::json_line(&json!({"server": server, "changed": changed, "responses": answers}))
+            }
+            (Some(_), false) => format!("Changed {name}\n{url} (server {server})\n{lines}"),
+        };
+        Ok(Output { text, note: None })
+    }
+
     /// Deletes what has the body `old` and is at `url`, if that is what the caller has read. `effect` says what else that
     /// means, and `contents` gives what stays if images can stay.
     fn delete(

@@ -1,6 +1,7 @@
 mod change;
 mod cli;
 mod confluence;
+mod fields;
 mod http;
 mod jira;
 mod mermaid;
