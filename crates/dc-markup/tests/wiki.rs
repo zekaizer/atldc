@@ -38,14 +38,16 @@ fn every_form_has_its_wiki_markup() {
 
 #[test]
 fn a_checkbox_that_is_not_lost_comes_back() {
-    for (markdown, back) in [
-        ("- [ ] a\n- [x] b", "- [ ] a\n- [x] b"),
-        ("- a\n- [ ] b\n- [x] c\n- d", "- a\n\n* [ ] b\n* [x] c\n\n- d"),
-        ("- a\n  - [ ] b\n- [x] **c**\n  - d", "- a\n  - [ ] b\n\n* [x] **c**\n  - d"),
-        ("> - [ ] a\n> - b", "> - [ ] a\n>\n> * b"),
+    let mixed = "list with checkboxes and other items";
+    for (markdown, back, lost) in [
+        ("- [ ] a\n- [x] b", "- [ ] a\n- [x] b", ""),
+        ("- a\n\n* [ ] b", "- a\n\n* [ ] b", ""),
+        ("- a\n- [ ] b\n- [x] c\n- d", "- a\n\n* [ ] b\n* [x] c\n\n- d", mixed),
+        ("- a\n  - [ ] b\n- [x] **c**\n  - d", "- a\n  - [ ] b\n\n* [x] **c**\n  - d", mixed),
+        ("> - [ ] a\n> - b", "> - [ ] a\n>\n> * b", mixed),
     ] {
         let wiki = markdown_to_wiki(markdown, &|_| None, &|_| None).expect("wiki markup");
-        assert_eq!(wiki.lost.to_string(), "", "{markdown}");
+        assert_eq!(wiki.lost.to_string(), lost, "{markdown}");
         assert_eq!(wiki_to_markdown(&wiki.text, &[], &|_| None).text, back, "{}", wiki.text);
     }
     // A sign without a text is no checkbox, so its list has none.

@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{ErrorKind, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use dc_markup::{Converted, File, Files, has_image_ending, is_image};
 
@@ -13,68 +13,121 @@ use crate::http::Failure;
 /// Refuses what `save` could not write, before a request. Only a new file that ends in .md is made: users allow
 /// `atldc read` without a look at each call, so it must neither change a file nor make one that a program runs.
 pub fn check(file: &Path) -> Result<(), Failure> {
-    let is_markdown = file.extension().is_some_and(|extension| extension == "md");
-    if !is_markdown || file.as_os_str().as_encoded_bytes().ends_with(b"/") {
-        let message = format!("cannot save to {}; give the name of a Markdown file, such as page.md", file.display());
-        return Err(Failure::refused(message));
+    check_new(file, |ending| ending == "md", "give the name of a Markdown file, such as page.md")
+}
+
+/// Endings of files that no program runs or takes for its settings.
+const HARMLESS: [&str; 16] =
+    ["txt", "md", "log", "csv", "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "zip", "gz", "tar", "7z", "bin"];
+
+/// As `check`, for the file of an attachment. Anyone who can write in the wiki chooses what is in it.
+pub fn check_original(file: &Path) -> Result<(), Failure> {
+    let is_harmless = |ending: &str| {
+        HARMLESS.iter().any(|known| known.eq_ignore_ascii_case(ending)) || has_image_ending(&format!("a.{ending}"))
+    };
+    let advice = format!(
+        "add .bin to the name, as a program could run or load such a file; other endings that are taken are those of \
+         images and .{}",
+        HARMLESS.join(", .")
+    );
+    check_new(file, is_harmless, &advice)
+}
+
+fn check_new(file: &Path, is_taken: impl Fn(&str) -> bool, advice: &str) -> Result<(), Failure> {
+    let has_ending = file.extension().and_then(|ending| ending.to_str()).is_some_and(is_taken);
+    if !has_ending || file.as_os_str().as_encoded_bytes().ends_with(b"/") {
+        return Err(Failure::refused(format!("cannot save to {}; {advice}", file.display())));
     }
     // Also finds a link whose target does not exist.
     if file.symlink_metadata().is_ok() { Err(taken(file)) } else { Ok(()) }
 }
 
-/// Writes the body that `convert` makes to `file`, and says what was written. `what` is the name of the body, `download`
-/// gives an attachment by its name, or `None` if it is too large.
-///
-/// `convert` asks the function that it gets for the file of each image. A failure leaves no file behind.
-pub fn save(
-    what: &str,
+/// Writes what `copy` gives to the function that it gets to the new `file`. A failure leaves no file behind.
+pub fn original(
     file: &Path,
-    download: impl Fn(&str) -> Result<Option<Vec<u8>>, Failure>,
-    convert: impl Fn(Files<'_>) -> Result<Converted, String>,
-) -> Result<String, Failure> {
-    let convert = |image: Files<'_>| {
-        convert(image).map_err(|e| failed(format!("cannot convert the body: {e}; --json has the original")))
-    };
-    let names = RefCell::new(BTreeSet::new());
-    convert(&|name| {
-        names.borrow_mut().insert(name.to_owned());
-        None
-    })?;
-    let (mut images, mut left) = (BTreeMap::new(), Vec::new());
-    for name in names.into_inner() {
-        match image(&name, &download)? {
-            Some(content) => drop(images.insert(name, content)),
-            None => left.push(name.replace(char::is_control, " ")),
-        }
-    }
-    let markdown = convert(&|name| images.get(name).map(|content| File { path: name.to_owned(), content }))?;
-    let format = format(&markdown);
-    images.retain(|name, _| markdown.files.contains(name));
-    let blocks: Vec<_> = markdown.as_code.into_iter().collect();
+    copy: impl FnOnce(&mut dyn FnMut(&[u8]) -> Result<(), Failure>) -> Result<(), Failure>,
+) -> Result<(), Failure> {
+    make_folder(file.parent().unwrap_or(Path::new("")))?;
+    let write = |out: &mut fs::File| copy(&mut |piece| out.write_all(piece).map_err(|e| unwritten(file, &e)));
+    if make(file, write)? { Ok(()) } else { Err(taken(file)) }
+}
 
-    let folder = file.parent().unwrap_or(Path::new(""));
-    let mut all: Vec<_> = images.into_iter().map(|(name, content)| (folder.join(name), content)).collect();
-    let saved: Vec<_> = all.iter().map(|(path, _)| path.display().to_string()).collect();
-    all.push((file.to_owned(), (markdown.text + "\n").into_bytes()));
-    if !folder.as_os_str().is_empty() {
-        fs::create_dir_all(folder).map_err(|e| failed(format!("cannot create {}: {e}", folder.display())))?;
+/// Gives the Markdown of a body. Asks the function that it gets for the file of each image.
+type Convert<'a> = Box<dyn Fn(Files<'_>) -> Result<Converted, String> + 'a>;
+
+/// A body to save.
+pub struct Text<'a> {
+    /// The name of the body.
+    pub what: String,
+    pub file: PathBuf,
+    pub convert: Convert<'a>,
+}
+
+impl Text<'_> {
+    fn markdown(&self, image: Files<'_>) -> Result<Converted, Failure> {
+        (self.convert)(image).map_err(|e| failed(format!("cannot convert the body: {e}; --json has the original")))
     }
+
+    /// The names of the images that the body shows.
+    fn images(&self) -> Result<BTreeSet<String>, Failure> {
+        let names = RefCell::new(BTreeSet::new());
+        self.markdown(&|name| {
+            names.borrow_mut().insert(name.to_owned());
+            None
+        })?;
+        Ok(names.into_inner())
+    }
+}
+
+/// Writes the texts to their files, which are all in `folder`, and says what was written. `download` gives an attachment by
+/// its name, or `None` if it is too large. A failure leaves no file behind.
+pub fn save(
+    folder: &Path,
+    texts: &[Text<'_>],
+    download: impl Fn(&str) -> Result<Option<Vec<u8>>, Failure>,
+) -> Result<String, Failure> {
+    let mut images = BTreeMap::new();
+    let mut shown = Vec::new();
+    for text in texts {
+        let names = text.images()?;
+        for name in &names {
+            if !images.contains_key(name) {
+                images.insert(name.clone(), image(name, &download)?);
+            }
+        }
+        shown.push(names);
+    }
+    let content = |name: &str| images.get(name).and_then(Option::as_deref);
+
+    let (mut out, mut used, mut files) = (String::new(), BTreeSet::new(), Vec::new());
+    for (text, names) in texts.iter().zip(shown) {
+        let markdown = text.markdown(&|name| Some(File { path: name.to_owned(), content: content(name)? }))?;
+        out += &format!("\n{} ({}): saved to {}\n", text.what, format(&markdown), text.file.display());
+        let saved: Vec<_> = markdown.files.iter().map(|name| folder.join(name).display().to_string()).collect();
+        let blocks: Vec<_> = markdown.as_code.into_iter().collect();
+        let left = names.iter().filter(|name| content(name).is_none());
+        let left: Vec<_> = left.map(|name| name.replace(char::is_control, " ")).collect();
+        let not_saved = "Images not saved, as only attached SVG, PNG, JPEG, GIF, WebP and BMP files up to 64 MB with a \
+                         valid file name can be";
+        let as_blocks = "Images saved as the code blocks that they are drawn from";
+        for (what, names) in [("Images", saved), (as_blocks, blocks), (not_saved, left)] {
+            if !names.is_empty() {
+                out += &format!("{what}: {}\n", names.join(", "));
+            }
+        }
+        used.extend(markdown.files);
+        files.push((text.file.clone(), (markdown.text + "\n").into_bytes()));
+    }
+    let used = images.into_iter().filter(|(name, _)| used.contains(name));
+    let mut all: Vec<_> = used.filter_map(|(name, content)| Some((folder.join(name), content?))).collect();
+    all.extend(files);
+    make_folder(folder)?;
     let mut made = Vec::new();
     if let Err(failure) = all.iter().try_for_each(|(path, content)| place(path, content, &mut made)) {
         for path in made {
             fs::remove_file(path).map_err(|e| failed(format!("cannot remove {}: {e}", path.display())))?;
         }
         return Err(failure);
-    }
-
-    let mut out = format!("\n{what} ({format}): saved to {}\n", file.display());
-    let not_saved = "Images not saved, as only attached SVG, PNG, JPEG, GIF, WebP and BMP files up to 64 MB with a valid \
-                     file name can be";
-    let as_blocks = "Images saved as the code blocks that they are drawn from";
-    for (what, names) in [("Images", saved), (as_blocks, blocks), (not_saved, left)] {
-        if !names.is_empty() {
-            out += &format!("{what}: {}\n", names.join(", "));
-        }
     }
     Ok(out)
 }
@@ -108,9 +161,28 @@ fn image(name: &str, download: impl Fn(&str) -> Result<Option<Vec<u8>>, Failure>
     }
 }
 
-/// Makes the file, unless it is there with this content. It appears with all its content at once, as another atldc may
-/// save the same image at the same time.
+fn make_folder(folder: &Path) -> Result<(), Failure> {
+    if folder.as_os_str().is_empty() {
+        return Ok(());
+    }
+    fs::create_dir_all(folder).map_err(|e| failed(format!("cannot create {}: {e}", folder.display())))
+}
+
+/// Makes the file, unless it is there with this content.
 fn place<'a>(path: &'a Path, content: &[u8], made: &mut Vec<&'a Path>) -> Result<(), Failure> {
+    if make(path, |file| file.write_all(content).map_err(|e| unwritten(path, &e)))? {
+        made.push(path);
+        return Ok(());
+    }
+    // A pipe would block the read.
+    let is_file = path.metadata().is_ok_and(|found| found.is_file());
+    let is_same = is_file && fs::read(path).is_ok_and(|found| found == content);
+    if is_same { Ok(()) } else { Err(taken(path)) }
+}
+
+/// Makes the file with what `write` puts in it, and says if it did: not if there is one. It appears with all its content
+/// at once, as another atldc may save the same image at the same time.
+fn make(path: &Path, write: impl FnOnce(&mut fs::File) -> Result<(), Failure>) -> Result<bool, Failure> {
     let mut number = 0;
     let (part, file) = loop {
         let part = path.with_file_name(format!(".atldc-{}-{number}", std::process::id()));
@@ -120,21 +192,17 @@ fn place<'a>(path: &'a Path, content: &[u8], made: &mut Vec<&'a Path>) -> Result
             file => break (part, file),
         }
     };
-    let written = file.and_then(|mut file| file.write_all(content));
-    let written = written.and_then(|()| fs::hard_link(&part, path));
-    let removed = fs::remove_file(&part);
-    match written.and(removed) {
-        Ok(()) => made.push(path),
-        Err(e) if e.kind() == ErrorKind::AlreadyExists => {
-            // A pipe would block the read.
-            let is_file = path.metadata().is_ok_and(|found| found.is_file());
-            if !is_file || fs::read(path).map_or(true, |found| found != content) {
-                return Err(taken(path));
-            }
-        }
-        Err(e) => return Err(failed(format!("cannot write {}: {e}", path.display()))),
-    }
-    Ok(())
+    let mut file = file.map_err(|e| unwritten(path, &e))?;
+    let made = write(&mut file).and_then(|()| match fs::hard_link(&part, path) {
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => Ok(false),
+        linked => linked.map(|()| true).map_err(|e| unwritten(path, &e)),
+    });
+    let removed = fs::remove_file(&part).map_err(|e| unwritten(path, &e));
+    made.and_then(|made| removed.map(|()| made))
+}
+
+fn unwritten(path: &Path, error: &std::io::Error) -> Failure {
+    failed(format!("cannot write {}: {error}", path.display()))
 }
 
 fn taken(path: &Path) -> Failure {

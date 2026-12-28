@@ -1,6 +1,7 @@
 use std::cell::Cell;
 use std::collections::HashSet;
-use std::io::ErrorKind;
+use std::fmt::Display;
+use std::io::{ErrorKind, Read};
 use std::thread::sleep;
 use std::time::Duration;
 
@@ -189,16 +190,48 @@ impl<'a> Client<'a> {
     /// The content of an attachment, or `None` if it is larger than `LARGEST_ANSWER`. The server must have accepted the
     /// token in an answer before.
     pub fn download(&self, url: &Url) -> Result<Option<Vec<u8>>, Failure> {
-        let send =
-            || self.signed(while_it_moves(self.agent.get(url.as_str()))).call().map_err(|e| self.unreachable(&e));
-        let mut response = self.patiently(send)?;
-        if !response.status().is_success() {
-            return self.content(response).map(Some);
-        }
-        match body(&mut response) {
+        match body(&mut self.file(url)?) {
             Err(ureq::Error::BodyExceedsLimit(_)) => Ok(None),
             body => body.map(Some).map_err(|e| self.broken_off(&e)),
         }
+    }
+
+    /// As `download`, but gives the content to `take` piece by piece, so that it can have any size. It must have `size`
+    /// bytes: Confluence answers with 200 and a page if there is no such attachment.
+    pub fn copy(
+        &self,
+        url: &Url,
+        size: u64,
+        mut take: impl FnMut(&[u8]) -> Result<(), Failure>,
+    ) -> Result<(), Failure> {
+        let mut response = self.file(url)?;
+        let mut content = response.body_mut().with_config().limit(u64::MAX).reader();
+        let mut piece = vec![0; 64 * 1024];
+        let mut taken = 0;
+        let wrong = |found: String| {
+            let message = format!("server {} sent {found} the {size} bytes that the attachment has", self.server);
+            Failure::new(Failure::OTHER, message)
+        };
+        loop {
+            match content.read(&mut piece).map_err(|e| self.broken_off(&e))? {
+                0 if taken < size => return Err(wrong(format!("{taken} bytes instead of"))),
+                0 => return Ok(()),
+                length => {
+                    taken += length as u64;
+                    if taken > size {
+                        return Err(wrong("more than".to_owned()));
+                    }
+                    take(&piece[..length])?;
+                }
+            }
+        }
+    }
+
+    /// The answer with the content of an attachment.
+    fn file(&self, url: &Url) -> Result<Response<Body>, Failure> {
+        let send =
+            || self.signed(while_it_moves(self.agent.get(url.as_str()))).call().map_err(|e| self.unreachable(&e));
+        self.accepted(self.patiently(send)?)
     }
 
     fn ask(&self, send: impl Fn() -> Result<Response<Body>, Failure>) -> Result<Value, Failure> {
@@ -341,7 +374,7 @@ impl<'a> Client<'a> {
         Failure::new(Failure::OTHER, format!("{problem} server {} at {}: {error}", self.server, self.base))
     }
 
-    fn broken_off(&self, error: &ureq::Error) -> Failure {
+    fn broken_off(&self, error: &impl Display) -> Failure {
         Failure::new(Failure::OTHER, format!("the answer of server {} broke off: {error}", self.server))
     }
 
@@ -355,7 +388,12 @@ impl<'a> Client<'a> {
         serde_json::from_slice(&self.content(response)?).map_err(|_| Failure::new(Failure::OTHER, message))
     }
 
-    fn content(&self, mut response: Response<Body>) -> Result<Vec<u8>, Failure> {
+    fn content(&self, response: Response<Body>) -> Result<Vec<u8>, Failure> {
+        body(&mut self.accepted(response)?).map_err(|e| self.broken_off(&e))
+    }
+
+    /// The answer if it is what was asked for, and else what the server says is wrong.
+    fn accepted(&self, mut response: Response<Body>) -> Result<Response<Body>, Failure> {
         let server = self.server;
         let status = response.status().as_u16();
         if status == 401 {
@@ -366,16 +404,16 @@ impl<'a> Client<'a> {
             let message = format!("server {server} redirects to {target}; check its URL in the config");
             return Err(Failure::new(Failure::OTHER, message));
         }
-        let body = body(&mut response).map_err(|e| self.broken_off(&e))?;
         if (200..300).contains(&status) {
-            return Ok(body);
+            return Ok(response);
         }
+        let body = body(&mut response).map_err(|e| self.broken_off(&e))?;
         let code = if matches!(status, 403 | 404) { Failure::NOT_FOUND } else { Failure::OTHER };
         let reasons = match serde_json::from_slice(&body) {
             Ok(body) => reasons(&body),
             // The API says in JSON what it does not have.
             Err(_) if status == 404 => format!("; is {} the right URL?", self.base),
-            Err(_) => String::new(),
+            Err(_) => reason(&words(&String::from_utf8_lossy(&body))),
         };
         let message = format!("server {server} answered {status}{reasons}");
         Err(Failure { status: Some(status), ..Failure::new(code, message) })
@@ -439,11 +477,53 @@ fn header(response: &Response<Body>, name: &str) -> Option<String> {
     Some(response.headers().get(name)?.to_str().ok()?.to_owned())
 }
 
-/// Jira has `errorMessages` and `errors` by field, Confluence has `message`.
+/// Jira has `errorMessages` and `errors` by field, Confluence has `message`. An app or a proxy that stands before the API
+/// can have any other form, which is given as it is.
 fn reasons(body: &Value) -> String {
     let general = body["errorMessages"].as_array().into_iter().flatten().chain([&body["message"]]);
     let mut all: Vec<String> = general.filter_map(|m| m.as_str().map(str::to_owned)).collect();
     let fields = body["errors"].as_object().into_iter().flatten();
     all.extend(fields.map(|(field, m)| format!("{field}: {}", m.as_str().unwrap_or_default())));
+    if all.is_empty() {
+        return match body {
+            Value::String(text) => reason(&words(text)),
+            Value::Object(fields) if !fields.is_empty() => reason(&body.to_string()),
+            Value::Array(items) if !items.is_empty() => reason(&body.to_string()),
+            _ => String::new(),
+        };
+    }
     all.iter().map(|reason| format!(": {reason}")).collect()
+}
+
+/// `text` as the reason of a refusal. It can be a whole page, whose start is enough.
+fn reason(text: &str) -> String {
+    const LONGEST: usize = 300;
+    let start: String = text.chars().take(LONGEST).collect();
+    let more = if start.len() < text.len() { "…" } else { "" };
+    if text.is_empty() { String::new() } else { format!(": {start}{more}") }
+}
+
+/// The text on one line, without the tags if it is a page in HTML or XML.
+fn words(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text.trim_start();
+    if rest.starts_with('<') {
+        while let Some((before, tag)) = rest.split_once('<') {
+            out += before;
+            out.push(' ');
+            let is =
+                |tag: &str, name: &str| tag.get(..name.len()).is_some_and(|start| start.eq_ignore_ascii_case(name));
+            // Their content is no text, and can have a `<`.
+            let end = match ["script", "style"].into_iter().find(|name| is(tag, name)) {
+                Some(name) => tag.match_indices("</").map(|(at, _)| &tag[at + 2..]).find(|end| is(end, name)),
+                None => Some(tag),
+            };
+            rest = end.and_then(|end| end.split_once('>')).map_or("", |(_, after)| after);
+        }
+    }
+    out += rest;
+    out.split(|c: char| c.is_whitespace() || c.is_control())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }

@@ -17,19 +17,25 @@ Usage: atldc <read|preview|write> <issue|page> <COMMAND> [OPTIONS]
   write    Send the change to the server.
 
 Commands:
-  atldc read issue show <ISSUE> [--fields <NAME,...>]
+  atldc read issue show <ISSUE> [--fields <NAME,...>] [--with-comments]
                                      Fields, and description and comments as Markdown. To copy or change the description,
-                                     add --save <FILE.md>
+                                     add --save <FILE.md>, and to copy the comments too, also --with-comments
   atldc read issue comment <ISSUE> <COMMENT>
                                      One comment, as Markdown. To copy or change it, add --save <FILE.md>
   atldc read issue search <JQL>
   atldc read issue fields --project <KEY> --type <TYPE>
                                      The fields that a new issue can have, and which it needs
-  atldc read page show <PAGE>        Version, and body as Markdown. To copy or change a page, add --save <FILE.md>
+  atldc read page show <PAGE>        Version, names of attachments, and body as Markdown. To copy or change a page, add
+                                     --save <FILE.md>
+  atldc read page attachments <PAGE>
+                                     All files that are attached to a page
+  atldc read page attachment <PAGE> <NAME> --save <FILE>
+                                     Write one of them to a new file, as it is
   atldc read page comments <PAGE>    All comments, as Markdown
   atldc read page comment <PAGE> <COMMENT>
                                      One comment, as Markdown. To copy or change it, add --save <FILE.md>
-  atldc read page search <CQL>
+  atldc read page search <CQL>       With --json also the version of each page and the pages above it. 'ancestor = 123456'
+                                     finds all pages below a page
   atldc <preview|write> issue create --project <KEY> --type <TYPE> --title <TEXT> [--body-file <FILE>] [--fields-file <FILE.json>]
   atldc <preview|write> issue comment <ISSUE> --body-file <FILE>
   atldc <preview|write> issue update <ISSUE> --body-file <FILE> --body-hash <HASH> [--allow-loss]
@@ -62,7 +68,11 @@ Options:
   --save <FILE.md>     With show or comment: write the whole body of the page or comment, or description of the issue,
                        in Markdown, to a new file instead of printing it, with its attached SVG, PNG, JPEG, GIF, WebP
                        and BMP images beside it.
-                       An image that is alone in its paragraph and was drawn from a code block becomes that code block
+                       An image that is alone in its paragraph and was drawn from a code block becomes that code block.
+                       With attachment: write that to the new FILE, which must end in .txt, .md, .log, .csv, .pdf, .doc,
+                       .docx, .xls, .xlsx, .ppt, .pptx, .zip, .gz, .tar, .7z or .bin or as an image does. For any other
+                       kind add .bin, as in build.sh.bin
+  --with-comments      With --save: also write each comment to a file of its own beside FILE.md
   --fields <NAME,...>  Of the fields, show only these, by name or id, also if they are empty. The description and the
                        comments are shown all the same
   --limit <N>          Most results a search returns, 20 if not given
@@ -81,8 +91,8 @@ Options:
   -h, --help           Print help
   -V, --version        Print version
 
-Exit codes: 0 done, 1 failed, 2 refused and nothing changed, 3 token not accepted, 4 not found or not visible to you,
-5 rate limit
+Exit codes: 0 done, 1 failed, 2 refused and nothing changed, 3 token not accepted, 4 not found, not visible to you or
+refused by the server (403), 5 rate limit
 Servers are in ~/.config/atldc/config.toml, their tokens in .env beside it. write deletes only on a server that has
 allow_delete = true there.
 ";
@@ -133,6 +143,9 @@ pub enum ReadIssue {
         /// Of the fields, show only these, by name or id, also if they are empty
         #[arg(long, value_name = "NAME,...", value_delimiter = ',', conflicts_with = "json")]
         fields: Vec<String>,
+        /// With --save, also write each comment to a file of its own beside it
+        #[arg(long, requires = "save")]
+        with_comments: bool,
         #[command(flatten)]
         cut: Cut,
         #[command(flatten)]
@@ -178,6 +191,27 @@ pub enum ReadPage {
         page: String,
         #[command(flatten)]
         cut: Cut,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// All files that are attached to a page
+    Attachments {
+        /// Page id or URL
+        page: String,
+        #[command(flatten)]
+        parts: Paged,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Write a file that is attached to a page to a new file, as it is
+    Attachment {
+        /// Page id or URL
+        page: String,
+        /// The name of the attachment
+        name: String,
+        /// The new file
+        #[arg(long, value_name = "FILE", conflicts_with = "json")]
+        save: PathBuf,
         #[command(flatten)]
         common: Common,
     },
@@ -463,6 +497,8 @@ impl Read {
             }
             Read::Page(
                 ReadPage::Show { page, common, .. }
+                | ReadPage::Attachments { page, common, .. }
+                | ReadPage::Attachment { page, common, .. }
                 | ReadPage::Comments { page, common, .. }
                 | ReadPage::Comment { page, common, .. },
             ) => (Product::Confluence, Some(page), common),
@@ -521,7 +557,7 @@ mod tests {
     fn help_lists_every_command_with_its_options() {
         let mut all = Vec::new();
         leaves(&Cli::command(), "atldc", &mut all);
-        assert_eq!(all.len(), 36);
+        assert_eq!(all.len(), 38);
         for (path, command) in all {
             let shown = path
                 .replace("atldc preview ", "atldc <preview|write> ")

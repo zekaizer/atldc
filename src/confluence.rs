@@ -10,7 +10,7 @@ use crate::change::{self, Attachment, Contents, Old};
 use crate::http::{Client, Failure, Request, below};
 use crate::jira::{one_line, quote};
 use crate::parts::Long;
-use crate::save;
+use crate::save::{self, Text};
 use crate::servers::Selected;
 
 #[derive(Debug, PartialEq)]
@@ -82,7 +82,8 @@ fn tiny(code: &str) -> Option<Page> {
 }
 
 pub fn search(client: &Client<'_>, cql: &str, limit: u32) -> Result<Value, Failure> {
-    let query = [("cql", cql), ("limit", &limit.to_string()), ("expand", "content.space")];
+    let expand = "content.space,content.ancestors,content.version";
+    let query = [("cql", cql), ("limit", &limit.to_string()), ("expand", expand)];
     client.get(&["rest", "api", "search"], &query, "results")
 }
 
@@ -106,16 +107,28 @@ pub fn search_text(client: &Client<'_>, found: &Value, limit: u32) -> String {
 }
 
 pub fn show(client: &Client<'_>, page: &Page) -> Result<Value, Failure> {
-    find(client, page, "body.storage,version,space,ancestors")
+    find(client, page, "body.storage,version,space,ancestors,children.attachment")
 }
 
 fn find(client: &Client<'_>, page: &Page, expand: &str) -> Result<Value, Failure> {
     let expand = ("expand", expand);
+    let refused = |failure: Failure| {
+        if failure.status != Some(403) {
+            return failure;
+        }
+        let url = match page {
+            Page::Id(id) => page_link(client, id),
+            Page::Titled { space, title } => client.url(&["display", space, title]),
+        };
+        failure.and(&format!(
+            "the server refuses the page to the REST API, which does not mean that it is missing; a browser may show it at {url}"
+        ))
+    };
     match page {
-        Page::Id(id) => client.get(&["rest", "api", "content", id], &[expand], "id"),
+        Page::Id(id) => client.get(&["rest", "api", "content", id], &[expand], "id").map_err(refused),
         Page::Titled { space, title } => {
-            let mut found =
-                client.get(&["rest", "api", "content"], &[("spaceKey", space), ("title", title), expand], "results")?;
+            let query = [("spaceKey", space.as_str()), ("title", title), expand];
+            let mut found = client.get(&["rest", "api", "content"], &query, "results").map_err(refused)?;
             let first = found["results"].get_mut(0).map(Value::take);
             let message = format!("no page {title:?} in space {space} on server {}", client.server);
             first.ok_or_else(|| Failure::new(Failure::NOT_FOUND, message))
@@ -132,6 +145,57 @@ pub fn comments(client: &Client<'_>, page: &Page) -> Result<(Value, Vec<Value>),
     let page = find(client, page, "space")?;
     let comments = all_comments(client, &text(&page["id"]), COMMENT)?;
     Ok((page, comments))
+}
+
+/// The page, without its body, and all that is attached to it.
+pub fn attachments(client: &Client<'_>, page: &Page) -> Result<(Value, Vec<Value>), Failure> {
+    let page = find(client, page, "space")?;
+    let attached = all_attachments(client, &text(&page["id"]))?;
+    Ok((page, attached))
+}
+
+fn all_attachments(client: &Client<'_>, page: &str) -> Result<Vec<Value>, Failure> {
+    let path = ["rest", "api", "content", page, "child", "attachment"];
+    client.all(&path, &[("limit", "100"), ("expand", "version")], "results")
+}
+
+pub fn attachments_text(client: &Client<'_>, page: &Value, attached: &[Value]) -> Long {
+    let mut out = format!("Attachments: {}\n", attached.len());
+    if !attached.is_empty() {
+        out += "TYPE | BYTES | VERSION | MODIFIED | NAME\n";
+    }
+    for attachment in attached {
+        let (extensions, version) = (&attachment["extensions"], &attachment["version"]);
+        let kind = text(&extensions["mediaType"]);
+        let (bytes, number, name) = (&extensions["fileSize"], &version["number"], text(&attachment["title"]));
+        out += &format!("{kind} | {bytes} | {number} | {} | {name}\n", modified(version));
+    }
+    Long { what: "list of attachments", head: page_line(client, page), body: out, markdown: false }
+}
+
+/// Writes the attachment `name` of the page to `file` as it is.
+pub fn save_attachment(client: &Client<'_>, page: &Page, name: &str, file: &Path) -> Result<String, Failure> {
+    let page = page_id(Some(client), page)?;
+    let path = ["rest", "api", "content", &page, "child", "attachment"];
+    let found = client.get(&path, &[("filename", name), ("expand", "version")], "results")?;
+    let Some(found) = found["results"].get(0) else {
+        let message = format!("page {page} has no attachment {name:?}; read page attachments lists what it has");
+        return Err(Failure::new(Failure::NOT_FOUND, message));
+    };
+    // The server finds a name in any case.
+    let name = found["title"].as_str().unwrap_or(name);
+    let size = found["extensions"]["fileSize"].as_u64().unwrap_or_default();
+    let (url, name) = (attachment_file(client, &page, name), one_line(name));
+    save::original(file, |write| client.copy(&url, size, write))
+        .map_err(|failure| failure.and(&format!("the attachment {name} was not saved")))?;
+    let (kind, version) = (text(&found["extensions"]["mediaType"]), &found["version"]);
+    Ok(format!(
+        "Attachment {name} on page {page} (server {})\n\nType: {kind}\nVersion: {}, {}\n\nFile ({size} bytes): saved to {}\n",
+        client.server,
+        version["number"],
+        modified(version),
+        file.display()
+    ))
 }
 
 /// The comments on the page with the replies.
@@ -171,8 +235,6 @@ fn body(client: &Client<'_>, content: &Value, macros: &Macros) -> (String, Strin
 }
 
 pub fn comments_text(client: &Client<'_>, page: &Value, comments: &[Value], macros: &Macros) -> Long {
-    let url = page_link(client, &text(&page["id"]));
-    let head = format!("{}\n{url} (server {})\n\n", text(&page["title"]), client.server);
     let rule = if comments.is_empty() { "" } else { ", every line of a body starts with >" };
     let mut out = format!("Comments: {}{rule}\n", comments.len());
     for comment in comments {
@@ -180,7 +242,7 @@ pub fn comments_text(client: &Client<'_>, page: &Value, comments: &[Value], macr
         let (id, hash) = (text(&comment["id"]), crate::body_hash(stored(comment)));
         out += &format!("\n[{id}] {}, body hash {hash} ({format})\n{}\n", origin(comment), quote(&body));
     }
-    Long { what: "list of comments", head, body: out, markdown: true }
+    Long { what: "list of comments", head: page_line(client, page), body: out, markdown: true }
 }
 
 /// Who made the comment, when, and on what.
@@ -229,12 +291,19 @@ fn save_body(client: &Client<'_>, content: &Value, id: &str, file: &Path, macros
         if !is_attached(client, id, name)? {
             return Err(Failure::new(Failure::NOT_FOUND, format!("page {id} has no attachment {name}")));
         }
-        let mut url = client.url(&["download", "attachments", id, name]);
-        // Confluence 9.2 else compresses a JPEG again, with another result from time to time.
-        url.set_query(Some("download=true"));
-        client.download(&url)
+        client.download(&attachment_file(client, id, name))
     };
-    save::save("Body", file, download, |image| markdown(client, content, image, macros))
+    let convert = Box::new(|image: Files<'_>| markdown(client, content, image, macros));
+    let body = Text { what: "Body".to_owned(), file: file.to_owned(), convert };
+    save::save(file.parent().unwrap_or(Path::new("")), &[body], download)
+}
+
+/// Where the file of an attachment is.
+fn attachment_file(client: &Client<'_>, page: &str, name: &str) -> Url {
+    let mut url = client.url(&["download", "attachments", page, name]);
+    // Confluence 9.2 else compresses a JPEG again, with another result from time to time.
+    url.set_query(Some("download=true"));
+    url
 }
 
 fn stored(content: &Value) -> &str {
@@ -245,23 +314,40 @@ fn markdown(client: &Client<'_>, content: &Value, image: Files<'_>, macros: &Mac
     storage_to_markdown(stored(content), client.base, content["space"]["key"].as_str().unwrap_or(""), image, macros)
 }
 
-fn head(client: &Client<'_>, page: &Value) -> String {
-    let id = text(&page["id"]);
-    let url = page_link(client, &id);
-    let space = &page["space"];
+/// The title of the page and its URL.
+fn page_line(client: &Client<'_>, page: &Value) -> String {
+    let url = page_link(client, &text(&page["id"]));
+    format!("{}\n{url} (server {})\n\n", text(&page["title"]), client.server)
+}
 
-    let mut out = format!("{}\n{url} (server {})\n\nId: {id}\n", text(&page["title"]), client.server);
+fn head(client: &Client<'_>, page: &Value) -> String {
+    let space = &page["space"];
+    let mut out = format!("{}Id: {}\n", page_line(client, page), text(&page["id"]));
     out += &format!("Space: {} ({})\n", text(&space["key"]), text(&space["name"]));
     if let Some(parent) = page["ancestors"].as_array().and_then(|all| all.last()) {
         out += &format!("Parent: {} {}\n", text(&parent["id"]), text(&parent["title"]));
     }
-    out + &version(page)
+    out += &version(page);
+    // The server gives the first of them only.
+    let attached = &page["children"]["attachment"];
+    let names: Vec<_> =
+        attached["results"].as_array().into_iter().flatten().map(|attachment| text(&attachment["title"])).collect();
+    if !names.is_empty() {
+        let is_all = attached["_links"]["next"].is_null();
+        let more = if is_all { "" } else { ", and more; read page attachments lists all" };
+        out += &format!("Attachments: {}{more}\n", names.join(", "));
+    }
+    out
 }
 
 fn version(content: &Value) -> String {
     let (version, hash) = (&content["version"], crate::body_hash(stored(content)));
-    let when = text(&version["when"]);
-    format!("Version: {}, {when}, {}\nBody hash: {hash}\n", version["number"], user(&version["by"]))
+    format!("Version: {}, {}\nBody hash: {hash}\n", version["number"], modified(version))
+}
+
+/// When the version was made, and by whom.
+fn modified(version: &Value) -> String {
+    format!("{}, {}", text(&version["when"]), user(&version["by"]))
 }
 
 fn user(user: &Value) -> String {
@@ -371,8 +457,7 @@ pub fn contents(client: &Client<'_>, content: &Value) -> Result<Contents, Failur
         content.clone()
     });
     let texts = all.iter().map(|content| stored(content).to_owned()).collect();
-    let path = ["rest", "api", "content", page, "child", "attachment"];
-    let attached = client.all(&path, &[("limit", "100")], "results")?;
+    let attached = all_attachments(client, page)?;
     let attachment = |attachment: &Value| {
         let name = attachment["title"].as_str()?.to_owned();
         Some(Attachment { url: page_url(client.base, attachment["id"].as_str()?), name })

@@ -141,13 +141,13 @@
     "name": "tasks-mixed",
     "markdown": "- [x] a\n- [ ] b\n- c",
     "storage": "<ac:task-list><ac:task><ac:task-id>1</ac:task-id><ac:task-status>complete</ac:task-status><ac:task-body>a</ac:task-body></ac:task><ac:task><ac:task-id>2</ac:task-id><ac:task-status>incomplete</ac:task-status><ac:task-body>b</ac:task-body></ac:task></ac:task-list><ul><li>c</li></ul>",
-    "lost": ""
+    "lost": "list with checkboxes and other items"
   },
   {
     "name": "tasks-between-items",
     "markdown": "- a\n- [ ] b\n  - c\n  - [x] d\n- e",
     "storage": "<ul><li>a</li></ul><ac:task-list><ac:task><ac:task-id>1</ac:task-id><ac:task-status>incomplete</ac:task-status><ac:task-body>b<ul><li>c</li></ul><ac:task-list><ac:task><ac:task-id>2</ac:task-id><ac:task-status>complete</ac:task-status><ac:task-body>d</ac:task-body></ac:task></ac:task-list></ac:task-body></ac:task></ac:task-list><ul><li>e</li></ul>",
-    "lost": ""
+    "lost": "list with checkboxes and other items (2)"
   },
   {
     "name": "tasks-ordered",
@@ -339,13 +339,13 @@
     "name": "tasks-mixed-loose",
     "markdown": "- [x] a\n\n- b",
     "storage": "<ac:task-list><ac:task><ac:task-id>1</ac:task-id><ac:task-status>complete</ac:task-status><ac:task-body>a</ac:task-body></ac:task></ac:task-list><ul><li>b</li></ul>",
-    "lost": ""
+    "lost": "list with checkboxes and other items"
   },
   {
     "name": "tasks-mixed-looser",
     "markdown": "- [x] a\n\n- [ ] b\n\n- c\n\n  d",
     "storage": "<ac:task-list><ac:task><ac:task-id>1</ac:task-id><ac:task-status>complete</ac:task-status><ac:task-body><p>a</p></ac:task-body></ac:task><ac:task><ac:task-id>2</ac:task-id><ac:task-status>incomplete</ac:task-status><ac:task-body><p>b</p></ac:task-body></ac:task></ac:task-list><ul><li><p>c</p><p>d</p></li></ul>",
-    "lost": ""
+    "lost": "list with checkboxes and other items"
   },
   {
     "name": "link-definition-that-nothing-uses",

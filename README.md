@@ -123,6 +123,33 @@ those that nothing shows any more. This lists all of them, and with `write` it d
 atldc preview page delete-unused-images 123456
 ```
 
+Confluence and Jira cannot mix checkboxes with other items in one list. atldc splits such a list where the kind
+changes, so that the checkboxes stay checkboxes, and names it as `simplified`.
+
+This lists all pages below a page, each with its version and the pages above it, but without their bodies:
+
+```bash
+atldc read page search 'ancestor = 123456' --limit 200 --json --server corp
+```
+
+`read page show` names what is attached to a page. This lists all of it, and saves one file as it is:
+
+```bash
+atldc read page attachments 123456
+```
+
+```bash
+atldc read page attachment 123456 "report 1.pdf" --save report.pdf
+```
+
+A file that a program could run, such as `build.sh`, is saved with `.bin` added to its name only.
+
+This saves the description of an issue, and each comment to a file of its own beside it:
+
+```bash
+atldc read issue show PROJ-1 --save PROJ-1.md --with-comments
+```
+
 A project can need fields that `issue create` has no option for. This lists them, and `--fields-file` takes
 their values as a JSON object:
 

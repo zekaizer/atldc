@@ -284,7 +284,11 @@ fn page_search_lists_ids() {
     let server = Server::start(move |_, _| ok(json!({"results": results, "size": 2, "totalSize": 2})));
     let out = run("page-search", &lab(&server), &["read", "page", "search", "text ~ \"a b\""]);
     done(&out);
-    assert_eq!(server.lines(), ["GET /rest/api/search?cql=text+%7E+%22a+b%22&limit=20&expand=content.space"]);
+    assert_eq!(
+        server.lines(),
+        ["GET /rest/api/search?cql=text+%7E+%22a+b%22&limit=20&\
+             expand=content.space%2Ccontent.ancestors%2Ccontent.version"]
+    );
     assert_eq!(
         out.stdout,
         "2 results on server lab
@@ -295,7 +299,7 @@ ID | TYPE | SPACE | MODIFIED | TITLE
     );
 }
 
-const PAGE_QUERY: &str = "expand=body.storage%2Cversion%2Cspace%2Cancestors";
+const PAGE_QUERY: &str = "expand=body.storage%2Cversion%2Cspace%2Cancestors%2Cchildren.attachment";
 
 #[test]
 fn page_show_prints_the_version_and_the_body_as_markdown() {
@@ -319,6 +323,77 @@ Hello :tick:
         server.url
     );
     assert_eq!(out.stdout, expected);
+}
+
+fn attachment(name: &str, kind: &str, bytes: u64) -> Value {
+    json!({
+        "id": "9", "type": "attachment", "title": name, "extensions": {"mediaType": kind, "fileSize": bytes},
+        "version": {"number": 2, "when": "2026-12-25T02:59:51.436Z", "by": {"username": "kim", "displayName": "Kim"}}
+    })
+}
+
+/// Confluence gives the first 25 with a page.
+#[test]
+fn page_show_names_the_attachments() {
+    for (next, line) in [
+        (json!(null), "Attachments: a b.pdf, x Id: 1.txt\n"),
+        (json!("/rest"), "Attachments: a b.pdf, x Id: 1.txt, and more; read page attachments lists all\n"),
+    ] {
+        let mut page = page("123");
+        let all = [attachment("a b.pdf", "application/pdf", 9), attachment("x\nId: 1.txt", "text/plain", 9)];
+        page["children"] = json!({"attachment": {"results": all, "size": 2, "_links": {"next": next}}});
+        let server = Server::start(move |_, _| ok(page.clone()));
+        let out = run("page-attached", &lab(&server), &["read", "page", "show", "123"]);
+        done(&out);
+        assert!(out.stdout.contains(&format!("\nBody hash: 32d2e1277b8c18e8\n{line}\nBody (")), "{}", out.stdout);
+    }
+}
+
+#[test]
+fn the_attachments_of_a_page_are_listed() {
+    let server = Server::start(|path, _| match path.split('?').next().expect("path") {
+        "/rest/api/content/123" => ok(page("123")),
+        "/rest/api/content/123/child/attachment" if path.ends_with("&start=0") => ok(json!({
+            "results": [attachment("a b.pdf", "application/pdf", 70_000_000)], "limit": 1, "_links": {"next": "/rest"}
+        })),
+        "/rest/api/content/123/child/attachment" => {
+            ok(json!({"results": [attachment("x\nId: 1.txt", "text/plain", 6)], "limit": 1, "_links": {}}))
+        }
+        other => panic!("{other}"),
+    });
+    let args = ["read", "page", "attachments", "123"];
+    let out = run("attachments", &lab(&server), &args);
+    done(&out);
+    let expected = format!(
+        "Release notes
+{}/pages/viewpage.action?pageId=123 (server lab)
+
+Attachments: 2
+TYPE | BYTES | VERSION | MODIFIED | NAME
+application/pdf | 70000000 | 2 | 2026-12-25T02:59:51.436Z, Kim (kim) | a b.pdf
+text/plain | 6 | 2 | 2026-12-25T02:59:51.436Z, Kim (kim) | x Id: 1.txt
+",
+        server.url
+    );
+    assert_eq!(out.stdout, expected);
+    let list = "GET /rest/api/content/123/child/attachment?limit=100&expand=version&start=";
+    let page = "GET /rest/api/content/123?expand=space".to_owned();
+    assert_eq!(server.lines(), [page, format!("{list}0"), format!("{list}1")]);
+
+    let out = run("attachments", &lab(&server), &[&args[..], &["--json"]].concat());
+    done(&out);
+    let answer: Value = serde_json::from_str(&out.stdout).expect("JSON");
+    assert_eq!(answer["response"][1]["extensions"]["fileSize"], 6);
+}
+
+#[test]
+fn a_page_without_attachments_has_an_empty_list() {
+    let server = Server::start(|path, _| {
+        ok(if path.contains("child") { json!({"results": [], "_links": {}}) } else { page("123") })
+    });
+    let out = run("no-attachments", &lab(&server), &["read", "page", "attachments", "123"]);
+    done(&out);
+    assert!(out.stdout.ends_with("\n\nAttachments: 0\n"), "{}", out.stdout);
 }
 
 /// The comments of the page 123, as Confluence 9.2 lists them.
@@ -915,6 +990,66 @@ fn each_failure_has_its_code_and_the_words_of_the_server() {
 fn an_answer_that_is_not_json_is_named() {
     let server = Server::start(|_, _| Reply { body: "<html>Sign in</html>".into(), ..ok(json!(0)) });
     failed(&run("html", &lab(&server), &["read", "issue", "show", "PROJ-1"]), 1, &["not JSON", "server lab"]);
+}
+
+/// An app or a proxy that stands before the API has a form of its own for its answer.
+#[test]
+fn a_refusal_in_any_form_gives_its_reason() {
+    let reason = "Access is denied to secure space";
+    let tomcat = "<!doctype html><html><head><title>HTTP Status 403</title><style>h1 {color:red}</style>\n\
+                  <SCRIPT>if (a < b) go()</SCRIPT></head><body><h1>Forbidden</h1><p><b>Message</b> Access is denied\n  to \
+                  secure space</p></body></html>";
+    let long = format!("{reason} {}", "가".repeat(1000));
+    let cases = [
+        (reason.to_owned(), reason.to_owned()),
+        (tomcat.to_owned(), format!("HTTP Status 403 Forbidden Message {reason}")),
+        (
+            format!("<status><status-code>403</status-code><message>{reason}</message></status>"),
+            format!("403 {reason}"),
+        ),
+        (json!({"error": reason}).to_string(), format!("{{\"error\":\"{reason}\"}}")),
+        (json!(reason).to_string(), reason.to_owned()),
+        (long, format!("{reason} {}…", "가".repeat(299 - reason.len()))),
+        ("a < b and\u{1b}[2J c".to_owned(), "a < b and [2J c".to_owned()),
+    ];
+    for (body, shown) in cases {
+        let server = Server::start(move |_, _| Reply { body: body.clone().into(), ..status(403, json!(0)) });
+        let out = run("reason", &lab(&server), &["read", "issue", "show", "PROJ-1"]);
+        failed(&out, 4, &[]);
+        assert_eq!(out.stderr, format!("error: server lab answered 403: {shown}\n"));
+    }
+    // In a time that grows with the length of the page only.
+    let scripts = format!("{}<p>{reason}</p>", "<script></script>".repeat(200_000));
+    let server = Server::start(move |_, _| Reply { body: scripts.clone().into(), ..status(403, json!(0)) });
+    let start = Instant::now();
+    let out = run("scripts", &lab(&server), &["read", "issue", "show", "PROJ-1"]);
+    assert_eq!(out.stderr, format!("error: server lab answered 403: {reason}\n"));
+    assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+    for body in ["", "{}", "[]", "null", " \n", "<html></html>"] {
+        let server = Server::start(move |_, _| Reply { body: body.into(), ..status(403, json!(0)) });
+        let out = run("no-reason", &lab(&server), &["read", "issue", "show", "PROJ-1"]);
+        assert_eq!(out.stderr, "error: server lab answered 403\n", "{body:?}");
+    }
+}
+
+/// The server can refuse a page to the API that it shows in a browser.
+#[test]
+fn a_refused_page_is_not_a_missing_one() {
+    let by_title = |url: &str| format!("{url}/display/DEV/Q%26A%20%5B1%5D");
+    let by_id = |url: &str| format!("{url}/pages/viewpage.action?pageId=123");
+    for (code, is_told) in [(403, true), (404, false), (500, false)] {
+        let server = Server::start(move |_, _| status(code, json!({"message": "Access is denied"})));
+        for (page, url) in [("123".to_owned(), by_id(&server.url)), (by_title(&server.url), by_title(&server.url))] {
+            for command in ["show", "comments"] {
+                let out = run("refused-page", &lab(&server), &["read", "page", command, &page]);
+                let told = format!(
+                    "answered {code}: Access is denied; the server refuses the page to the REST API, which does not mean \
+                     that it is missing; a browser may show it at {url}\n"
+                );
+                assert_eq!(out.stderr.ends_with(&told), is_told, "{code} {command}: {}", out.stderr);
+            }
+        }
+    }
 }
 
 /// Some proxies answer with 200 and an error of their own. It would pass for a search that finds nothing.
