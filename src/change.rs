@@ -12,7 +12,7 @@ use crate::cli::{Change, ChangeIssue, ChangePage, Replace};
 use crate::http::{Client, Failure, Method, Request};
 use crate::parts::Output;
 use crate::servers::Selected;
-use crate::{confluence, fields, jira, mermaid, theme};
+use crate::{confluence, fields, jira, mermaid, pages, theme};
 
 /// A body on the server that a command replaces, or deletes with all that has it.
 pub struct Old {
@@ -211,7 +211,8 @@ pub fn run<'a>(
                 if body.images.is_empty() {
                     return create(client, &post);
                 }
-                confluence::refuse_taken(client, space, title)?;
+                // Only publishing would fail, and leave the draft behind.
+                confluence::refuse_taken(client, space, title, &Value::Null)?;
                 create_page(client, &post, &body.images)
             };
             let made = |made: &Value| confluence::made_text("page", made);
@@ -242,6 +243,10 @@ pub fn run<'a>(
             let body = read(&replace.body.body_file, to_storage)?;
             let old = confluence::old_comment(connected()?, &page, comment, server.confluence_macros)?;
             replace_content(&old, replace, &body)
+        }
+        Change::Page(ChangePage::Rename { page, title, .. }) => {
+            let page = confluence::page(page, base)?;
+            printer.steps(&pages::rename(connected()?, &page, title)?)
         }
         Change::Page(ChangePage::Delete { page, body_hash, .. }) => {
             let page = confluence::page(page, base)?;
@@ -434,7 +439,12 @@ impl Printer<'_> {
         let mut answers = Vec::new();
         for (index, (_, request)) in steps.iter().enumerate() {
             let Some(client) = self.client else { break };
-            let answer = client.send(request).map_err(|failure| {
+            let answer = client.send(request).map_err(|mut failure| {
+                // The version is not the next one any more.
+                if failure.status == Some(409) && !request.body["version"].is_null() {
+                    failure.code = if index == 0 { Failure::REFUSED } else { failure.code };
+                    failure = failure.and("somebody else was faster; read it again");
+                }
                 let made: Vec<_> = steps[..index].iter().map(line).collect();
                 let left: Vec<_> = steps[index + usize::from(failure.unsure)..].iter().map(line).collect();
                 let unsure = format!("this may have been changed all the same: {}", line(&steps[index]));

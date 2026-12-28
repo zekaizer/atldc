@@ -56,6 +56,7 @@ Commands:
   atldc <preview|write> page update <PAGE> --body-file <FILE> --body-hash <HASH> [--allow-loss]
                                      Replace the body
   atldc <preview|write> page update-comment <PAGE> <COMMENT> --body-file <FILE> --body-hash <HASH> [--allow-loss]
+  atldc <preview|write> page rename <PAGE> --title <TEXT>
   atldc <preview|write> page delete <PAGE> --body-hash <HASH>
                                      To the trash of its space
   atldc <preview|write> page delete-comment <PAGE> <COMMENT> --body-hash <HASH>
@@ -441,6 +442,15 @@ pub enum ChangePage {
         #[command(flatten)]
         common: Common,
     },
+    /// Give a page another title
+    Rename {
+        /// Page id or URL
+        page: String,
+        #[arg(long, value_name = "TEXT")]
+        title: String,
+        #[command(flatten)]
+        common: Common,
+    },
     /// Move a page to the trash of its space
     Delete {
         /// Page id or URL
@@ -575,6 +585,7 @@ impl Change {
             Change::Page(
                 ChangePage::Comment { page, common, .. }
                 | ChangePage::Update { page, common, .. }
+                | ChangePage::Rename { page, common, .. }
                 | ChangePage::UpdateComment { page, common, .. },
             ) => (false, (Product::Confluence, Some(page), common)),
             Change::Page(
@@ -604,7 +615,7 @@ mod tests {
     fn help_lists_every_command_with_its_options() {
         let mut all = Vec::new();
         leaves(&Cli::command(), "atldc", &mut all);
-        assert_eq!(all.len(), 42);
+        assert_eq!(all.len(), 44);
         for (path, command) in all {
             let shown = path
                 .replace("atldc preview ", "atldc <preview|write> ")

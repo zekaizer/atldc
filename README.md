@@ -162,6 +162,12 @@ atldc write issue edit PROJ-1 --set "Assignee=kim" --set "Due Date=" --add "Labe
 
 `FIELD=` empties a field. If a value is wrong, atldc names those that the field takes.
 
+These change a page but not its body, so they need no hash:
+
+```bash
+atldc write page rename 123456 --title "Release notes"
+```
+
 A project can need fields that `issue create` has no option for. This lists them, and `--fields-file` takes
 their values as a JSON object:
 

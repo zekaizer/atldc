@@ -5,6 +5,7 @@ mod fields;
 mod http;
 mod jira;
 mod mermaid;
+mod pages;
 mod parts;
 mod save;
 mod servers;

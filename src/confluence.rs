@@ -363,7 +363,7 @@ fn user(user: &Value) -> String {
 }
 
 /// What a browser shows the page at.
-fn page_link(client: &Client<'_>, id: &str) -> Url {
+pub fn page_link(client: &Client<'_>, id: &str) -> Url {
     let mut url = client.url(&["pages", "viewpage.action"]);
     url.query_pairs_mut().append_pair("pageId", id);
     url
@@ -407,16 +407,27 @@ pub fn comment(base: &Url, page: &str, body: &str) -> Request {
     Request::post(below(base, &["rest", "api", "content"]), comment)
 }
 
-/// The page as it is, for a change of it.
-pub fn old_page(client: &Client<'_>, page: &Page, macros: &Macros) -> Result<(Value, Old), Failure> {
-    let found = find(client, page, "body.storage,version,space")?;
+/// As `find`, but for a page or a blog post only: a comment has an id too.
+pub fn find_page(client: &Client<'_>, page: &Page, expand: &str) -> Result<Value, Failure> {
+    let found = find(client, page, expand)?;
     let (id, kind) = (text(&found["id"]), text(&found["type"]));
     if !["page", "blogpost"].contains(&kind.as_str()) {
         return Err(Failure::new(Failure::NOT_FOUND, format!("{id} is no page; its type is {kind}")));
     }
+    Ok(found)
+}
+
+/// What a change calls the page.
+pub fn name(page: &Value) -> String {
+    format!("{} {} {}", text(&page["type"]), text(&page["id"]), text(&page["title"]))
+}
+
+/// The page as it is, for a change of it.
+pub fn old_page(client: &Client<'_>, page: &Page, macros: &Macros) -> Result<(Value, Old), Failure> {
+    let found = find_page(client, page, "body.storage,version,space")?;
     let old = Old {
-        name: format!("{kind} {id} {}", text(&found["title"])),
-        url: page_link(client, &id),
+        name: name(&found),
+        url: page_link(client, &text(&found["id"])),
         body: stored(&found).to_owned(),
         format: change::STORAGE,
         loss: loss(client, &found, macros),
@@ -446,13 +457,18 @@ fn loss(client: &Client<'_>, content: &Value, macros: &Macros) -> Option<String>
     }
 }
 
-/// Replaces the body of `old`, which is a page or a comment. A page keeps its parent if none is given.
-pub fn update(base: &Url, old: &Value, body: &str) -> Request {
+/// The next version of `old`, which is a page or a comment. The server keeps the body and the parent if none is given.
+pub fn next_version(base: &Url, old: &Value) -> Request {
     let next = old["version"]["number"].as_u64().unwrap_or_default() + 1;
-    let new = json!({
-        "type": old["type"], "title": old["title"], "version": {"number": next}, "body": storage(body)
-    });
+    let new = json!({"type": old["type"], "title": old["title"], "version": {"number": next}});
     Request::put(url_of(base, old), new)
+}
+
+/// Replaces the body of `old`, which is a page or a comment.
+pub fn update(base: &Url, old: &Value, body: &str) -> Request {
+    let mut put = next_version(base, old);
+    put.body["body"] = storage(body);
+    put
 }
 
 /// What is attached to the page that `content` is or is a comment on, and its body and those of its comments.
@@ -506,10 +522,10 @@ pub fn refuse_unknown(client: &Client<'_>, server: &Selected<'_>, used: &BTreeSe
     Ok(())
 }
 
-/// Refuses a title that the space has already: only publishing would fail, and leave the draft behind.
-pub fn refuse_taken(client: &Client<'_>, space: &str, title: &str) -> Result<(), Failure> {
+/// Refuses a title that the space has already for another page than `own`.
+pub fn refuse_taken(client: &Client<'_>, space: &str, title: &str, own: &Value) -> Result<(), Failure> {
     let found = client.get(&["rest", "api", "content"], &[("spaceKey", space), ("title", title)], "results")?;
-    match found["results"].get(0) {
+    match found["results"].as_array().and_then(|all| all.iter().find(|page| page["id"] != *own)) {
         None => Ok(()),
         Some(page) => {
             let id = text(&page["id"]);
@@ -578,7 +594,7 @@ pub fn made_text(kind: &str, made: &Value) -> String {
     format!("{kind} {} {}\n{url}", text(&made["id"]), text(&made["title"]))
 }
 
-fn text(value: &Value) -> String {
+pub fn text(value: &Value) -> String {
     one_line(value.as_str().unwrap_or("-"))
 }
 
