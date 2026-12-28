@@ -57,7 +57,11 @@ pub fn link(client: &Client<'_>, key: &str, relation: &str, other: &str) -> Resu
 pub fn unlink(client: &Client<'_>, key: &str, relation: &str, other: &str) -> Result<Steps, Failure> {
     let issue = with_links(client, key)?;
     let name = jira::name(&issue);
-    let other_key = json!(other);
+    let mut other_key = json!(other);
+    // The links have the present key of the other issue. The given one can be from before a move, or in other capitals.
+    if to(&issue, &other_key).next().is_none() {
+        other_key = with_links(client, other)?["key"].take();
+    }
     let all: Vec<_> = to(&issue, &other_key).map(|link| (link, side(link).0)).collect();
     let found = meant(&all, relation);
     // There can be one in each direction, with the same phrase for both.
@@ -74,7 +78,7 @@ pub fn unlink(client: &Client<'_>, key: &str, relation: &str, other: &str) -> Re
     if steps.is_empty() {
         let all = plain(&issue["fields"]["issuelinks"]);
         let all = all.map_or("it has no links".to_owned(), |all| format!("it has: {all}"));
-        return Err(Failure::refused(format!("{name} has no link {relation:?} {other}; {all}")));
+        return Err(Failure::refused(format!("{name} has no link {relation:?} {}; {all}", text(&other_key))));
     }
     Ok(Steps { name, url: client.url(&["browse", &text(&issue["key"])]), steps })
 }

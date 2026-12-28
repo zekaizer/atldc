@@ -68,7 +68,8 @@ fn answer(line: &str) -> Reply {
     match path {
         "GET /rest/api/2/issue/PROJ-1" => ok(issue("PROJ-1", "Login fails", links)),
         "GET /rest/api/2/issue/PROJ-2" => ok(issue("PROJ-2", "Crash at start", json!([]))),
-        "GET /rest/api/2/issue/PROJ-3" => ok(issue("PROJ-3", "Fix", json!([]))),
+        // Jira finds a key in any capitals.
+        "GET /rest/api/2/issue/PROJ-3" | "GET /rest/api/2/issue/proj-3" => ok(issue("PROJ-3", "Fix", json!([]))),
         // It was moved to another project.
         "GET /rest/api/2/issue/OLD-7" => ok(issue("PROJ-2", "Crash at start", json!([]))),
         _ => status(404, json!({"errorMessages": ["Issue Does Not Exist"], "errors": {}})),
@@ -200,6 +201,30 @@ fn a_link_is_removed_without_allow_delete() {
     unlink("unlink", "Is blocked by", &["501"]);
     // Both read as the same sentence.
     unlink("unlink-both", "relates to", &["502", "503"]);
+}
+
+/// As `issue link` finds it.
+#[test]
+fn a_link_is_found_by_any_key_of_the_other_issue() {
+    let gone = [("DELETE /rest/api/2/issueLink/501", Value::Null)];
+    let line = "Link: is blocked by PROJ-3 Fix (Open) -> -\n";
+    changed("small-key", &["unlink", "PROJ-1", "is blocked by", "proj-3"], &gone, line);
+
+    // PROJ-2 was OLD-7 before a move.
+    let server = Server::by_line(|line, _| {
+        let link =
+            json!({"id": "508", "type": blocks(), "outwardIssue": issue("PROJ-2", "Crash at start", Value::Null)});
+        match line.starts_with("GET /rest/api/2/issue/PROJ-1?") {
+            true => ok(issue("PROJ-1", "Login fails", json!([link]))),
+            false => answer(line),
+        }
+    });
+    done(&call("old-key", &server, &["write", "unlink", "PROJ-1", "blocks", "OLD-7"]));
+    assert_eq!(changes(&server), [("DELETE /rest/api/2/issueLink/508".to_owned(), Value::Null)]);
+    let out = call("old-key", &server, &["preview", "unlink", "PROJ-1", "is blocked by", "OLD-7"]);
+    failed(&out, 2, &["no link \"is blocked by\" PROJ-2; it has: blocks PROJ-2 Crash at start (Open)"]);
+
+    refused("gone-key", &["unlink", "PROJ-1", "blocks", "PROJ-9"], 4, &["issue PROJ-9", "Issue Does Not Exist"]);
 }
 
 /// PROJ-1 as `answer` gives it, but with links of three types to PROJ-3 that read as "causes" in capitals or not.
