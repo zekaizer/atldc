@@ -131,7 +131,7 @@ pub fn run<'a>(
         })
     };
     match change {
-        Change::Issue(ChangeIssue::Create { project, kind, title, parent, body_file, fields_file, .. }) => {
+        Change::Issue(ChangeIssue::Create { project, kind, title, parent, body_file, set, fields_file, .. }) => {
             let parent = parent.as_deref().map(jira::key).transpose()?;
             let body = body_file.as_ref().map(|file| read(file, to_wiki)).transpose()?;
             let mut more = fields_file.as_deref().map(read_fields).transpose()?.unwrap_or_default();
@@ -140,7 +140,10 @@ pub fn run<'a>(
                 shown_more.insert_str(0, &format!("Parent: {parent}\n"));
                 more.insert("parent".to_owned(), json!({"key": parent}));
             }
-            let post = jira::create(base, project, kind, title, body.as_ref().map(|body| body.text.as_str()), more);
+            let mut post = jira::create(base, project, kind, title, body.as_ref().map(|body| body.text.as_str()), more);
+            if !set.is_empty() {
+                shown_more += &fields::add_to_new(connected()?, project, kind, set, &mut post.body)?;
+            }
             let description = body.as_ref().map_or(String::new(), |body| shown("Description", WIKI, body));
             let about =
                 format!("New issue\nProject: {project}\nType: {kind}\nTitle: {title}\n{shown_more}{description}");

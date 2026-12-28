@@ -111,6 +111,7 @@ const WRITES: &[&[&str]] = &[
     &["issue", "create", "--project", "OPS", "--type", "Bug", "--title", "Login fails"],
     &["issue", "create", "--project", "OPS", "--type", "Bug", "--title", "Login fails", "--fields-file", "f.json"],
     &["issue", "create", "--project", "OPS", "--type", "Sub-task", "--title", "Write tests", "--parent", "OPS-7"],
+    &["issue", "create", "--project", "OPS", "--type", "Bug", "--title", "Login fails", "--set", "Priority=High"],
     &["issue", "comment", "PROJ-123", "--body-file", "-"],
     &["page", "create", "--space", "DEV", "--title", "Notes", "--parent", "123456", "--body-file", "note.md"],
     &["page", "comment", "123456", "--body-file", "note.md"],

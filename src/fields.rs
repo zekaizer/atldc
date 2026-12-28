@@ -106,7 +106,8 @@ pub fn edit(client: &Client<'_>, boards: &Boards, key: &str, entries: &Entries) 
         let (name, schema) = (&issue["names"][by_board], &issue["schema"][by_board]);
         fields[by_board] = json!({"name": name, "schema": schema, "operations": ["set"]});
     }
-    let form = Form { client, boards, place: format!("issue {key}"), issue: &issue, fields: &fields };
+    let (project, place) = (project_of(&issue), format!("issue {key}"));
+    let form = Form { client, boards, project: &project, place, issue: &issue, fields: &fields, options: &[] };
     let mut filled = form.fill(&entries.set, &entries.add, &entries.remove)?;
     let sprint = filled.fields.remove(by_board).map(|sprint| {
         let request = jira::to_sprint(client.base, &text(&issue["key"]), &sprint);
@@ -144,8 +145,9 @@ pub fn transition(client: &Client<'_>, boards: &Boards, key: &str, to: &str, set
             format!("several transitions go to {to}; give the name of one with --to: {}", names.join(", "))
         }));
     };
-    let place = format!("the transition {}", text(&transition["name"]));
-    let form = Form { client, boards, place, issue: &issue, fields: &transition["fields"] };
+    let (project, place) = (project_of(&issue), format!("the transition {}", text(&transition["name"])));
+    let fields = &transition["fields"];
+    let form = Form { client, boards, project: &project, place, issue: &issue, fields, options: &[] };
     let mut filled = form.fill(set, &[], &[])?;
     form.refuse_missing(&filled.fields)?;
     let changes = filled.take_lines(|_| true);
@@ -160,16 +162,57 @@ pub fn transition(client: &Client<'_>, boards: &Boards, key: &str, to: &str, set
     })
 }
 
+/// Adds the fields in `set` to `body`, which makes a new issue of the type `kind`. Gives a line for each. Refuses if `body`
+/// then lacks a field that has to be there.
+pub fn add_to_new(
+    client: &Client<'_>,
+    project: &str,
+    kind: &str,
+    set: &[Entry],
+    body: &mut Value,
+) -> Result<String, Failure> {
+    let found = jira::new_fields(client, project, kind)?;
+    let by_id = found.as_array().into_iter().flatten().map(|field| (text(&field["fieldId"]), field.clone()));
+    let mut fields = Value::Object(by_id.collect());
+    if !fields["reporter"].is_null() {
+        // Jira does not say that it takes the user for the reporter.
+        fields["reporter"]["hasDefaultValue"] = json!(true);
+    }
+    let place = format!("a new {kind} in project {project}");
+    let (boards, issue) = (&Boards::default(), &Value::Null);
+    let form = Form { client, boards, project, place, issue, fields: &fields, options: &jira::WITH_OPTION };
+    let mut filled = form.fill(set, &[], &[])?;
+    let lines = filled.take_lines(|_| true);
+    for (id, value) in filled.fields {
+        if !body["fields"][&id].is_null() {
+            let name = text(&fields[&id]["name"]);
+            return Err(Failure::refused(format!("{name} is given with --set and with --fields-file")));
+        }
+        body["fields"][&id] = value;
+    }
+    form.refuse_missing(body["fields"].as_object().unwrap_or(&Map::new()))?;
+    Ok(lines)
+}
+
+/// The key of the project that has `issue`.
+fn project_of(issue: &Value) -> String {
+    let key = text(&issue["key"]);
+    key.rsplit_once('-').map_or(String::new(), |(project, _)| project.to_owned())
+}
+
 /// The fields that a request can change.
 pub struct Form<'a> {
     pub client: &'a Client<'a>,
     pub boards: &'a Boards,
+    pub project: &'a str,
     /// What takes them, such as `issue PROJ-1`.
     pub place: String,
-    /// As it is, with the names of its fields.
+    /// As it is, with the names of its fields. Null for a new one.
     pub issue: &'a Value,
     /// By id, in the form of `editmeta`.
     pub fields: &'a Value,
+    /// The fields that the command has an option for, by id.
+    pub options: &'a [(&'a str, &'a str)],
 }
 
 impl Form<'_> {
@@ -219,19 +262,23 @@ impl Form<'_> {
                     new
                 }
             };
-            lines.push((id.to_owned(), format!("{name}: {} -> {new}\n", or_dash(old))));
+            let old = if self.issue.is_null() { String::new() } else { format!("{} -> ", or_dash(old)) };
+            lines.push((id.to_owned(), format!("{name}: {old}{new}\n")));
         }
         Ok(Filled { fields, update, lines })
     }
 
-    /// Refuses `given` if it lacks a field that has to be there.
+    /// Refuses if `given`, which has values by id, lacks a field that has to be there.
     fn refuse_missing(&self, given: &Map<String, Value>) -> Result<(), Failure> {
         let given = |id: &str| given.get(id).is_some_and(|value| !value.is_null());
         let fields = self.fields.as_object().into_iter().flatten();
         let missing =
             fields.filter(|(id, field)| field["required"] == true && field["hasDefaultValue"] != true && !given(id));
         let missing: Vec<_> = missing
-            .map(|(_, field)| {
+            .map(|(id, field)| {
+                if let Some((_, option)) = self.options.iter().find(|(known, _)| known == id) {
+                    return (*option).to_owned();
+                }
                 let values = jira::values(&field["allowedValues"]).map_or(String::new(), |all| format!(" ({all})"));
                 format!("--set \"{}=...\"{values}", text(&field["name"]))
             })
@@ -269,9 +316,15 @@ impl Form<'_> {
         } else {
             all.retain(|(id, name)| is_same(id) || name.as_str().is_some_and(is_same));
         }
-        // Only a sub-task has the field `parent`.
-        self.refuse_fixed(all.first().map_or(&wanted.to_lowercase(), |(id, _)| id))?;
+        if !self.issue.is_null() {
+            // Only a sub-task has the field `parent`.
+            self.refuse_fixed(all.first().map_or(&wanted.to_lowercase(), |(id, _)| id))?;
+        }
         match all[..] {
+            [(id, _)] if self.options.iter().any(|(known, _)| *known == id) => {
+                let option = self.options.iter().find(|(known, _)| *known == id).map_or("", |(_, option)| option);
+                Err(Failure::refused(format!("{wanted} is given with {option}")))
+            }
             [(id, _)] if ELSEWHERE.iter().any(|(other, _)| *other == id) => {
                 let command = ELSEWHERE.iter().find(|(other, _)| *other == id).map_or("", |(_, command)| command);
                 Err(Failure::refused(format!("{wanted} is changed with {command}")))
@@ -323,7 +376,7 @@ impl Form<'_> {
 
     fn names(&self) -> String {
         let fields = self.fields.as_object().into_iter().flatten();
-        let own = fields.filter(|(id, _)| !ELSEWHERE.iter().any(|(other, _)| other == id));
+        let own = fields.filter(|(id, _)| !ELSEWHERE.iter().chain(self.options).any(|(other, _)| other == id));
         let mut names: Vec<_> = own.map(|(_, field)| text(&field["name"])).collect();
         names.sort_unstable();
         listed(&names, ", ")
@@ -395,7 +448,11 @@ impl Form<'_> {
                 let value = json!({"id": parent["id"], "child": {"id": child["id"]}});
                 Ok((value, format!("{} > {}", or_dash(parent), or_dash(child))))
             }
-            _ => Err(Failure::refused(format!("atldc cannot give a value to {name}, which is a {kind}"))),
+            _ => {
+                let is_new = self.issue.is_null();
+                let other = if is_new { "; --fields-file takes the form of the REST API for it" } else { "" };
+                Err(Failure::refused(format!("atldc cannot give a value to {name}, which is a {kind}{other}")))
+            }
         }
     }
 
@@ -414,8 +471,7 @@ impl Form<'_> {
             }
             return Ok(known(&sprint));
         }
-        let key = text(&self.issue["key"]);
-        let project = key.rsplit_once('-').map_or("", |(project, _)| project);
+        let project = self.project;
         let Sprints { boards, sprints } = &*self.sprints(project)?;
         let named = |is_same: &dyn Fn(&str) -> bool| {
             let is = |sprint: &&Value| is_same(text(&sprint["name"]).trim()) || is_same(&sprint_name(sprint));

@@ -263,8 +263,8 @@ This makes a sub-task, and `read issue show PROJ-1` names it with its status:
 atldc write issue create --project PROJ --type Sub-task --title "Write tests" --parent PROJ-1
 ```
 
-A project can need fields that `issue create` has no option for. This lists them, and `--fields-file` takes
-their values as a JSON object:
+A project can need fields that `issue create` has no option for. This lists them. `--set` takes their values as in
+`issue edit`, and `--fields-file` takes a JSON object in the form of the REST API:
 
 ```bash
 atldc read issue fields --project PROJ --type Bug

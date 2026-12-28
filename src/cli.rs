@@ -51,7 +51,7 @@ Commands:
                                      One comment, as Markdown. To copy or change it, add --save <FILE.md>
   atldc read page search <CQL>       With --json also the version of each page and the pages above it. 'ancestor = 123456'
                                      finds all pages below a page
-  atldc <preview|write> issue create --project <KEY> --type <TYPE> --title <TEXT> [--parent <ISSUE>] [--body-file <FILE>] [--fields-file <FILE.json>]
+  atldc <preview|write> issue create --project <KEY> --type <TYPE> --title <TEXT> [--parent <ISSUE>] [--body-file <FILE>] [--set <FIELD=VALUE>]... [--fields-file <FILE.json>]
                                      With --parent and the type for it, such as Sub-task, a sub-task of that issue
   atldc <preview|write> issue comment <ISSUE> --body-file <FILE>
   atldc <preview|write> issue log-work <ISSUE> --time <TIME> [--started <WHEN>] [--body-file <FILE>]
@@ -383,6 +383,9 @@ pub enum ChangeIssue {
         /// Description from FILE, or from stdin with -
         #[arg(long, value_name = "FILE")]
         body_file: Option<PathBuf>,
+        /// Give a field, by name or id, this value
+        #[arg(long, value_name = "FIELD=VALUE")]
+        set: Vec<Entry>,
         /// More fields, by id, as a JSON object in the form of the REST API
         #[arg(long, value_name = "FILE.json")]
         fields_file: Option<PathBuf>,

@@ -184,7 +184,9 @@ const FIRST: [&str; 11] = [
 /// The fields that a new issue of the type `kind` can have.
 pub fn new_fields(client: &Client<'_>, project: &str, kind: &str) -> Result<Value, Failure> {
     let path = ["rest", "api", "2", "issue", "createmeta", project, "issuetypes"];
-    let kinds = client.all(&path, &[], "values")?;
+    let kinds = client.all(&path, &[], "values");
+    // Jira gives no reason if there is no such project.
+    let kinds = kinds.map_err(|failure| failure.and(&format!("asked for the issue types of project {project}")))?;
     let Some(found) = kinds.iter().find(|known| known["name"] == kind) else {
         let names: Vec<_> = kinds.iter().map(|known| text(&known["name"])).collect();
         let message = format!("project {project} has no issue type {kind:?} for you; it has: {}", names.join(", "));
