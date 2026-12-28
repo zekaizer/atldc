@@ -231,6 +231,36 @@ fn a_new_issue_gets_the_fields_of_a_file() {
 }
 
 #[test]
+fn a_sub_task_names_its_parent() {
+    for by_url in [false, true] {
+        let server = answering(made_issue);
+        let url = format!("{}/browse/OPS-7", server.url);
+        let args = [&ISSUE[..8], &["--parent", if by_url { &url } else { "OPS-7" }]].concat();
+        let name = "sub-task";
+        let out = run(name, &lab(&server), &[&["preview"], &args[..]].concat());
+        done(&out);
+        assert!(out.stdout.ends_with("\nTitle: Login fails\nParent: OPS-7\n"), "{}", out.stdout);
+        assert_eq!(server.lines(), [""; 0]);
+
+        done(&run(name, &lab(&server), &[&["write"], &args[..]].concat()));
+        let fields = json!({"project": {"key": "OPS"}, "issuetype": {"name": "Bug"}, "summary": "Login fails",
+                            "parent": {"key": "OPS-7"}});
+        assert_eq!(sent(&server), json!({"fields": fields}));
+    }
+}
+
+/// Jira does not say which issue it does not have.
+#[test]
+fn a_parent_that_is_not_there_is_named() {
+    let server = answering(|| status(404, json!({"errorMessages": ["The issue no longer exists."], "errors": {}})));
+    let args = [&["write"], &ISSUE[..8], &["--parent", "OPS-7"]].concat();
+    let words = ["404: The issue no longer exists.; the parent is OPS-7"];
+    failed(&run("no-parent", &lab(&server), &args), 4, &words);
+    let args = [&["preview"], &ISSUE[..8], &["--parent", "that one"]].concat();
+    failed(&run("no-parent", &lab(&server), &args), 2, &["\"that one\" is not an issue key"]);
+}
+
+#[test]
 fn a_file_of_fields_that_cannot_be_used_is_refused_unsent() {
     let server = answering(made_issue);
     for (more, words) in [
@@ -239,6 +269,7 @@ fn a_file_of_fields_that_cannot_be_used_is_refused_unsent() {
         (file("fields-broken", "{\"a\": }"), ["write-fields-broken.md", "line 1"]),
         (file("fields-summary", "{\"summary\": \"x\"}"), ["write-fields-summary.md", "--title"]),
         (file("fields-description", "{\"description\": \"x\"}"), ["write-fields-description.md", "--body-file"]),
+        (file("fields-parent", "{\"parent\": {\"key\": \"OPS-7\"}}"), ["write-fields-parent.md", "--parent"]),
     ] {
         for grade in ["preview", "write"] {
             let args = [&[grade], &ISSUE[..8], &["--fields-file", &more]].concat();

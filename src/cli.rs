@@ -51,7 +51,8 @@ Commands:
                                      One comment, as Markdown. To copy or change it, add --save <FILE.md>
   atldc read page search <CQL>       With --json also the version of each page and the pages above it. 'ancestor = 123456'
                                      finds all pages below a page
-  atldc <preview|write> issue create --project <KEY> --type <TYPE> --title <TEXT> [--body-file <FILE>] [--fields-file <FILE.json>]
+  atldc <preview|write> issue create --project <KEY> --type <TYPE> --title <TEXT> [--parent <ISSUE>] [--body-file <FILE>] [--fields-file <FILE.json>]
+                                     With --parent and the type for it, such as Sub-task, a sub-task of that issue
   atldc <preview|write> issue comment <ISSUE> --body-file <FILE>
   atldc <preview|write> issue log-work <ISSUE> --time <TIME> [--started <WHEN>] [--body-file <FILE>]
                                      The body is a comment. The remaining estimate gets smaller by the time
@@ -376,6 +377,9 @@ pub enum ChangeIssue {
         kind: String,
         #[arg(long, value_name = "TEXT")]
         title: String,
+        /// Issue key or URL of the issue that this one is a sub-task of
+        #[arg(long, value_name = "ISSUE")]
+        parent: Option<String>,
         /// Description from FILE, or from stdin with -
         #[arg(long, value_name = "FILE")]
         body_file: Option<PathBuf>,
@@ -864,7 +868,9 @@ impl Change {
     /// If the command deletes, and its parts.
     fn parts(&self) -> (bool, Parts<'_>) {
         match self {
-            Change::Issue(ChangeIssue::Create { common, .. }) => (false, (Product::Jira, None, common)),
+            Change::Issue(ChangeIssue::Create { parent, common, .. }) => {
+                (false, (Product::Jira, parent.as_ref(), common))
+            }
             Change::Issue(
                 ChangeIssue::Comment { issue, common, .. }
                 | ChangeIssue::LogWork { issue, common, .. }

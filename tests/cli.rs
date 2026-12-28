@@ -110,6 +110,7 @@ const WRITES: &[&[&str]] = &[
     &["issue", "create", "--project", "OPS", "--type", "Bug", "--title", "Login fails", "--body-file", "note.md"],
     &["issue", "create", "--project", "OPS", "--type", "Bug", "--title", "Login fails"],
     &["issue", "create", "--project", "OPS", "--type", "Bug", "--title", "Login fails", "--fields-file", "f.json"],
+    &["issue", "create", "--project", "OPS", "--type", "Sub-task", "--title", "Write tests", "--parent", "OPS-7"],
     &["issue", "comment", "PROJ-123", "--body-file", "-"],
     &["page", "create", "--space", "DEV", "--title", "Notes", "--parent", "123456", "--body-file", "note.md"],
     &["page", "comment", "123456", "--body-file", "note.md"],
@@ -308,6 +309,15 @@ fn all_issues_of_a_call_are_on_one_server() {
         let rank = atldc("several", Some(TWO), &["preview", "issue", "rank", lab, place, corp]);
         refused(&rank, &[corp, "is on server corp, not on lab"]);
     }
+}
+
+#[test]
+fn a_parent_url_names_the_server_of_a_new_issue() {
+    let parent = "https://jira.lab.example.com/browse/OPS-7";
+    let args =
+        ["preview", "issue", "create", "--project", "OPS", "--type", "Sub-task", "--title", "T", "--parent", parent];
+    reaches(&atldc("issue-parent", Some(TWO), &args), "lab");
+    refused(&atldc("issue-parent", Some(TWO), &[&args[..], &["--server", "corp"]].concat()), &["lab", "corp"]);
 }
 
 #[test]

@@ -194,8 +194,13 @@ pub fn new_fields(client: &Client<'_>, project: &str, kind: &str) -> Result<Valu
 }
 
 /// Fields of a new issue that `issue create` has an option for.
-pub const WITH_OPTION: [(&str, &str); 4] =
-    [("project", "--project"), ("issuetype", "--type"), ("summary", "--title"), ("description", "--body-file")];
+pub const WITH_OPTION: [(&str, &str); 5] = [
+    ("project", "--project"),
+    ("issuetype", "--type"),
+    ("summary", "--title"),
+    ("description", "--body-file"),
+    ("parent", "--parent"),
+];
 /// More values of a field than this are only counted.
 const MOST_VALUES: usize = 20;
 

@@ -131,10 +131,15 @@ pub fn run<'a>(
         })
     };
     match change {
-        Change::Issue(ChangeIssue::Create { project, kind, title, body_file, fields_file, .. }) => {
+        Change::Issue(ChangeIssue::Create { project, kind, title, parent, body_file, fields_file, .. }) => {
+            let parent = parent.as_deref().map(jira::key).transpose()?;
             let body = body_file.as_ref().map(|file| read(file, to_wiki)).transpose()?;
-            let more = fields_file.as_deref().map(read_fields).transpose()?.unwrap_or_default();
-            let shown_more: String = more.iter().map(|(id, value)| format!("{id}: {value}\n")).collect();
+            let mut more = fields_file.as_deref().map(read_fields).transpose()?.unwrap_or_default();
+            let mut shown_more: String = more.iter().map(|(id, value)| format!("{id}: {value}\n")).collect();
+            if let Some(parent) = &parent {
+                shown_more.insert_str(0, &format!("Parent: {parent}\n"));
+                more.insert("parent".to_owned(), json!({"key": parent}));
+            }
             let post = jira::create(base, project, kind, title, body.as_ref().map(|body| body.text.as_str()), more);
             let description = body.as_ref().map_or(String::new(), |body| shown("Description", WIKI, body));
             let about =
@@ -145,7 +150,12 @@ pub fn run<'a>(
                     |failure| {
                         // Jira names each field that is missing or has a value that it does not take.
                         let note = "atldc read issue fields shows what a new issue needs and which values it takes";
-                        if failure.status == Some(400) { failure.and(note) } else { failure }
+                        match (failure.status, &parent) {
+                            (Some(400), _) => failure.and(note),
+                            // The answer does not say what is not there.
+                            (Some(404), Some(parent)) => failure.and(&format!("the parent is {parent}")),
+                            _ => failure,
+                        }
                     },
                 )
             };

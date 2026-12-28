@@ -257,6 +257,12 @@ atldc write issue link PROJ-1 "is blocked by" PROJ-2
 atldc write issue link-url PROJ-1 "https://wiki.example.com/pages/viewpage.action?pageId=123456" --title "Deploy guide"
 ```
 
+This makes a sub-task, and `read issue show PROJ-1` names it with its status:
+
+```bash
+atldc write issue create --project PROJ --type Sub-task --title "Write tests" --parent PROJ-1
+```
+
 A project can need fields that `issue create` has no option for. This lists them, and `--fields-file` takes
 their values as a JSON object:
 
