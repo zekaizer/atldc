@@ -114,7 +114,7 @@ dependencies = [
 
 [[package]]
 name = "atldc"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "clap",
  "dc-markup",
@@ -379,7 +379,7 @@ checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
 
 [[package]]
 name = "dc-markup"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "comrak",
  "quick-xml 0.43.0",
@@ -1941,7 +1941,7 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "svg-source"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "quick-xml 0.43.0",
  "sha2",
