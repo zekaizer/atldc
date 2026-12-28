@@ -21,6 +21,13 @@ const FILE: (&str, &str) = ("svg", "image/svg+xml");
 
 const SPACE: [char; 4] = [' ', '\t', '\r', '\n'];
 
+/// FNV-1a. The same content has the same hash in every version.
+pub fn hash(content: &[u8]) -> u64 {
+    content
+        .iter()
+        .fold(0xcbf2_9ce4_8422_2325, |hash: u64, byte| (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3))
+}
+
 /// An image as a file of its own.
 pub struct Drawing {
     pub name: String,
@@ -119,10 +126,7 @@ impl Drawing {
     }
 
     fn file(content: Vec<u8>, stem: &str, (ending, media_type): (&str, &'static str)) -> Drawing {
-        // FNV-1a
-        let hash = content
-            .iter()
-            .fold(0xcbf2_9ce4_8422_2325, |hash: u64, byte| (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3));
+        let hash = hash(&content);
         let name = format!("{stem}-{hash:016x}.{ending}");
         Drawing { name, media_type, content, hash, width: None, title: String::new(), lost: Vec::new() }
     }

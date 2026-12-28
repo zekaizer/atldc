@@ -1,0 +1,367 @@
+//! Runs the commands that replace what exists, against servers of the test's own. The answers have the shape that Jira
+//! 9.12 and Confluence 9.2 give.
+
+mod common;
+
+use std::fs;
+use std::path::PathBuf;
+
+use serde_json::{Value, json};
+
+use common::{Out, Reply, Server, configure, done, failed, lab, lab_with_macros, ok, run, status};
+
+const GRADES: [&str; 2] = ["preview", "write"];
+const UPDATE_PAGE: [&str; 3] = ["page", "update", "123"];
+const UPDATE_PAGE_COMMENT: [&str; 4] = ["page", "update-comment", "123", "778"];
+const UPDATE_ISSUE: [&str; 3] = ["issue", "update", "PROJ-1"];
+const UPDATE_ISSUE_COMMENT: [&str; 4] = ["issue", "update-comment", "PROJ-1", "10100"];
+const UPDATES: [&[&str]; 4] = [&UPDATE_PAGE, &UPDATE_PAGE_COMMENT, &UPDATE_ISSUE, &UPDATE_ISSUE_COMMENT];
+
+/// The bodies on the server.
+#[derive(Clone)]
+struct Bodies {
+    page: &'static str,
+    page_comment: &'static str,
+    issue: Value,
+    issue_comment: &'static str,
+}
+
+fn plain() -> Bodies {
+    Bodies {
+        page: "<p>Old page</p>",
+        page_comment: "<p>Old note</p>",
+        issue: json!("Old issue"),
+        issue_comment: "Old remark",
+    }
+}
+
+/// FNV-1a, as `read` prints it.
+fn hash(body: &str) -> String {
+    let hash = body
+        .bytes()
+        .fold(0xcbf2_9ce4_8422_2325, |hash: u64, byte| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3));
+    format!("{hash:016x}")
+}
+
+impl Bodies {
+    /// The hash of the body that `command` replaces.
+    fn hash(&self, command: &[&str]) -> String {
+        hash(match (command[0], command.len()) {
+            ("page", 3) => self.page,
+            ("page", _) => self.page_comment,
+            (_, 3) => self.issue.as_str().unwrap_or_default(),
+            _ => self.issue_comment,
+        })
+    }
+
+    fn answer(&self, line: &str) -> Reply {
+        let by = json!({"username": "kim", "displayName": "Kim", "name": "kim"});
+        let storage = |body: &str| json!({"storage": {"value": body, "representation": "storage"}});
+        let version = json!({"number": 7, "when": "2026-12-25T02:59:51.436Z", "by": by});
+        let space = json!({"key": "DEV", "name": "Development"});
+        let comment = json!({"id": "10100", "author": by, "created": "2026-12-25", "updated": "2026-12-25",
+                             "body": self.issue_comment});
+        match line.split('?').next().expect("line") {
+            "GET /rest/api/user/current" => ok(json!({"type": "known", "username": "kim"})),
+            "GET /rest/api/2/myself" => ok(json!({"name": "kim"})),
+            "GET /rest/api/content/123" => ok(json!({"id": "123", "type": "page", "title": "Notes", "space": space,
+                "version": version, "body": storage(self.page)})),
+            "GET /rest/api/content/778" => ok(json!({"id": "778", "type": "comment", "title": "Re: Notes",
+                "space": space, "version": version, "container": {"id": "123", "type": "page"},
+                "body": storage(self.page_comment)})),
+            "GET /rest/api/content/123/child/attachment" => ok(json!({"results": [], "_links": {}})),
+            "GET /rest/api/2/issue/PROJ-1/comment/10100" => ok(comment),
+            "GET /rest/api/2/issue/PROJ-1" => ok(json!({"key": "PROJ-1", "names": {}, "fields": {
+                "summary": "Login fails", "description": self.issue, "attachment": [],
+                "comment": {"total": 1, "comments": [comment]}}})),
+            "PUT /rest/api/content/123" => ok(json!({"id": "123", "type": "page"})),
+            "PUT /rest/api/content/778" => ok(json!({"id": "778", "type": "comment"})),
+            "PUT /rest/api/2/issue/PROJ-1" => Reply { body: vec![], ..status(204, json!(0)) },
+            "PUT /rest/api/2/issue/PROJ-1/comment/10100" => ok(json!({"id": "10100"})),
+            line if line.starts_with("POST ") && line.contains("/attachment") => ok(json!({"results": []})),
+            _ => status(404, json!({"message": "No content found", "errorMessages": []})),
+        }
+    }
+
+    fn serve(self) -> Server {
+        Server::by_line(move |line, _| self.answer(line))
+    }
+}
+
+/// The requests that could change something.
+fn changes(server: &Server) -> Vec<String> {
+    server.lines().into_iter().filter(|line| !line.starts_with("GET ")).collect()
+}
+
+fn sent(server: &Server) -> Value {
+    let requests = server.requests.lock().expect("requests");
+    serde_json::from_slice(&requests.last().expect("request").body).expect("JSON")
+}
+
+/// A file for --body-file. `name` must be unique per test.
+fn file(name: &str, content: &str) -> String {
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("change-{name}.md"));
+    fs::write(&path, content).expect("body file");
+    path.to_str().expect("path").to_owned()
+}
+
+/// Runs an update with a new text and the hash of the old one.
+fn update(name: &str, server: &Server, grade: &str, command: &[&str], hash: &str, more: &[&str]) -> Out {
+    let body = file(name, "New *text*\n");
+    let args = [&[grade], command, &["--body-file", &body, "--body-hash", hash], more].concat();
+    run(name, &lab(server), &args)
+}
+
+#[test]
+fn a_body_is_replaced_and_nothing_else() {
+    let storage = json!({"storage": {"value": "<p>New <em>text</em></p>", "representation": "storage"}});
+    let page = json!({"type": "page", "title": "Notes", "version": {"number": 8}, "body": storage});
+    let comment = json!({"type": "comment", "title": "Re: Notes", "version": {"number": 8}, "body": storage});
+    for (command, line, body, named) in [
+        (UPDATES[0], "PUT /rest/api/content/123", page, "page 123 Notes\n{}/pages/viewpage.action?pageId=123"),
+        (
+            UPDATES[1],
+            "PUT /rest/api/content/778",
+            comment,
+            "comment 778 on page 123\n{}/pages/viewpage.action?pageId=123&focusedCommentId=778",
+        ),
+        (
+            UPDATES[2],
+            "PUT /rest/api/2/issue/PROJ-1",
+            json!({"fields": {"description": "New _text_"}}),
+            "issue PROJ-1 Login fails\n{}/browse/PROJ-1",
+        ),
+        (
+            UPDATES[3],
+            "PUT /rest/api/2/issue/PROJ-1/comment/10100",
+            json!({"body": "New _text_"}),
+            "comment 10100 on PROJ-1\n{}/browse/PROJ-1?focusedCommentId=10100",
+        ),
+    ] {
+        let server = plain().serve();
+        let out = update("replaced", &server, "write", command, &plain().hash(command), &[]);
+        done(&out);
+        assert_eq!(changes(&server), [line]);
+        assert_eq!(server.lines().last().map(String::as_str), Some(line));
+        assert_eq!(sent(&server), body);
+        assert_eq!(out.stdout, format!("Changed {} (server lab)\n", named.replace("{}", &server.url)));
+    }
+}
+
+#[test]
+fn the_hash_that_read_prints_is_the_one_that_write_takes() {
+    let issue = Bodies { issue: Value::Null, ..plain() };
+    for (read, command) in [
+        (&["read", "page", "show", "123"][..], UPDATES[0]),
+        (&["read", "page", "comment", "123", "778"], UPDATES[1]),
+        (&["read", "issue", "show", "PROJ-1", "--fields", "description"], UPDATES[2]),
+        (&["read", "issue", "comment", "PROJ-1", "10100"], UPDATES[3]),
+    ] {
+        let server = issue.clone().serve();
+        let names = r#""names":{"description":"Description"}"#;
+        let bodies = issue.clone();
+        let reading = Server::by_line(move |line, _| {
+            let reply = bodies.answer(line);
+            let body = String::from_utf8(reply.body).expect("UTF-8").replace(r#""names":{}"#, names);
+            Reply { body: body.into(), ..reply }
+        });
+        let out = run("hash", &lab(&reading), read);
+        done(&out);
+        let hash = out.stdout.split_once("\nBody hash: ").expect("hash").1.split('\n').next().expect("line");
+        done(&update("hash", &server, "write", command, hash, &[]));
+    }
+}
+
+#[test]
+fn a_body_that_is_not_the_one_that_was_read_stays() {
+    for command in UPDATES {
+        for grade in GRADES {
+            let server = plain().serve();
+            let out = update("other-hash", &server, grade, command, &hash("Older"), &[]);
+            failed(&out, 2, &[&hash("Older"), "read it again", "nothing was changed"]);
+            // With the hash, the next call could skip the reading.
+            assert!(!out.stderr.contains(&plain().hash(command)), "{}", out.stderr);
+            assert_eq!(changes(&server), [""; 0]);
+        }
+    }
+}
+
+#[test]
+fn a_body_with_what_markdown_cannot_hold_is_replaced_only_on_demand() {
+    let bodies = Bodies {
+        page: "<p>a <ac:emoticon ac:name=\"tick\" /></p>",
+        page_comment: "<p>Not XML",
+        issue: json!("{color:red}a{color}"),
+        issue_comment: "{panel:bgColor=red}\na\n{panel}",
+    };
+    for (command, loss) in UPDATES.into_iter().zip(["emoticon", "not converted", "colour", "colour"]) {
+        for grade in GRADES {
+            let server = bodies.clone().serve();
+            let call = |more| update("loss", &server, grade, command, &bodies.hash(command), more);
+            failed(&call(&[]), 2, &["Markdown cannot hold", loss, "--allow-loss", "nothing was changed"]);
+            assert_eq!(changes(&server), [""; 0]);
+            let out = call(&["--allow-loss"]);
+            done(&out);
+            assert_eq!(changes(&server).len(), usize::from(grade == "write"));
+            assert_eq!(out.stdout.contains(loss), grade == "preview", "{}", out.stdout);
+        }
+    }
+}
+
+#[test]
+fn a_preview_of_an_update_shows_the_new_body_and_changes_nothing() {
+    for (command, about) in [
+        (UPDATES[0], "Change of page 123 Notes\n\nNew body (Confluence storage format):\n<p>New <em>text</em></p>\n"),
+        (UPDATES[3], "Change of comment 10100 on PROJ-1\n\nNew body (Jira wiki markup):\nNew _text_\n"),
+    ] {
+        let server = plain().serve();
+        let out = update("preview", &server, "preview", command, &plain().hash(command), &[]);
+        done(&out);
+        let head = "Preview: nothing was changed. The same command with write sends this to server lab at";
+        assert_eq!(out.stdout, format!("{head} {}/\n\n{about}", server.url));
+        assert_eq!(changes(&server), [""; 0]);
+    }
+}
+
+#[test]
+fn the_json_of_a_preview_has_the_request_of_the_write() {
+    for command in UPDATES {
+        let server = plain().serve();
+        let call = |grade| {
+            let out = update("json", &server, grade, command, &plain().hash(command), &["--json"]);
+            done(&out);
+            serde_json::from_str::<Value>(&out.stdout).expect("JSON")
+        };
+        let preview = call("preview");
+        assert_eq!(changes(&server), [""; 0]);
+        let written = call("write");
+        let line = server.lines().pop().expect("line");
+        let url = format!("{}{}", server.url, line.strip_prefix("PUT ").expect("PUT"));
+        assert_eq!(preview["request"], json!({"method": "PUT", "url": url, "body": sent(&server)}));
+        assert_eq!(written["response"].is_null(), command == UPDATE_ISSUE);
+    }
+}
+
+#[test]
+fn somebody_who_was_faster_is_not_overwritten() {
+    let message = "Version must be incremented on update. Current version is: 8.";
+    for command in &UPDATES[..2] {
+        let server = Server::by_line(move |line, _| {
+            if line.starts_with("PUT ") { status(409, json!({"message": message})) } else { plain().answer(line) }
+        });
+        let out = update("faster", &server, "write", command, &plain().hash(command), &[]);
+        failed(&out, 2, &["409", message, "was not changed", "read it again"]);
+        assert_eq!(changes(&server).len(), 1);
+    }
+}
+
+#[test]
+fn an_update_that_may_have_worked_says_so() {
+    for command in UPDATES {
+        for (reply, code, is_unsure) in [
+            ((|| status(0, json!(0))) as fn() -> Reply, 1, true),
+            (|| status(504, json!(0)), 1, true),
+            (|| Reply { body: "<html>Sign in</html>".into(), ..ok(json!(0)) }, 1, true),
+            (|| status(400, json!({"message": "Bad", "errorMessages": ["Bad"]})), 1, false),
+            (|| status(403, json!({"message": "No permission"})), 4, false),
+            (|| status(429, json!(0)).header("Retry-After", "0"), 5, false),
+        ] {
+            let server =
+                Server::by_line(move |line, _| if line.starts_with("PUT ") { reply() } else { plain().answer(line) });
+            let out = update("unsure", &server, "write", command, &plain().hash(command), &[]);
+            failed(&out, code, &[]);
+            assert_eq!(out.stderr.contains("may have been changed all the same"), is_unsure, "{}", out.stderr);
+            assert_eq!(changes(&server).len(), if code == 5 { 3 } else { 1 });
+        }
+    }
+}
+
+const SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"9\"/>";
+
+#[test]
+fn a_replaced_body_comes_after_its_images() {
+    let body = file("images", &format!("One\n\n{SVG}\n"));
+    for command in UPDATES {
+        let hash = plain().hash(command);
+        let args = [&["write"], command, &["--body-file", &body, "--body-hash", &hash]].concat();
+        let server = plain().serve();
+        let out = run("images", &lab(&server), &args);
+        done(&out);
+        let [image, text] = &changes(&server)[..] else { panic!("{:?}", server.lines()) };
+        assert!(image.starts_with("POST ") && image.contains("/attachment"), "{image}");
+        assert!(text.starts_with("PUT "), "{text}");
+        let name = out.stdout.split_once("attached: ").expect("name").1.trim_end();
+        assert!(sent(&server).to_string().contains(name), "{name}");
+
+        for (failing, code, words) in [
+            ("POST ", 4, ["not attached: image-", "was not changed"]),
+            ("PUT ", 4, ["images are attached", "was not changed"]),
+        ] {
+            let server =
+                Server::by_line(
+                    move |line, _| {
+                        if line.starts_with(failing) { status(403, json!({})) } else { plain().answer(line) }
+                    },
+                );
+            failed(&run("images", &lab(&server), &args), code, &words);
+        }
+        let server =
+            Server::by_line(
+                move |line, _| {
+                    if line.starts_with("PUT ") { status(409, json!({})) } else { plain().answer(line) }
+                },
+            );
+        failed(&run("images", &lab(&server), &args), 1, &["images are attached", "read it again"]);
+    }
+}
+
+#[test]
+fn a_macro_that_the_server_does_not_have_stops_the_update() {
+    let body = file("macro", "```puml\na\n```\n");
+    let server = Server::by_line(|line, _| match line {
+        "POST /rest/api/contentbody/convert/view" => ok(json!({"value": "<img class=\"wysiwyg-unknown-macro\" />"})),
+        _ => plain().answer(line),
+    });
+    for command in &UPDATES[..2] {
+        let hash = plain().hash(command);
+        let args = [&["write"], *command, &["--body-file", &body, "--body-hash", &hash]].concat();
+        failed(&run("macro", &lab_with_macros(&server), &args), 2, &["no macro plantuml"]);
+    }
+    assert!(!changes(&server).iter().any(|line| line.starts_with("PUT ")), "{:?}", server.lines());
+}
+
+#[test]
+fn a_command_takes_only_what_it_names() {
+    let server = plain().serve();
+    let old = plain();
+    for (command, hash, reason) in [
+        (&["page", "update", "778"][..], hash(old.page_comment), "778 is no page; its type is comment"),
+        (&["page", "update-comment", "123", "123"], hash(old.page), "page 123 has no comment 123"),
+        (&["page", "update-comment", "124", "778"], hash(old.page_comment), "page 124 has no comment 778"),
+        (&["issue", "update-comment", "PROJ-1", "5"], hash(""), "404"),
+    ] {
+        for grade in GRADES {
+            failed(&update("named", &server, grade, command, &hash, &[]), 4, &[reason]);
+        }
+    }
+    assert_eq!(changes(&server), [""; 0]);
+}
+
+#[test]
+fn a_read_only_server_shows_the_preview_of_an_update_only() {
+    let server = plain().serve();
+    let body = file("read-only", "New\n");
+    let hash = plain().hash(&UPDATE_PAGE);
+    let call = |grade| {
+        let config = lab(&server).replace("[servers.lab]\n", "[servers.lab]\nread_only = true\n");
+        configure("read-only", &config);
+        common::call(
+            "read-only",
+            &[&[grade], &UPDATE_PAGE[..], &["--body-file", &body, "--body-hash", &hash]].concat(),
+            "",
+        )
+    };
+    failed(&call("write"), 2, &["read_only"]);
+    done(&call("preview"));
+    assert_eq!(changes(&server), [""; 0]);
+}

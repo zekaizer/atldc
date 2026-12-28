@@ -1,21 +1,59 @@
 //! The commands that `preview` shows and `write` sends. Both get their request here, so the two cannot differ.
 
 use std::borrow::Borrow;
+use std::cell::OnceCell;
 use std::path::Path;
 
 use dc_markup::{Body, Draw, Image, Lost, markdown_to_storage, markdown_to_wiki};
 use serde_json::{Map, Value, json};
 use url::Url;
 
-use crate::cli::{Change, ChangeIssue, ChangePage};
+use crate::cli::{Change, ChangeIssue, ChangePage, Replace};
 use crate::http::{Client, Failure, Method, Request};
 use crate::parts::Output;
 use crate::servers::Selected;
 use crate::{confluence, jira, mermaid};
 
-/// Sends the change. Without a client, shows what would be sent.
-pub fn run(change: &Change, server: &Selected<'_>, client: Option<&Client<'_>>, json: bool) -> Result<Output, Failure> {
+/// A body on the server that a command replaces.
+pub struct Old {
+    /// `page 123 Notes`, for example.
+    pub name: String,
+    /// What a browser shows it at.
+    pub url: Url,
+    pub body: String,
+    /// What Markdown cannot hold of `body`.
+    pub loss: Option<String>,
+}
+
+impl Old {
+    /// Refuses if the body is not the one that was read. The refusal keeps the hash of the present one to itself: with it,
+    /// the next call could skip the reading.
+    fn check(&self, hash: &str) -> Result<(), Failure> {
+        if crate::body_hash(&self.body) == hash {
+            return Ok(());
+        }
+        let name = &self.name;
+        Err(Failure::refused(format!("the body of {name} does not have the hash {hash}; {UNCHANGED}; read it again")))
+    }
+}
+
+const UNCHANGED: &str = "nothing was changed";
+
+/// Sends the change if `sends` is set. Else shows what would be sent, and connects only to look at what exists.
+pub fn run<'a>(
+    change: &Change,
+    server: &Selected<'a>,
+    connect: impl Fn() -> Result<Client<'a>, String>,
+    sends: bool,
+    json: bool,
+) -> Result<Output, Failure> {
     let base = server.base;
+    let connection = OnceCell::new();
+    let connected = || match connection.get() {
+        Some(client) => Ok(client),
+        None => connect().map_err(Failure::refused).map(|client| connection.get_or_init(|| client)),
+    };
+    let client = if sends { Some(connected()?) } else { None };
     let printer = Printer { server, client, json };
     let to_storage: Convert<'_> =
         &|markdown, file, draw| markdown_to_storage(markdown, file, draw, server.confluence_macros);
@@ -50,6 +88,24 @@ pub fn run(change: &Change, server: &Selected<'_>, client: Option<&Client<'_>>, 
             let made = |made: &Value| jira::made_comment_text(base, &key, made);
             printer.finish(&post, &body.lost, &body.images, &about, send, made)
         }
+        Change::Issue(ChangeIssue::Update { issue, body, replace, .. }) => {
+            let key = jira::key(issue).map_err(Failure::refused)?;
+            let body = read(&body.body_file, &markdown_to_wiki)?;
+            let old = jira::old_issue(connected()?, &key)?;
+            let request = jira::update(base, &key, &body.text);
+            printer.replace(&old, replace, &request, WIKI, &body, |client| {
+                attach_missing(client, &jira::attachments_url(base, &key), &jira::missing(client, &key, &body.images)?)
+            })
+        }
+        Change::Issue(ChangeIssue::UpdateComment { issue, comment, body, replace, .. }) => {
+            let key = jira::key(issue).map_err(Failure::refused)?;
+            let body = read(&body.body_file, &markdown_to_wiki)?;
+            let old = jira::old_comment(connected()?, &key, comment)?;
+            let request = jira::update_comment(base, &key, comment, &body.text);
+            printer.replace(&old, replace, &request, WIKI, &body, |client| {
+                attach_missing(client, &jira::attachments_url(base, &key), &jira::missing(client, &key, &body.images)?)
+            })
+        }
         Change::Page(ChangePage::Create { space, title, parent, body, .. }) => {
             let parent = parent.as_ref().map(|parent| confluence::page(parent, base)).transpose();
             let parent = parent.map_err(Failure::refused)?;
@@ -83,7 +139,36 @@ pub fn run(change: &Change, server: &Selected<'_>, client: Option<&Client<'_>>, 
             let made = |made: &Value| confluence::made_text("comment", made);
             printer.finish(&post, &body.lost, &body.images, &about, send, made)
         }
+        Change::Page(ChangePage::Update { page, body, replace, .. }) => {
+            let page = confluence::page(page, base).map_err(Failure::refused)?;
+            let body = read(&body.body_file, to_storage)?;
+            let (found, old) = confluence::old_page(connected()?, &page, server.confluence_macros)?;
+            let id = found["id"].as_str().unwrap_or("-");
+            let request = confluence::update(base, &found, &body.text);
+            printer.replace(&old, replace, &request, STORAGE, &body, |client| {
+                confluence::refuse_unknown(client, server, &body.macros)?;
+                let missing = confluence::missing(client, id, &body.images)?;
+                attach_missing(client, &confluence::attachments_url(base, id), &missing)
+            })
+        }
+        Change::Page(ChangePage::UpdateComment { page, comment, body, replace, .. }) => {
+            let page = confluence::page(page, base).map_err(Failure::refused)?;
+            let body = read(&body.body_file, to_storage)?;
+            let (found, old) = confluence::old_comment(connected()?, &page, comment, server.confluence_macros)?;
+            let id = found["container"]["id"].as_str().unwrap_or("-");
+            let request = confluence::update(base, &found, &body.text);
+            printer.replace(&old, replace, &request, STORAGE, &body, |client| {
+                confluence::refuse_unknown(client, server, &body.macros)?;
+                let missing = confluence::missing(client, id, &body.images)?;
+                attach_missing(client, &confluence::attachments_url(base, id), &missing)
+            })
+        }
     }
+}
+
+/// Attaches the images and says if there were any.
+fn attach_missing(client: &Client<'_>, attachments: &Url, missing: &[&Image]) -> Result<bool, Failure> {
+    attach(client, attachments, missing).map(|()| !missing.is_empty())
 }
 
 type Convert<'a> = &'a dyn Fn(&str, &dyn Fn(&str) -> Option<Vec<u8>>, Draw<'_>) -> Result<Body, String>;
@@ -222,6 +307,53 @@ struct Printer<'a> {
 }
 
 impl Printer<'_> {
+    /// Puts `body` in place of `old`, if that is what the caller has read. `prepare` does what comes before `request`, and
+    /// says if it attached images.
+    fn replace(
+        &self,
+        old: &Old,
+        replace: &Replace,
+        request: &Request,
+        format: &str,
+        body: &Body,
+        prepare: impl Fn(&Client<'_>) -> Result<bool, Failure>,
+    ) -> Result<Output, Failure> {
+        let name = &old.name;
+        old.check(&replace.body_hash)?;
+        let loss = match &old.loss {
+            None => String::new(),
+            Some(loss) if replace.allow_loss => format!("Removes what Markdown cannot hold: {loss}\n"),
+            Some(loss) => {
+                return Err(Failure::refused(format!(
+                    "the body of {name} has what Markdown cannot hold: {loss}; {UNCHANGED}; --allow-loss replaces it \
+                     all the same"
+                )));
+            }
+        };
+        let about = format!("Change of {name}\n{loss}{}", shown("New body", format, body));
+        let send = |client: &Client<'_>| {
+            let note =
+                format!("{name} was not changed; to send it again is safe, as images that are attached are skipped");
+            let has_attached = prepare(client).map_err(|failure| failure.and(&note))?;
+            client.send(request).map_err(|failure| {
+                let failure = if has_attached { failure.and("its new images are attached") } else { failure };
+                match failure.status {
+                    _ if failure.unsure => {
+                        failure.and(&format!("{name} may have been changed all the same, so read it again"))
+                    }
+                    // Of Confluence only: the version is not the next one any more.
+                    Some(409) => {
+                        let code = if has_attached { failure.code } else { Failure::REFUSED };
+                        let note = format!("somebody else was faster, so {name} was not changed; read it again");
+                        Failure { code, ..failure }.and(&note)
+                    }
+                    _ => failure.and(&format!("{name} was not changed")),
+                }
+            })
+        };
+        self.finish(request, &body.lost, &body.images, &about, send, |_| format!("{name}\n{}", old.url))
+    }
+
     /// `about` is the text of a preview, `send` sends `post` with the images, and `made` gives the text for its answer.
     fn finish(
         &self,
@@ -253,7 +385,10 @@ impl Printer<'_> {
                 crate::json_line(&preview)
             }
             (None, false) => {
-                let first = "Preview: nothing was sent. The same command with write sends this to server";
+                // For a change of what exists, the server was asked for it.
+                let not_done = if matches!(post.method, Method::Post) { "sent" } else { "changed" };
+                let first =
+                    format!("Preview: nothing was {not_done}. The same command with write sends this to server");
                 format!("{first} {name} at {base}\n\n{about}")
             }
             (Some(answer), true) => {
@@ -262,7 +397,12 @@ impl Printer<'_> {
             (Some(answer), false) => {
                 let simplified = simplified.map_or(String::new(), |lost| format!("simplified: {lost}\n"));
                 let attached = if images.is_empty() { String::new() } else { format!("attached: {}\n", names(images)) };
-                format!("Created {} (server {name})\n{attached}{simplified}", made(&answer))
+                let done = match post.method {
+                    Method::Post => "Created",
+                    Method::Put => "Changed",
+                    Method::Delete => "Deleted",
+                };
+                format!("{done} {} (server {name})\n{attached}{simplified}", made(&answer))
             }
         };
         Ok(Output { text, note: None })

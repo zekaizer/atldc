@@ -6,6 +6,7 @@ use percent_encoding::percent_decode_str;
 use serde_json::{Value, json};
 use url::Url;
 
+use crate::change::Old;
 use crate::http::{Client, Failure, Request, below};
 use crate::jira::{one_line, quote};
 use crate::parts::Long;
@@ -170,7 +171,8 @@ pub fn comments_text(client: &Client<'_>, page: &Value, comments: &[Value], macr
     let mut out = format!("Comments: {}{rule}\n", comments.len());
     for comment in comments {
         let (format, body, _) = body(client, comment, macros);
-        out += &format!("\n[{}] {} ({format})\n{}\n", text(&comment["id"]), origin(comment), quote(&body));
+        let (id, hash) = (text(&comment["id"]), crate::body_hash(stored(comment)));
+        out += &format!("\n[{id}] {}, body hash {hash} ({format})\n{}\n", origin(comment), quote(&body));
     }
     Long { what: "list of comments", head, body: out, markdown: true }
 }
@@ -193,10 +195,15 @@ fn origin(comment: &Value) -> String {
 
 fn comment_head(client: &Client<'_>, comment: &Value) -> String {
     let (id, page) = (text(&comment["id"]), text(&comment["container"]["id"]));
-    let mut url = page_link(client, &page);
-    url.query_pairs_mut().append_pair("focusedCommentId", &id);
+    let url = comment_link(client, &page, &id);
     let head = format!("Comment {id} on page {page}\n{url} (server {})\n\n", client.server);
     format!("{head}Author: {}\n{}", origin(comment), version(comment))
+}
+
+fn comment_link(client: &Client<'_>, page: &str, id: &str) -> Url {
+    let mut url = page_link(client, page);
+    url.query_pairs_mut().append_pair("focusedCommentId", id);
+    url
 }
 
 /// Writes the body to `file` and says what `show_text` says of the rest.
@@ -246,8 +253,9 @@ fn head(client: &Client<'_>, page: &Value) -> String {
 }
 
 fn version(content: &Value) -> String {
-    let version = &content["version"];
-    format!("Version: {}, {}, {}\n", version["number"], text(&version["when"]), user(&version["by"]))
+    let (version, hash) = (&content["version"], crate::body_hash(stored(content)));
+    let when = text(&version["when"]);
+    format!("Version: {}, {when}, {}\nBody hash: {hash}\n", version["number"], user(&version["by"]))
 }
 
 fn user(user: &Value) -> String {
@@ -297,6 +305,52 @@ pub fn create(base: &Url, space: &str, title: &str, parent: Option<&str>, body: 
 pub fn comment(base: &Url, page: &str, body: &str) -> Request {
     let comment = json!({"type": "comment", "container": {"id": page, "type": "page"}, "body": storage(body)});
     Request::post(below(base, &["rest", "api", "content"]), comment)
+}
+
+/// The page as it is, for a change of it.
+pub fn old_page(client: &Client<'_>, page: &Page, macros: &Macros) -> Result<(Value, Old), Failure> {
+    let found = find(client, page, "body.storage,version,space")?;
+    let (id, kind) = (text(&found["id"]), text(&found["type"]));
+    if !["page", "blogpost"].contains(&kind.as_str()) {
+        return Err(Failure::new(Failure::NOT_FOUND, format!("{id} is no page; its type is {kind}")));
+    }
+    let old = Old {
+        name: format!("{kind} {id} {}", text(&found["title"])),
+        url: page_link(client, &id),
+        body: stored(&found).to_owned(),
+        loss: loss(client, &found, macros),
+    };
+    Ok((found, old))
+}
+
+/// As `old_page`, for a comment.
+pub fn old_comment(client: &Client<'_>, page: &Page, id: &str, macros: &Macros) -> Result<(Value, Old), Failure> {
+    let found = show_comment(client, page, id)?;
+    let page = text(&found["container"]["id"]);
+    let old = Old {
+        name: format!("comment {id} on page {page}"),
+        url: comment_link(client, &page, id),
+        body: stored(&found).to_owned(),
+        loss: loss(client, &found, macros),
+    };
+    Ok((found, old))
+}
+
+/// What Markdown cannot hold of the body.
+fn loss(client: &Client<'_>, content: &Value, macros: &Macros) -> Option<String> {
+    match markdown(client, content, &|_| None, macros) {
+        Ok(markdown) => (!markdown.lost.is_empty()).then(|| markdown.lost.to_string()),
+        Err(e) => Some(format!("all of it, as it is not converted: {e}")),
+    }
+}
+
+/// Replaces the body of `old`, which is a page or a comment. A page keeps its parent if none is given.
+pub fn update(base: &Url, old: &Value, body: &str) -> Request {
+    let next = old["version"]["number"].as_u64().unwrap_or_default() + 1;
+    let new = json!({
+        "type": old["type"], "title": old["title"], "version": {"number": next}, "body": storage(body)
+    });
+    Request::put(page_url(base, &text(&old["id"])), new)
 }
 
 /// Refuses if the server lacks one of the macros in `used`. It would take a body with it all the same and show a

@@ -46,8 +46,8 @@ fn run(cli: Cli) -> Result<Output, Failure> {
         Grade::Read(command) => {
             read(command, &connect().map_err(Failure::refused)?, server.confluence_macros, call.json)
         }
-        Grade::Preview(command) => change::run(command, &server, None, call.json),
-        Grade::Write(command) => change::run(command, &server, Some(&connect().map_err(Failure::refused)?), call.json),
+        Grade::Preview(command) => change::run(command, &server, connect, false, call.json),
+        Grade::Write(command) => change::run(command, &server, connect, true, call.json),
     }
 }
 
@@ -137,6 +137,11 @@ fn count(shown: usize, total: &Value, limit: u32, most: &Value, what: &str, serv
         _ => "raise --limit or narrow the query",
     };
     format!("{shown} of {total} {what}{plural} on server {server}; {advice} for the rest\n")
+}
+
+/// Names a body that was read, so that a change can ask for this one and no other.
+fn body_hash(body: &str) -> String {
+    format!("{:016x}", dc_markup::hash(body.as_bytes()))
 }
 
 /// `text` without the control characters that command a terminal. Other users wrote much of it.

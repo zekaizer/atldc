@@ -105,6 +105,15 @@ atldc read page show https://wiki.example.com/display/DEV/Notes --save notes.md
 atldc preview page create --space DEV --title "Notes" --body-file notes.md --server corp
 ```
 
+To change a page, change the saved file and send it back with the hash that `read` printed:
+
+```bash
+atldc write page update 123456 --body-file notes.md --body-hash 32d2e1277b8c18e8
+```
+
+If somebody has changed the page since, or if it has something that Markdown cannot hold, such as a macro, atldc
+refuses and says so. The same goes for the description of an issue and for comments.
+
 A project can need fields that `issue create` has no option for. This lists them, and `--fields-file` takes
 their values as a JSON object:
 

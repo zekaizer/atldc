@@ -32,8 +32,14 @@ Commands:
   atldc read page search <CQL>
   atldc <preview|write> issue create --project <KEY> --type <TYPE> --title <TEXT> [--body-file <FILE>] [--fields-file <FILE.json>]
   atldc <preview|write> issue comment <ISSUE> --body-file <FILE>
+  atldc <preview|write> issue update <ISSUE> --body-file <FILE> --body-hash <HASH> [--allow-loss]
+                                     Replace the description
+  atldc <preview|write> issue update-comment <ISSUE> <COMMENT> --body-file <FILE> --body-hash <HASH> [--allow-loss]
   atldc <preview|write> page create --space <KEY> --title <TEXT> [--parent <PAGE>] --body-file <FILE>
   atldc <preview|write> page comment <PAGE> --body-file <FILE>
+  atldc <preview|write> page update <PAGE> --body-file <FILE> --body-hash <HASH> [--allow-loss]
+                                     Replace the body
+  atldc <preview|write> page update-comment <PAGE> <COMMENT> --body-file <FILE> --body-hash <HASH> [--allow-loss]
 
 <ISSUE> is an issue key or its URL. <PAGE> is a page id or its URL. <COMMENT> is the id of a comment.
 The same id can exist on several servers, as a different issue or page.
@@ -53,6 +59,10 @@ Options:
                        would show as plain text. SVG, PNG, JPEG, GIF, WebP and BMP files that it shows by a relative path
                        are attached. A ```mermaid block is attached as an image of the diagram.
                        On a page, a block in a language of confluence_macros in config.toml is sent as that macro instead
+  --body-hash <HASH>   The hash that read prints with the body that is to be replaced. If the body on the server has another
+                       hash by now, nothing is changed
+  --allow-loss         Replace a body although it has something that Markdown cannot hold, which is then gone. Without this
+                       it is refused, with a list of what that is
   --fields-file <FILE.json>
                        More fields of the new issue, by id, as a JSON object in the form of the REST API:
                        {\"customfield_10001\": {\"value\": \"Core\"}, \"labels\": [\"a\"]}
@@ -228,6 +238,41 @@ pub enum ChangeIssue {
         #[command(flatten)]
         common: Common,
     },
+    /// Replace the description of an issue
+    Update {
+        /// Issue key or URL
+        issue: String,
+        #[command(flatten)]
+        body: Body,
+        #[command(flatten)]
+        replace: Replace,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Replace a comment
+    UpdateComment {
+        /// Issue key or URL
+        issue: String,
+        /// The id of the comment
+        #[arg(value_parser = id)]
+        comment: String,
+        #[command(flatten)]
+        body: Body,
+        #[command(flatten)]
+        replace: Replace,
+        #[command(flatten)]
+        common: Common,
+    },
+}
+
+#[derive(Args)]
+pub struct Replace {
+    /// The hash that read prints with the body that is to be replaced
+    #[arg(long, value_name = "HASH")]
+    pub body_hash: String,
+    /// Replace the body although it has something that Markdown cannot hold
+    #[arg(long)]
+    pub allow_loss: bool,
 }
 
 #[derive(Subcommand)]
@@ -252,6 +297,31 @@ pub enum ChangePage {
         page: String,
         #[command(flatten)]
         body: Body,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Replace the body of a page
+    Update {
+        /// Page id or URL
+        page: String,
+        #[command(flatten)]
+        body: Body,
+        #[command(flatten)]
+        replace: Replace,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Replace a comment
+    UpdateComment {
+        /// Page id or URL
+        page: String,
+        /// The id of the comment
+        #[arg(value_parser = id)]
+        comment: String,
+        #[command(flatten)]
+        body: Body,
+        #[command(flatten)]
+        replace: Replace,
         #[command(flatten)]
         common: Common,
     },
@@ -338,9 +408,17 @@ impl Change {
     fn parts(&self) -> Parts<'_> {
         match self {
             Change::Issue(ChangeIssue::Create { common, .. }) => (Product::Jira, None, common),
-            Change::Issue(ChangeIssue::Comment { issue, common, .. }) => (Product::Jira, Some(issue), common),
+            Change::Issue(
+                ChangeIssue::Comment { issue, common, .. }
+                | ChangeIssue::Update { issue, common, .. }
+                | ChangeIssue::UpdateComment { issue, common, .. },
+            ) => (Product::Jira, Some(issue), common),
             Change::Page(ChangePage::Create { parent, common, .. }) => (Product::Confluence, parent.as_ref(), common),
-            Change::Page(ChangePage::Comment { page, common, .. }) => (Product::Confluence, Some(page), common),
+            Change::Page(
+                ChangePage::Comment { page, common, .. }
+                | ChangePage::Update { page, common, .. }
+                | ChangePage::UpdateComment { page, common, .. },
+            ) => (Product::Confluence, Some(page), common),
         }
     }
 }
@@ -363,7 +441,7 @@ mod tests {
     fn help_lists_every_command_with_its_options() {
         let mut all = Vec::new();
         leaves(&Cli::command(), "atldc", &mut all);
-        assert_eq!(all.len(), 16);
+        assert_eq!(all.len(), 24);
         for (path, command) in all {
             let shown = path
                 .replace("atldc preview ", "atldc <preview|write> ")
@@ -371,9 +449,12 @@ mod tests {
             let line = HELP.lines().find(|line| line.trim_start().starts_with(&format!("{shown} ")));
             let line = line.unwrap_or_else(|| panic!("{path} is not in the help"));
             for arg in command.get_arguments() {
-                let name = arg
-                    .get_long()
-                    .map_or_else(|| format!("<{}>", arg.get_id().as_str().to_uppercase()), |l| format!("--{l} "));
+                let name = match arg.get_long() {
+                    None => format!("<{}>", arg.get_id().as_str().to_uppercase()),
+                    Some("json") => "--json ".to_owned(),
+                    Some(flag) if !arg.get_action().takes_values() => format!("[--{flag}]"),
+                    Some(option) => format!("--{option} "),
+                };
                 let common = ["--server ", "--json ", "--limit ", "--part ", "--save "].contains(&name.as_str());
                 let query = name == "<QUERY>" && (line.contains("<JQL>") || line.contains("<CQL>"));
                 assert!(

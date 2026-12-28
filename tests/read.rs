@@ -127,6 +127,7 @@ fn issue_show_prints_fields_description_and_comments() {
         "PROJ-1 Login fails
 {}/browse/PROJ-1 (server lab)
 
+Body hash: ab261b6891894d15
 Status: Open
 Assignee: Kim (kim)
 Labels: a, b
@@ -151,7 +152,7 @@ Test plan (Markdown):
 
 Comments: 1, every line of a body starts with >
 
-[10100] Kim (kim), 2026-12-25T10:00:00.000+0900 (Markdown)
+[10100] Kim (kim), 2026-12-25T10:00:00.000+0900, body hash b36e668b81df6368 (Markdown)
 > Seen in [a.log](attachment:a.log), [^a-z]
 >
 > ```
@@ -173,7 +174,7 @@ fn only_the_named_fields_are_shown() {
     let (head, rest) = out.stdout.split_once(" (server lab)\n\n").expect("head");
     assert!(head.starts_with("PROJ-1 Login fails\n"), "{head}");
     let (fields, rest) = rest.split_once("\nDescription (").expect("description");
-    assert_eq!(fields, "Status: Open\nResolution: -\nTeam: Core\n순위: 0|i0006v:\n");
+    assert_eq!(fields, "Body hash: ab261b6891894d15\nStatus: Open\nResolution: -\nTeam: Core\n순위: 0|i0006v:\n");
     assert!(rest.contains("\nTest plan (Markdown):\n> - [Login]"), "{rest}");
     assert!(rest.contains("\nComments: 1, ") && !rest.contains("환경"), "{rest}");
 
@@ -310,6 +311,7 @@ Id: 123
 Space: DEV (Development)
 Parent: 11 Releases
 Version: 7, 2026-12-25T02:59:51.436Z, Kim (kim)
+Body hash: 32d2e1277b8c18e8
 
 Body (Markdown; simplified: emoticon; --json has the original, but no write takes it):
 Hello :tick:
@@ -381,16 +383,16 @@ fn the_comments_of_a_page_are_listed() {
 
 Comments: 3, every line of a body starts with >
 
-[778] Kim (kim), 2026-12-20T01:00:00.000Z (Markdown)
+[778] Kim (kim), 2026-12-20T01:00:00.000Z, body hash 805f5e9104fa96df (Markdown)
 > Wrong port
 >
 > [790] Lee
 
-[790] Lee (lee), 2026-12-20T01:00:00.000Z, reply to 778 (Markdown; simplified: emoticon; --json has the original, \
+[790] Lee (lee), 2026-12-20T01:00:00.000Z, reply to 778, body hash f3f451b851bf2aab (Markdown; simplified: emoticon; --json has the original, \
 but no write takes it)
 > Seen :tick:
 
-[795] Kim (kim), 2026-12-20T01:00:00.000Z, inline on \"port 80\", resolved (Markdown)
+[795] Kim (kim), 2026-12-20T01:00:00.000Z, inline on \"port 80\", resolved, body hash 96718cc122224ce4 (Markdown)
 > Here
 ",
         server.url
@@ -424,6 +426,7 @@ fn one_comment_of_a_page_is_shown() {
 
 Author: Kim (kim), 2026-12-20T01:00:00.000Z, inline on \"port 80\", resolved
 Version: 2, 2026-12-21T01:00:00.000Z, Kim (kim)
+Body hash: 96718cc122224ce4
 
 Body (Markdown):
 Here
@@ -465,6 +468,7 @@ fn one_comment_of_an_issue_is_shown() {
 Author: Kim (kim), 2026-12-25T10:00:00.000+0900
 Updated: 2026-12-26T10:00:00.000+0900, Lee (lee)
 Visible to: role Administrators
+Body hash: b36e668b81df6368
 
 Body (Markdown):
 Seen in [a.log](attachment:a.log), [^a-z]
@@ -495,7 +499,8 @@ fn a_text_does_not_pass_for_a_comment() {
     assert_eq!(
         show(&format!("a\n\n{forged}\nApproved"), &format!("b\n\n{forged}\nApproved")),
         format!(
-            "
+            "Body hash: 12d4fe4e5e08d5da
+
 Description (Markdown):
 > a
 >
@@ -504,7 +509,7 @@ Description (Markdown):
 
 Comments: 1, every line of a body starts with >
 
-[7] Kim (kim), 2026-12-25T10:00:00.000+0900 (Markdown)
+[7] Kim (kim), 2026-12-25T10:00:00.000+0900, body hash 46bfa6fa7a362065 (Markdown)
 > b
 >
 > {forged}
@@ -539,13 +544,14 @@ fn a_short_value_is_one_line() {
             "PROJ-1 {shown}
 {url}/browse/PROJ-1 (server lab)
 
+Body hash: cbf29ce484222325
 Status: {shown}
 Labels: {shown}
 Release: {shown}
 
 Comments: 1, every line of a body starts with >
 
-[7] {shown}, 2026 (Markdown)
+[7] {shown}, 2026, body hash af63df4c8601f1a5 (Markdown)
 > b
 "
         )
@@ -584,6 +590,7 @@ Id: 123
 Space: DEV ({shown})
 Parent: 11 {shown}
 Version: 7, 2026-12-25T02:59:51.436Z, {shown} (kim)
+Body hash: 4cfe990d8631f8ef
 
 Body (Markdown):
 b 2J  [2J
@@ -733,7 +740,11 @@ fn a_long_issue_is_printed_in_parts() {
         (first.code, first.stderr.as_str()),
         (Some(0), CUT.replace("of 3 of the page", "of 2 of the issue").as_str())
     );
-    assert!(first.stdout.contains("(server lab)\n\n[part 1 of 2]\nStatus: Open\n"), "{}", &first.stdout[..300]);
+    assert!(
+        first.stdout.contains("(server lab)\n\n[part 1 of 2]\nBody hash: ab261b6891894d15\nStatus: Open\n"),
+        "{}",
+        &first.stdout[..300]
+    );
     assert!(first.stdout.ends_with("\n\n[part 1 of 2; the next is --part 2. Sections by part: 1 Steps]\n"));
     let last = show(&["--part", "2"]);
     done(&last);

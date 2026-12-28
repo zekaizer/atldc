@@ -34,7 +34,7 @@ pub struct Failure {
 impl Failure {
     pub const OTHER: u8 = 1;
     /// As clap uses for a call it rejects: nothing was changed.
-    const REFUSED: u8 = 2;
+    pub const REFUSED: u8 = 2;
     pub const LOGIN: u8 = 3;
     pub const NOT_FOUND: u8 = 4;
     pub const RATE_LIMIT: u8 = 5;

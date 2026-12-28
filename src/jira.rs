@@ -4,6 +4,7 @@ use dc_markup::{Image, wiki_to_markdown};
 use serde_json::{Map, Value, json};
 use url::Url;
 
+use crate::change::Old;
 use crate::http::{Client, Failure, Request, below};
 use crate::parts::Long;
 use crate::save;
@@ -170,6 +171,10 @@ pub fn one_line(text: &str) -> String {
 /// The ends of a line and of a paragraph in Unicode. Markdown has them as text, but a reader can take them for a line break.
 const LINE_ENDS: [char; 2] = ['\u{2028}', '\u{2029}'];
 
+fn description(issue: &Value) -> &str {
+    issue["fields"]["description"].as_str().unwrap_or_default()
+}
+
 fn head(client: &Client<'_>, issue: &Value) -> String {
     let (key, summary) = (text(&issue["key"]), text(&issue["fields"]["summary"]));
     format!("{key} {summary}\n{} (server {})\n\n", client.url(&["browse", &key]), client.server)
@@ -188,7 +193,7 @@ pub fn refuse_unknown(issue: &Value, only: &[String]) -> Result<(), Failure> {
     Err(Failure::new(Failure::NOT_FOUND, format!("issue {} has no field {unknown}", text(&issue["key"]))))
 }
 
-/// The fields with a short value, a line each, and the names and values of those that hold wiki markup.
+/// The hash of the description and the fields with a short value, a line each, and the names and values of those that hold wiki markup.
 ///
 /// `only` has the names and ids of the fields to show, also if they are empty. Without any, all are shown that are not empty.
 fn fields_text<'a>(issue: &'a Value, only: &[String]) -> (String, Vec<(&'a str, &'a str)>) {
@@ -201,7 +206,7 @@ fn fields_text<'a>(issue: &'a Value, only: &[String]) -> (String, Vec<(&'a str, 
         let kind = issue["schema"][id]["custom"].as_str();
         !APART.contains(&id) && !kind.is_some_and(|kind| INTERNAL.contains(&kind))
     };
-    let mut out = String::new();
+    let mut out = format!("Body hash: {}\n", crate::body_hash(description(issue)));
     let mut names: Vec<(usize, &str, &str)> = issue["names"]
         .as_object()
         .into_iter()
@@ -249,8 +254,9 @@ pub fn show_text(client: &Client<'_>, issue: &Value, only: &[String]) -> Long {
     for comment in comments {
         let author = plain(&comment["author"]).unwrap_or_else(|| "-".to_owned());
         let [id, created] = [&comment["id"], &comment["created"]].map(text);
-        let (format, body) = markdown(comment["body"].as_str().unwrap_or_default());
-        out += &format!("\n[{id}] {author}, {created} ({format})\n{body}\n");
+        let wiki = comment["body"].as_str().unwrap_or_default();
+        let ((format, body), hash) = (markdown(wiki), crate::body_hash(wiki));
+        out += &format!("\n[{id}] {author}, {created}, body hash {hash} ({format})\n{body}\n");
     }
     Long { what: "issue", head: head(client, issue), body: out, markdown: true }
 }
@@ -283,7 +289,7 @@ fn comment_head(client: &Client<'_>, key: &str, comment: &Value) -> String {
     if visibility.is_object() {
         out += &format!("Visible to: {} {}\n", text(&visibility["type"]), text(&visibility["value"]));
     }
-    out
+    out + &format!("Body hash: {}\n", crate::body_hash(comment["body"].as_str().unwrap_or_default()))
 }
 
 pub fn comment_text(client: &Client<'_>, key: &str, comment: &Value) -> Result<Long, Failure> {
@@ -359,6 +365,44 @@ pub fn create(
 
 pub fn comment(base: &Url, key: &str, body: &str) -> Request {
     Request::post(below(base, &["rest", "api", "2", "issue", key, "comment"]), json!({"body": body}))
+}
+
+/// The description as it is, for a change of it.
+pub fn old_issue(client: &Client<'_>, key: &str) -> Result<Old, Failure> {
+    let issue = show(client, key)?;
+    Ok(Old {
+        name: format!("issue {key} {}", text(&issue["fields"]["summary"])),
+        url: client.url(&["browse", key]),
+        body: description(&issue).to_owned(),
+        loss: loss(&issue, description(&issue)),
+    })
+}
+
+/// As `old_issue`, for a comment.
+pub fn old_comment(client: &Client<'_>, key: &str, id: &str) -> Result<Old, Failure> {
+    let (comment, issue) = (show_comment(client, key, id)?, show(client, key)?);
+    let body = comment["body"].as_str().unwrap_or_default();
+    Ok(Old {
+        name: format!("comment {id} on {key}"),
+        url: comment_link(client.base, key, id),
+        body: body.to_owned(),
+        loss: loss(&issue, body),
+    })
+}
+
+/// What Markdown cannot hold of `wiki`, a text of the issue.
+fn loss(issue: &Value, wiki: &str) -> Option<String> {
+    let lost = wiki_to_markdown(wiki, &attachment_names(issue), &|_| None).lost;
+    (!lost.is_empty()).then(|| lost.to_string())
+}
+
+pub fn update(base: &Url, key: &str, description: &str) -> Request {
+    Request::put(below(base, &["rest", "api", "2", "issue", key]), json!({"fields": {"description": description}}))
+}
+
+/// Without a visibility here, the comment keeps the one that it has.
+pub fn update_comment(base: &Url, key: &str, id: &str, body: &str) -> Request {
+    Request::put(below(base, &["rest", "api", "2", "issue", key, "comment", id]), json!({"body": body}))
 }
 
 pub fn attachments_url(base: &Url, key: &str) -> Url {

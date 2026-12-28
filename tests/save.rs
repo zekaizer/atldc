@@ -92,6 +92,7 @@ fn a_page_is_saved_with_its_images() {
 Id: 123
 Space: DEV (Development)
 Version: 7, 2026-12-25, Kim (kim)
+Body hash: 4fddec4c6f3716b5
 
 Body (Markdown; simplified: macro toc; --json has the original, but no write takes it): saved to docs/new/notes.md
 Images: docs/new/a.png, docs/new/구조 도.svg
@@ -267,7 +268,7 @@ fn the_server_does_not_choose_where_an_image_goes() {
         out.stdout
     );
     assert_eq!(server.lines(), [PAGE]);
-    assert_eq!(out.stdout.lines().count(), 9, "a name makes no line: {}", out.stdout);
+    assert_eq!(out.stdout.lines().count(), 10, "a name makes no line: {}", out.stdout);
     assert_eq!(files(&home.join("docs")), ["notes.md"]);
     assert_eq!(files(&home), ["docs"]);
 }
@@ -397,6 +398,7 @@ fn the_description_of_an_issue_is_saved() {
         "PROJ-1 Build fails
 {}/browse/PROJ-1 (server lab)
 
+Body hash: 53d752fa247b8378
 Status: Open
 Environment: not shown with --save
 Comments: 2, not shown with --save

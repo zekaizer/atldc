@@ -106,6 +106,10 @@ const WRITES: &[&[&str]] = &[
     &["issue", "comment", "PROJ-123", "--body-file", "-"],
     &["page", "create", "--space", "DEV", "--title", "Notes", "--parent", "123456", "--body-file", "note.md"],
     &["page", "comment", "123456", "--body-file", "note.md"],
+    &["issue", "update", "PROJ-123", "--body-file", "note.md", "--body-hash", "x"],
+    &["issue", "update-comment", "PROJ-123", "10100", "--body-file", "note.md", "--body-hash", "x", "--allow-loss"],
+    &["page", "update", "123456", "--body-file", "note.md", "--body-hash", "x"],
+    &["page", "update-comment", "123456", "778", "--body-file", "note.md", "--body-hash", "x"],
 ];
 
 #[test]
@@ -131,6 +135,7 @@ fn refuses_other_shapes() {
         &["preview", "write", "page", "comment", "123456", "--body-file", "note.md"],
         &["write", "page", "comment", "123456", "--body-file", "note.md", "--dry-run"],
         &["write", "page", "comment", "123456"],
+        &["write", "page", "update", "123456", "--body-file", "note.md"],
         &["r", "issue", "show", "PROJ-123"],
         &["read", "issue", "show", "PROJ-123", "--serv", "lab"],
         &["read", "page", "show", "1", "--part", "2", "--json"],
