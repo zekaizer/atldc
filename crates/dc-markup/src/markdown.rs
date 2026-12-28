@@ -1219,10 +1219,9 @@ pub(crate) enum Shape {
     Paragraph,
     Heading,
     List {
-        /// What is after the number of an item, or before its text.
-        sign: char,
-        /// The number of the next item.
-        next: Option<u64>,
+        sign: Sign,
+        /// The number of the next item. Without numbers it says nothing.
+        next: u64,
         is_tight: bool,
         /// Whether it can start right after a line of text.
         interrupts: bool,
@@ -1295,35 +1294,79 @@ fn lone_tag(text: &str) -> Option<String> {
     (is_one && matches!(rest.first(), None | Some(' ' | '/' | '>'))).then_some(name)
 }
 
-/// The sign of a list right after one with the sign `before`, with which it would be one list.
-pub(crate) fn other_sign(before: char) -> char {
-    match before {
-        '.' => ')',
-        ')' => '.',
-        '-' => '*',
-        _ => '-',
+/// What is before the text of an item, or after its number.
+#[derive(Clone, Copy)]
+pub(crate) enum Sign {
+    Dash,
+    Star,
+    Dot,
+    Parenthesis,
+}
+
+impl Sign {
+    /// That of a list right after `parts`. With the sign of a list before it, the two would be one.
+    pub fn after(parts: &[Part], is_ordered: bool) -> Self {
+        let before = parts.last().map(|part| &part.shape);
+        match (is_ordered, before) {
+            (true, Some(Shape::List { sign: Sign::Dot, .. })) => Sign::Parenthesis,
+            (true, _) => Sign::Dot,
+            (false, Some(Shape::List { sign: Sign::Dash, .. })) => Sign::Star,
+            (false, _) => Sign::Dash,
+        }
+    }
+
+    fn with_number(self, number: u64) -> String {
+        match self {
+            Sign::Dash => "-".to_owned(),
+            Sign::Star => "*".to_owned(),
+            Sign::Dot => format!("{number}."),
+            Sign::Parenthesis => format!("{number})"),
+        }
     }
 }
 
-/// `marker` is the sign of the list with its number, and the box of a task.
-pub(crate) fn item(marker: &str, mut parts: Vec<Part>, is_tight: bool) -> String {
+pub(crate) struct Item {
+    /// Of a task. `None` is an item without a box.
+    pub is_done: Option<bool>,
+    pub parts: Vec<Part>,
+}
+
+/// `first` is the number of the first item, also if the list shows none.
+pub(crate) fn list(sign: Sign, first: u64, items: Vec<Item>, is_tight: bool) -> Part {
+    let start = items.first().and_then(|item| item.parts.first()).map(|part| &part.shape);
+    let shape = Shape::List {
+        sign,
+        next: first + items.len() as u64,
+        is_tight,
+        interrupts: matches!(start, Some(Shape::Paragraph | Shape::Heading)) && first == 1,
+    };
+    let items =
+        items.into_iter().zip(first..).map(|(item, number)| self::item(&sign.with_number(number), item, is_tight));
+    Part::new(shape, items.collect::<Vec<_>>().join(if is_tight { "\n" } else { "\n\n" }))
+}
+
+pub(crate) fn checkbox(is_done: bool) -> &'static str {
+    if is_done { "[x]" } else { "[ ]" }
+}
+
+fn item(sign: &str, Item { is_done, mut parts }: Item, is_tight: bool) -> String {
     for part in &mut parts {
         // After a line of text `---` makes a heading of it.
         if let Shape::Rule = part.shape {
             part.text = "***".to_owned();
         }
     }
-    let (sign, task) = marker.split_once(' ').unwrap_or((marker, ""));
     let width = sign.len() + 1;
     let pad = " ".repeat(width);
     let start = match parts.first().map(|part| &part.shape) {
         Some(Shape::Paragraph) => " ".to_owned(),
-        Some(Shape::Heading) if task.is_empty() => " ".to_owned(),
+        Some(Shape::Heading) if is_done.is_none() => " ".to_owned(),
         // The sign of a task is a line of text.
-        Some(Shape::List { interrupts: false, .. }) if !task.is_empty() => format!("\n\n{pad}"),
+        Some(Shape::List { interrupts: false, .. }) if is_done.is_some() => format!("\n\n{pad}"),
         _ => format!("\n{pad}"),
     };
-    format!("{marker}{start}{}", indent(&join(&parts, is_tight), width)).trim_end().to_owned()
+    let task = is_done.map(|is_done| format!(" {}", checkbox(is_done))).unwrap_or_default();
+    format!("{sign}{task}{start}{}", indent(&join(&parts, is_tight), width)).trim_end().to_owned()
 }
 
 /// The rows of a table. The first one is the header.

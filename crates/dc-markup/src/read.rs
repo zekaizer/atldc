@@ -11,8 +11,8 @@ use url::form_urlencoded::byte_serialize;
 
 use crate::diagram::Diagrams;
 use crate::markdown::{
-    Line, Part, Piece, Role, Shape, document, fence, heading_names, item, join, like_anchors, line, note, other_sign,
-    quote, table,
+    Item, Line, Part, Piece, Role, Shape, Sign, checkbox, document, fence, heading_names, join, like_anchors, line,
+    list, note, quote, table,
 };
 use crate::model::{Align, Kind, Macro, Style, USER_KEY, is_user, pixels};
 use crate::origin::{Origin, Span};
@@ -771,30 +771,15 @@ impl Writer<'_, '_> {
         self.add(parts, outside);
         let is_ordered = list.name == "ol";
         let first = first_number(list);
-        let mut sign = if is_ordered { '.' } else { '-' };
-        // Whether the list before goes on, and is tight.
-        let mut before = None;
-        // Two lists in a row would be one, unless their signs differ.
-        if let Some(Part { shape: Shape::List { sign: known, next, is_tight, .. }, .. }) = parts.last()
-            && next.is_some() == is_ordered
-        {
-            before = (*next == Some(first)).then_some(*is_tight);
-            sign = match known {
-                known if before.is_some() => *known,
-                known => other_sign(*known),
-            };
-        }
-        let mut number = first;
-        let mut items: Vec<(String, Vec<Part>)> = Vec::new();
-        let mut origins: Vec<Origin> = Vec::new();
+        let mut items: Vec<(Item, Origin)> = Vec::new();
         let shell = take(&mut self.lost);
         let mut paragraphs = Vec::new();
         for node in children {
             let child = match node {
                 Node::Element(child) if is_item(node) => child,
                 _ => {
-                    if let (Some((_, item)), Some(origin)) = (items.last_mut(), origins.last_mut()) {
-                        self.add_to(item, std::slice::from_ref(node), Role::Item);
+                    if let Some((item, origin)) = items.last_mut() {
+                        self.add_to(&mut item.parts, std::slice::from_ref(node), Role::Item);
                         origin.shell.extend(take(&mut self.lost));
                         if !is_blank(node) {
                             origin.after = node.place().end;
@@ -806,18 +791,16 @@ impl Writer<'_, '_> {
             };
             self.note(child);
             let mut origin = Origin::of(&child.place);
-            let mut marker = if is_ordered { format!("{number}{sign}") } else { sign.to_string() };
             let mut body = child;
-            if child.name == "ac:task" {
-                marker += &format!(" {}", checkbox(child));
+            let is_task = child.name == "ac:task";
+            if is_task {
                 origin.state = child.child("ac:task-status").and_then(|status| status.inside.clone());
                 match child.child("ac:task-body") {
                     Some(inside) => body = inside,
                     None => continue,
                 }
             }
-            number += 1;
-            let role = if child.name == "li" { Role::Item } else { Role::Task };
+            let role = if is_task { Role::Task } else { Role::Item };
             origin.start = body.start();
             origin.shell = take(&mut self.lost);
             let inside = self.blocks(&body.children, role);
@@ -826,8 +809,7 @@ impl Writer<'_, '_> {
                 let first = body.children.iter().find(|node| !is_blank(node));
                 paragraphs.push(matches!(first, Some(Node::Element(first)) if first.name == "p"));
             }
-            items.push((marker, inside));
-            origins.push(origin);
+            items.push((Item { is_done: is_task.then(|| is_done(child)), parts: inside }, origin));
         }
         self.lost.extend(shell);
         if items.is_empty() {
@@ -836,45 +818,40 @@ impl Writer<'_, '_> {
         if self.levels > DEEPEST_LIST {
             self.lost.add("deep list");
         }
-        for ((_, item), origin) in items.iter_mut().zip(&mut origins) {
-            origin.inner = item.iter_mut().map(|part| take(&mut part.origin)).collect();
+        for (item, origin) in &mut items {
+            origin.inner = item.parts.iter_mut().map(|part| take(&mut part.origin)).collect();
         }
+        let (items, origins): (Vec<Item>, Vec<Origin>) = items.into_iter().unzip();
         // Text before the first item is a block of its own, and stays if the list goes.
         let own = if place_of(outside).is_some() { origins[0].after..origins[0].after } else { list.place.clone() };
         let place = if own.is_empty() { origins[0].places[0].start..origins[origins.len() - 1].after } else { own };
         // A blank line between two blocks of an item makes paragraphs of all items.
-        let has_blank_line = |(_, parts): &(String, Vec<Part>)| {
-            let without: usize = parts.iter().map(|part| part.text.len() + 1).sum();
-            join(parts, true).len() > without.saturating_sub(1)
+        let has_blank_line = |item: &Item| {
+            let without: usize = item.parts.iter().map(|part| part.text.len() + 1).sum();
+            join(&item.parts, true).len() > without.saturating_sub(1)
         };
         let has_paragraphs = !paragraphs.is_empty() && paragraphs.iter().all(|is_paragraph| *is_paragraph);
         let is_tight = !has_paragraphs && !items.iter().any(has_blank_line);
-        let starts_with_text =
-            matches!(items[0].1.first(), Some(Part { shape: Shape::Paragraph | Shape::Heading, .. }));
-        let shape = Shape::List {
-            sign,
-            next: is_ordered.then_some(number),
-            is_tight,
-            interrupts: starts_with_text && first == 1,
-        };
-        let items: Vec<String> = items.into_iter().map(|(marker, parts)| item(&marker, parts, is_tight)).collect();
-        let text = items.join(if is_tight { "\n" } else { "\n\n" });
         match parts.last_mut() {
-            Some(last) if before.is_some() => {
-                last.text += if is_tight && before == Some(true) { "\n" } else { "\n\n" };
-                last.text += &text;
-                if let Shape::List { next, .. } = &mut last.shape {
-                    *next = Some(number);
-                }
-                last.origin.after = place.end;
-                last.origin.places.push(place);
-                last.origin.inner.extend(origins);
-                last.origin.shell.extend(take(&mut self.lost));
+            // The list before goes on.
+            Some(Part {
+                shape: Shape::List { sign: sign @ (Sign::Dot | Sign::Parenthesis), next, is_tight: was_tight, .. },
+                text,
+                origin,
+            }) if is_ordered && *next == first => {
+                *text += if is_tight && *was_tight { "\n" } else { "\n\n" };
+                *next += items.len() as u64;
+                *text += &self::list(*sign, first, items, is_tight).text;
+                origin.after = place.end;
+                origin.places.push(place);
+                origin.inner.extend(origins);
+                origin.shell.extend(take(&mut self.lost));
             }
             _ => {
                 let start = Some(origins[0].places[0].start);
                 let origin = Origin { inner: origins, start, shell: take(&mut self.lost), ..Origin::of(&place) };
-                parts.push(Part { origin, ..Part::new(shape, text) });
+                let sign = Sign::after(parts, is_ordered);
+                parts.push(Part { origin, ..self::list(sign, first, items, is_tight) });
             }
         }
     }
@@ -1111,7 +1088,7 @@ impl Writer<'_, '_> {
             let marker = match list.name.as_str() {
                 "ol" => format!("{number}."),
                 _ if child.name == "li" => "-".to_owned(),
-                _ => format!("- {}", checkbox(child)),
+                _ => format!("- {}", checkbox(is_done(child))),
             };
             number += 1;
             line.exactly(&format!("{}{marker}", "  ".repeat(depth)));
@@ -1684,9 +1661,8 @@ fn emoji(id: &str) -> Option<String> {
     id.split('-').map(character).collect()
 }
 
-fn checkbox(task: &Element) -> &'static str {
-    let is_done = task.child("ac:task-status").is_some_and(|status| status.text().trim() == "complete");
-    if is_done { "[x]" } else { "[ ]" }
+fn is_done(task: &Element) -> bool {
+    task.child("ac:task-status").is_some_and(|status| status.text().trim() == "complete")
 }
 
 fn code_block(language: &str, code: &str) -> Part {
