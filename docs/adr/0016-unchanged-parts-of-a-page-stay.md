@@ -56,11 +56,12 @@ Markdown again and compare it with the new one.
 
 ## Consequences
 
-- With the same 400 pages, one word more at up to 12 places of each is refused for 10 of 4222 changes, where it was
-  3130. All 10 are in code without a macro that has colours or a link.
-- The last change of 347 of the pages, made as a change of the Markdown, is refused for 31, where it was 267. Most of
-  these do lose something, such as the label of a status (no longer, see ADR 18) or a sentence with a comment.
-- The comparison costs up to 0.2 seconds of the processor for the largest of these pages.
+- With the same 400 pages, one word more at up to 12 places of each is refused for 10 of 4222 changes. With a conversion
+  of the whole text it would be 2188. All 10 are in code without a macro that has colours or a link.
+- The last change of 347 of the pages, made as a change of the Markdown, is refused for 21. With a conversion of
+  the whole text it would be 193. All 21 would lose something. For 17 it is a colour, the mark of an inline comment, the
+  layout of an image or a list in a table cell.
+- The comparison costs up to 0.15 seconds of the processor for the largest of these pages.
 - The history of a page shows what the caller has changed, and no other differences.
 - Colours and comments stay with the words around a change. A new word gets the colour of the word before it.
 - An update of a saved text can download images to compare them. An image of atldc has a hash in its name and needs none.
@@ -68,7 +69,8 @@ Markdown again and compare it with the new one.
 
 ## Alternatives rejected
 
-- **Only whole blocks.** One word in a line with a status would lose the status, and one in a table all colours of the table.
+- **Only whole blocks.** One word in a line with a comment would lose the comment, and one in a table all colours of the
+  table.
 - **Marks in the Markdown for the parts that it cannot hold.** Every reader would pay for them, and an agent can break
   them.
 - **Pairs in their order only.** If a paragraph is taken out and the next one changes, the next one would get its comment.
