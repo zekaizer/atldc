@@ -100,7 +100,8 @@ Measured with Jira 9.12 and Confluence 7.19 and 9.2:
    several. The field is given by the name or id that `read` shows, and the value as `read` shows it. atldc
    gives it the form that the REST API wants. `FIELD=` empties a field, and a call without the `=` is refused.
    A value can be given by its id too, and a name counts before an id. What two values fit, such as the name of one that
-   is the id of the other, is refused with both as `NAME (id N)`, and in this form each is taken.
+   is the id of the other, is refused with both as `NAME (id N)`, and in this form each is taken. `--remove` takes what
+   the issue has, also if the field does not allow it any more.
    The names of JQL work too, such as `due`. The watchers count as a field with several values, although Jira has
    them apart, so that they need no command.
    `issue create` takes `--set` too. It then asks the server for the fields of the new issue, also in a `preview`, and

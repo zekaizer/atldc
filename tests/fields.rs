@@ -317,6 +317,47 @@ fn a_value_is_added_or_removed_and_the_others_stay() {
     assert_eq!(sent("add-version", &versions), expected);
 }
 
+/// The field need not offer it any more, and a label can have a comma.
+#[test]
+fn what_the_issue_has_can_be_removed() {
+    let server = || {
+        server_with(|issue| {
+            issue["fields"]["labels"] = json!(["beginner,", "web", "New"]);
+            issue["fields"]["fixVersions"] =
+                json!([{"id": "7", "name": "0.9", "archived": true}, {"id": "1", "name": "1.2"}]);
+            let reviewers = json!({"name": "Reviewers", "schema": {"type": "array", "items": "user"}, "operations": ["add", "set", "remove"]});
+            issue["editmeta"]["fields"]["customfield_13"] = reviewers;
+            issue["fields"]["customfield_13"] =
+                json!([{"name": "kim", "displayName": "Kim"}, {"name": "gone", "displayName": "Lee, Jr."}]);
+        })
+    };
+    for (at, (option, id, expected)) in [
+        ("Labels=beginner,", "labels", json!([{"remove": "beginner,"}])),
+        ("Labels=beginner,, new", "labels", json!([{"remove": "beginner,"}, {"remove": "New"}])),
+        ("fixVersion=0.9", "fixVersions", json!([{"remove": {"id": "7"}}])),
+        ("fixVersion=7, 1.2", "fixVersions", json!([{"remove": {"id": "7"}}, {"remove": {"id": "1"}}])),
+        ("Reviewers=currentUser()", "customfield_13", json!([{"remove": {"name": "kim"}}])),
+        (
+            "Reviewers=Lee, Jr. (gone), kim",
+            "customfield_13",
+            json!([{"remove": {"name": "gone"}}, {"remove": {"name": "kim"}}]),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let sent = sent_to(&server(), &format!("remove-{at}"), &["--remove", option]);
+        assert_eq!(sent, json!({"update": {id: expected}}), "{option}");
+    }
+    for (name, option, words) in [
+        ("not-there", "fixVersion=1.3", "Fix Version/s of issue PROJ-1 does not have \"1.3\"; it has: 0.9, 1.2\n"),
+        ("not-known", "fixVersion=5", "Fix Version/s of issue PROJ-1 does not have \"5\"; it has: 0.9, 1.2\n"),
+        ("no-reviewer", "Reviewers=lee", "does not have \"Lee (lee)\"; it has: Kim (kim), Lee, Jr. (gone)\n"),
+    ] {
+        refused_by(&server(), "PROJ-1", name, &["--remove", option], &[words]);
+    }
+}
+
 #[test]
 fn each_change_is_shown_with_the_old_value() {
     let options = ["--set", "assignee=lee", "--set", "Team=Core", "--add", "labels=new", "--remove", "labels=old"];
@@ -364,6 +405,7 @@ fn what_cannot_be_right_is_refused_with_what_can() {
         (&["--set", "Story Points=many"], &["Story Points", "number"]),
         (&["--set", "Labels=two words"], &["Labels", "space"]),
         (&["--add", "Priority=High"], &["Priority", "one value", "--set"]),
+        (&["--remove", "Priority=Low"], &["Priority", "one value", "--set"]),
         (&["--remove", "Labels=nope"], &["Labels", "\"nope\"", "old, web"]),
         (&["--set", "Labels=a", "--add", "Labels=b"], &["Labels", "--set"]),
         (&["--set", "Priority=High", "--set", "priority=Low"], &["Priority", "twice"]),

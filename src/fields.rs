@@ -259,11 +259,15 @@ impl Form<'_> {
                 let advice = "give all its values in one --set, or only --add and --remove";
                 return Err(Failure::refused(format!("{name} is given twice; {advice}")));
             }
-            let values = self.values(field, &name, &entry.value)?;
             let can_have_several = field["operations"].as_array().is_some_and(|all| all.contains(&json!("add")));
             if option != "--set" && !can_have_several {
                 return Err(Failure::refused(format!("{name} has one value only; use --set")));
             }
+            let old = &self.issue["fields"][id];
+            let values = match option {
+                "--remove" => self.present(field, &name, old, &entry.value)?,
+                _ => self.values(field, &name, &entry.value)?,
+            };
             match option {
                 "--set" => change.set = Some(values),
                 "--add" => change.add.extend(values),
@@ -283,7 +287,7 @@ impl Form<'_> {
                     new
                 }
                 None => {
-                    let new = self.changed(&name, old, &add, &remove)?;
+                    let new = changed(old, &add, &remove);
                     let add = add.into_iter().map(|(value, _)| json!({"add": value}));
                     let remove = remove.into_iter().map(|(value, _)| json!({"remove": value}));
                     update.insert(id.to_owned(), add.chain(remove).collect());
@@ -315,21 +319,6 @@ impl Form<'_> {
             return Ok(());
         }
         Err(Failure::refused(format!("{} needs {}", self.place, missing.join(" and "))))
-    }
-
-    /// The values of the field `name` with `add` and without `remove`.
-    fn changed(&self, name: &str, old: &Value, add: &[Known], remove: &[Known]) -> Result<String, Failure> {
-        let mut values: Vec<_> = old.as_array().into_iter().flatten().filter_map(plain).collect();
-        for (_, gone) in remove {
-            let Some(at) = values.iter().position(|value| value == gone) else {
-                let message = format!("{name} of {} does not have {gone:?}; it has: {}", self.place, or_dash(old));
-                return Err(Failure::refused(message));
-            };
-            values.remove(at);
-        }
-        let new = add.iter().map(|(_, new)| new).filter(|new| !values.contains(new)).cloned().collect::<Vec<_>>();
-        values.extend(new);
-        Ok(shown(&values))
     }
 
     /// The field with this id or name, in capitals or not. As in a search, `priority` is the field of Jira itself,
@@ -433,22 +422,24 @@ impl Form<'_> {
             }]);
         }
         let kind = schema["items"].as_str().unwrap_or_default();
-        let parts: Vec<_> = given.split(',').collect();
-        let (mut values, mut start) = (Vec::new(), 0);
-        while start < parts.len() {
-            // The name of a value can have a comma in it.
-            let longest = (start + 1..=parts.len()).rev().find_map(|end| {
-                let found = known(name, &field["allowedValues"], parts[start..end].join(",").trim());
-                found.map(|value| Some((end, by_id(value?)))).transpose()
-            });
-            let (end, value) = match longest.transpose()? {
-                Some(found) => found,
-                None => (start + 1, self.value(field, name, kind, parts[start].trim())?),
-            };
-            values.push(value);
-            start = end;
+        each_value(name, &field["allowedValues"], given, |part| self.value(field, name, kind, part))
+    }
+
+    /// The values in `given`, all of which are in `old`, the present value of `field`. The field can have some that it does
+    /// not allow any more.
+    fn present(&self, field: &Value, name: &str, old: &Value, given: &str) -> Result<Vec<Known>, Failure> {
+        if given.is_empty() {
+            return Ok(Vec::new());
         }
-        Ok(values)
+        let is_user = field["schema"]["items"] == "user";
+        each_value(name, old, given, |part| {
+            let wanted = if is_user { self.user(part)? } else { (Value::Null, one_line(part)) };
+            if old.as_array().into_iter().flatten().filter_map(plain).any(|value| value == wanted.1) {
+                return Ok(wanted);
+            }
+            let message = format!("{name} of {} does not have {:?}; it has: {}", self.place, wanted.1, or_dash(old));
+            Err(Failure::refused(message))
+        })
     }
 
     fn value(&self, field: &Value, name: &str, kind: &str, given: &str) -> Result<Known, Failure> {
@@ -476,7 +467,7 @@ impl Form<'_> {
             _ if field["allowedValues"].is_array() => {
                 let allowed = &field["allowedValues"];
                 if let Some(value) = known(name, allowed, given)? {
-                    return Ok(by_id(value));
+                    return Ok(for_api(value));
                 }
                 // Of an option that has others below it, as `read` shows it.
                 let Some((parent, child)) = given.split_once(" > ") else { return Err(unknown(name, allowed, given)) };
@@ -613,7 +604,7 @@ impl Form<'_> {
         } else {
             jira::user(self.client, given)?
         };
-        Ok((json!({"name": user["name"]}), or_dash(&user)))
+        Ok(for_api(&user))
     }
 }
 
@@ -654,7 +645,7 @@ fn meant<'a>(all: &[&'a Value], names: impl Fn(&Value) -> Vec<String>, given: &s
 }
 
 pub fn with_id(name: &str, id: &Value) -> String {
-    format!("{} (id {})", name.trim(), or_dash(id))
+    plain(id).map_or(name.trim().to_owned(), |id| format!("{} (id {id})", name.trim()))
 }
 
 /// `list` has those that `given` can mean.
@@ -665,7 +656,9 @@ fn several_values(name: &str, given: &str, list: &str) -> String {
 /// The one of the `allowed` values that `given` means.
 fn known<'a>(name: &str, allowed: &'a Value, given: &str) -> Result<Option<&'a Value>, Failure> {
     let all: Vec<_> = allowed.as_array().into_iter().flatten().collect();
-    match meant(&all, |value| vec![or_dash(value)], given)[..] {
+    // A user is given by the user name.
+    let names = |value: &Value| [Some(or_dash(value)), value["name"].as_str().map(str::to_owned)];
+    match meant(&all, |value| names(value).into_iter().flatten().collect(), given)[..] {
         [] => Ok(None),
         [value] => Ok(Some(value)),
         ref several => {
@@ -675,8 +668,48 @@ fn known<'a>(name: &str, allowed: &'a Value, given: &str) -> Result<Option<&'a V
     }
 }
 
-fn by_id(value: &Value) -> Known {
-    (json!({"id": value["id"]}), or_dash(value))
+/// `value`, which is in the form that the REST API gives. Labels are texts, and users and groups have no id.
+fn for_api(value: &Value) -> Known {
+    let short = match value {
+        Value::String(_) => value.clone(),
+        _ if value["id"].is_null() => json!({"name": value["name"]}),
+        _ => json!({"id": value["id"]}),
+    };
+    (short, or_dash(value))
+}
+
+/// The values in `given`, with a comma between them. The name of one that is in `all` can have a comma in it, and `other`
+/// gives those that are not there.
+fn each_value(
+    name: &str,
+    all: &Value,
+    given: &str,
+    other: impl Fn(&str) -> Result<Known, Failure>,
+) -> Result<Vec<Known>, Failure> {
+    let parts: Vec<_> = given.split(',').collect();
+    let (mut values, mut start) = (Vec::new(), 0);
+    while start < parts.len() {
+        let longest = (start + 1..=parts.len()).rev().find_map(|end| {
+            let found = known(name, all, parts[start..end].join(",").trim());
+            found.map(|value| Some((end, for_api(value?)))).transpose()
+        });
+        let (end, value) = match longest.transpose()? {
+            Some(found) => found,
+            None => (start + 1, other(parts[start].trim())?),
+        };
+        values.push(value);
+        start = end;
+    }
+    Ok(values)
+}
+
+/// The values in `old` with `add` and without `remove`.
+fn changed(old: &Value, add: &[Known], remove: &[Known]) -> String {
+    let mut values: Vec<_> = old.as_array().into_iter().flatten().filter_map(plain).collect();
+    values.retain(|value| remove.iter().all(|(_, gone)| gone != value));
+    let new = add.iter().map(|(_, new)| new).filter(|new| !values.contains(new)).cloned().collect::<Vec<_>>();
+    values.extend(new);
+    shown(&values)
 }
 
 fn unknown(name: &str, allowed: &Value, given: &str) -> Failure {
