@@ -317,11 +317,23 @@ fn macro_name(text: &str) -> Option<&str> {
     Some(&rest[..end]).filter(|name| is_name(name))
 }
 
-/// Whether `text`, which is behind a label, can be the target of a link.
-pub(crate) fn is_link(text: &str) -> bool {
+/// Whether `text`, which is behind a label, can be the target of a link. That ends with the paragraph.
+fn is_link(text: &str) -> bool {
     /// Longer than an address that a server accepts.
     const LONGEST: usize = 10_000;
-    text.starts_with('(') && is_target(&text.chars().take(LONGEST).collect::<Vec<_>>(), true)
+    if !text.starts_with('(') {
+        return false;
+    }
+    let end = text.char_indices().nth(LONGEST).map_or(text.len(), |(at, _)| at);
+    let start = &text[..end];
+    let paragraph = start.match_indices('\n').find(|(at, _)| is_blank_line(&text[at + 1..])).map(|(at, _)| at);
+    let target: Vec<_> = text[..paragraph.unwrap_or(end)].chars().collect();
+    is_target(&target, paragraph.is_none() && end < text.len())
+}
+
+/// Whether `text` starts with a line that has nothing in it but the marks of quotes.
+fn is_blank_line(text: &str) -> bool {
+    text.trim_start_matches([' ', '\t', '>']).starts_with('\n')
 }
 
 fn is_escaped(text: &str, at: usize) -> bool {
@@ -343,7 +355,7 @@ pub(crate) fn label(text: &str) -> Option<&str> {
             ']' if rest.starts_with(['(', '[']) => return None,
             ']' => depth -= 1,
             // The paragraph ends here.
-            '\n' if rest.trim_start_matches([' ', '\t', '>']).starts_with('\n') => return None,
+            '\n' if is_blank_line(rest) => return None,
             _ => {}
         }
     }

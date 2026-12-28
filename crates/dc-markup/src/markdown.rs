@@ -9,7 +9,7 @@ use quick_xml::escape::{escape as escape_xml, resolve_html5_entity};
 
 use crate::model::{Align, Macro, Style, pixels};
 use crate::origin::{Origin, Span};
-use crate::parse::{SCHEMES, element, is_link as is_link_text, label, meant, size, slugs};
+use crate::parse::{SCHEMES, element, label, meant, size, slugs};
 
 /// A piece of a line. White space is text.
 #[derive(Debug, PartialEq)]
@@ -952,8 +952,10 @@ fn is_macro(rest: &[char], after: Option<char>) -> bool {
     let rest = rest.iter().collect::<String>().replace('\\', "\\\\");
     // What is in it can get a backslash of its own.
     let escaped = rest.replace("[macro ", "\\[macro ").replace("[~", "\\[~");
+    // Before a target the second bracket gets the backslash.
+    let is_text = |behind: &str| is_target(&behind.chars().collect::<Vec<_>>(), after.is_some());
     let is_one = |rest: &str| match label(rest) {
-        Some(label) => !is_link_text(&rest[label.len() + 1..]) && meant(label).is_some(),
+        Some(label) => meant(label).is_some() && !is_text(&rest[label.len() + 1..]),
         None => after.is_some_and(|c| !"[<`".contains(c)),
     };
     is_one(&rest) || is_one(&escaped) || is_one(&escaped.replace("](", "\\]("))
