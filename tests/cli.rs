@@ -41,7 +41,7 @@ struct Out {
 }
 
 /// `name` must be unique per call: it is the directory that holds the config. atldc runs in it and finds a body in
-/// `note.md` and in stdin.
+/// `note.md` and in stdin, and fields in `f.json`.
 fn atldc(name: &str, config: Option<&str>, args: &[&str]) -> Out {
     let home = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
     let dir = home.join("atldc");
@@ -52,6 +52,7 @@ fn atldc(name: &str, config: Option<&str>, args: &[&str]) -> Out {
     }
     let note = home.join("note.md");
     fs::write(&note, "Done in build 7").expect("body file");
+    fs::write(home.join("f.json"), "{}").expect("fields file");
     let out = Command::new(env!("CARGO_BIN_EXE_atldc"))
         .args(args)
         .env("XDG_CONFIG_HOME", &home)
@@ -97,6 +98,7 @@ const READS: &[&[&str]] = &[
 const WRITES: &[&[&str]] = &[
     &["issue", "create", "--project", "OPS", "--type", "Bug", "--title", "Login fails", "--body-file", "note.md"],
     &["issue", "create", "--project", "OPS", "--type", "Bug", "--title", "Login fails"],
+    &["issue", "create", "--project", "OPS", "--type", "Bug", "--title", "Login fails", "--fields-file", "f.json"],
     &["issue", "comment", "PROJ-123", "--body-file", "-"],
     &["page", "create", "--space", "DEV", "--title", "Notes", "--parent", "123456", "--body-file", "note.md"],
     &["page", "comment", "123456", "--body-file", "note.md"],

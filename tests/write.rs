@@ -164,6 +164,41 @@ fn a_new_issue_is_sent_and_named() {
 }
 
 #[test]
+fn a_new_issue_gets_the_fields_of_a_file() {
+    let more = file("fields", r#"{"customfield_10001": {"value": "Core"}, "labels": ["a", "b"]}"#);
+    let args = [&ISSUE[..8], &["--fields-file", &more]].concat();
+    let server = answering(made_issue);
+    let out = run("fields", &lab(&server), &[&["preview"], &args[..]].concat());
+    done(&out);
+    let shown = "Title: Login fails\ncustomfield_10001: {\"value\":\"Core\"}\nlabels: [\"a\",\"b\"]\n";
+    assert!(out.stdout.ends_with(shown), "{}", out.stdout);
+    assert_eq!(server.lines(), [""; 0]);
+
+    done(&run("fields", &lab(&server), &[&["write"], &args[..]].concat()));
+    let fields = json!({"project": {"key": "OPS"}, "issuetype": {"name": "Bug"}, "summary": "Login fails",
+                        "customfield_10001": {"value": "Core"}, "labels": ["a", "b"]});
+    assert_eq!(sent(&server), json!({"fields": fields}));
+}
+
+#[test]
+fn a_file_of_fields_that_cannot_be_used_is_refused_unsent() {
+    let server = answering(made_issue);
+    for (more, words) in [
+        ("/nonexistent/fields.json".to_owned(), ["/nonexistent/fields.json", "No such file"]),
+        (file("fields-list", "[1]"), ["write-fields-list.md", "JSON object"]),
+        (file("fields-broken", "{\"a\": }"), ["write-fields-broken.md", "line 1"]),
+        (file("fields-summary", "{\"summary\": \"x\"}"), ["write-fields-summary.md", "--title"]),
+        (file("fields-description", "{\"description\": \"x\"}"), ["write-fields-description.md", "--body-file"]),
+    ] {
+        for grade in ["preview", "write"] {
+            let args = [&[grade], &ISSUE[..8], &["--fields-file", &more]].concat();
+            failed(&run("bad-fields", &lab(&server), &args), 2, &words);
+        }
+    }
+    assert_eq!(server.lines(), [""; 0]);
+}
+
+#[test]
 fn a_comment_on_an_issue_is_sent_and_named() {
     let body = file("issue-comment", "Done in build 7\n");
     for by_url in [false, true] {
@@ -481,7 +516,8 @@ fn a_refusal_of_the_server_has_its_code_and_reason() {
     let errors = json!({"errorMessages": [], "errors": {"issuetype": "The issue type selected is invalid."}});
     let server = answering(move || status(400, errors.clone()));
     let out = run("refusal", &lab(&server), &[&["write"], &ISSUE[..8]].concat());
-    failed(&out, 1, &["server lab answered 400: issuetype: The issue type selected is invalid."]);
+    let words = ["server lab answered 400: issuetype: The issue type selected is invalid.", "atldc read issue fields"];
+    failed(&out, 1, &words);
 }
 
 #[test]

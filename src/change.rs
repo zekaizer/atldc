@@ -4,7 +4,7 @@ use std::borrow::Borrow;
 use std::path::Path;
 
 use dc_markup::{Body, Draw, Image, Lost, markdown_to_storage, markdown_to_wiki};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use url::Url;
 
 use crate::cli::{Change, ChangeIssue, ChangePage};
@@ -20,14 +20,22 @@ pub fn run(change: &Change, server: &Selected<'_>, client: Option<&Client<'_>>, 
     let to_storage: Convert<'_> =
         &|markdown, file, draw| markdown_to_storage(markdown, file, draw, server.confluence_macros);
     match change {
-        Change::Issue(ChangeIssue::Create { project, kind, title, body_file, .. }) => {
+        Change::Issue(ChangeIssue::Create { project, kind, title, body_file, fields_file, .. }) => {
             let body = body_file.as_ref().map(|file| read(file, &markdown_to_wiki)).transpose()?;
-            let post = jira::create(base, project, kind, title, body.as_ref().map(|body| body.text.as_str()));
+            let more = fields_file.as_deref().map(read_fields).transpose()?.unwrap_or_default();
+            let shown_more: String = more.iter().map(|(id, value)| format!("{id}: {value}\n")).collect();
+            let post = jira::create(base, project, kind, title, body.as_ref().map(|body| body.text.as_str()), more);
             let description = body.as_ref().map_or(String::new(), |body| shown("Description", WIKI, body));
-            let about = format!("New issue\nProject: {project}\nType: {kind}\nTitle: {title}\n{description}");
+            let about =
+                format!("New issue\nProject: {project}\nType: {kind}\nTitle: {title}\n{shown_more}{description}");
             let (lost, images) = body.map(|body| (body.lost, body.images)).unwrap_or_default();
-            let send =
-                |client: &Client<'_>| create_then_attach(client, &post, &images, "issue", "key", jira::attachments_url);
+            let send = |client: &Client<'_>| {
+                create_then_attach(client, &post, &images, "issue", "key", jira::attachments_url).map_err(|failure| {
+                    // Jira names each field that is missing or has a value that it does not take.
+                    let note = "atldc read issue fields shows what a new issue needs and which values it takes";
+                    if failure.status == Some(400) { failure.and(note) } else { failure }
+                })
+            };
             printer.finish(&post, &lost, &images, &about, send, |made| jira::made_issue_text(base, title, made))
         }
         Change::Issue(ChangeIssue::Comment { issue, body, .. }) => {
@@ -97,6 +105,21 @@ fn read(file: &Path, convert: Convert<'_>) -> Result<Body, Failure> {
         return Err(Failure::refused(format!("the body from {name} is empty")));
     }
     Ok(body)
+}
+
+/// Fields of a new issue by id, without those that have an option of their own.
+fn read_fields(file: &Path) -> Result<Map<String, Value>, Failure> {
+    let name = file.display();
+    let text = std::fs::read_to_string(file).map_err(|e| Failure::refused(format!("cannot read {name}: {e}")))?;
+    let Value::Object(fields) =
+        serde_json::from_str(&text).map_err(|e| Failure::refused(format!("{name} is not JSON: {e}")))?
+    else {
+        return Err(Failure::refused(format!("{name} is not a JSON object of fields by id")));
+    };
+    match jira::WITH_OPTION.iter().find(|(id, _)| fields.contains_key(*id)) {
+        Some((id, option)) => Err(Failure::refused(format!("{name} has the field {id}; give it with {option}"))),
+        None => Ok(fields),
+    }
 }
 
 fn create(client: &Client<'_>, post: &Post) -> Result<Value, Failure> {

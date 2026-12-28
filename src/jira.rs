@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use dc_markup::{Image, wiki_to_markdown};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use url::Url;
 
 use crate::http::{Client, Failure, Post, below};
@@ -111,7 +111,7 @@ pub fn new_fields(client: &Client<'_>, project: &str, kind: &str) -> Result<Valu
 }
 
 /// Fields of a new issue that `issue create` has an option for.
-const WITH_OPTION: [(&str, &str); 4] =
+pub const WITH_OPTION: [(&str, &str); 4] =
     [("project", "--project"), ("issuetype", "--type"), ("summary", "--title"), ("description", "--body-file")];
 /// More values of a field than this are only counted.
 const MOST_VALUES: usize = 20;
@@ -268,10 +268,22 @@ fn attachment_names(issue: &Value) -> Vec<&str> {
     attachments(issue).iter().filter_map(|attachment| attachment["filename"].as_str()).collect()
 }
 
-pub fn create(base: &Url, project: &str, kind: &str, title: &str, description: Option<&str>) -> Post {
-    let mut fields = json!({"project": {"key": project}, "issuetype": {"name": kind}, "summary": title});
+/// `fields` are those that no other parameter has.
+pub fn create(
+    base: &Url,
+    project: &str,
+    kind: &str,
+    title: &str,
+    description: Option<&str>,
+    mut fields: Map<String, Value>,
+) -> Post {
+    fields.extend([
+        ("project".to_owned(), json!({"key": project})),
+        ("issuetype".to_owned(), json!({"name": kind})),
+        ("summary".to_owned(), json!(title)),
+    ]);
     if let Some(description) = description {
-        fields["description"] = json!(description);
+        fields.insert("description".to_owned(), json!(description));
     }
     Post { url: below(base, &["rest", "api", "2", "issue"]), body: json!({"fields": fields}) }
 }

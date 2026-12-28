@@ -24,7 +24,7 @@ Commands:
                                      The fields that a new issue can have, and which it needs
   atldc read page show <PAGE>        Version, and body as Markdown. To copy or change a page, add --save <FILE.md>
   atldc read page search <CQL>
-  atldc <preview|write> issue create --project <KEY> --type <TYPE> --title <TEXT> [--body-file <FILE>]
+  atldc <preview|write> issue create --project <KEY> --type <TYPE> --title <TEXT> [--body-file <FILE>] [--fields-file <FILE.json>]
   atldc <preview|write> issue comment <ISSUE> --body-file <FILE>
   atldc <preview|write> page create --space <KEY> --title <TEXT> [--parent <PAGE>] --body-file <FILE>
   atldc <preview|write> page comment <PAGE> --body-file <FILE>
@@ -45,6 +45,9 @@ Options:
                        would show as plain text. SVG, PNG, JPEG, GIF, WebP and BMP files that it shows by a relative path
                        are attached. A ```mermaid block is attached as an image of the diagram.
                        On a page, a block in a language of confluence_macros in config.toml is sent as that macro instead
+  --fields-file <FILE.json>
+                       More fields of the new issue, by id, as a JSON object in the form of the REST API:
+                       {\"customfield_10001\": {\"value\": \"Core\"}, \"labels\": [\"a\"]}
   -h, --help           Print help
   -V, --version        Print version
 
@@ -166,6 +169,9 @@ pub enum ChangeIssue {
         /// Description from FILE, or from stdin with -
         #[arg(long, value_name = "FILE")]
         body_file: Option<PathBuf>,
+        /// More fields, by id, as a JSON object in the form of the REST API
+        #[arg(long, value_name = "FILE.json")]
+        fields_file: Option<PathBuf>,
         #[command(flatten)]
         common: Common,
     },
