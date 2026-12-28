@@ -232,25 +232,22 @@ impl<'a> Names<'a> {
     }
 
     pub fn name(&self, key: &str) -> Option<String> {
-        let known = self.users.borrow().get(key).cloned();
-        let found = match (known, self.client) {
-            (Some(user), _) => user,
-            (None, Some(client)) if self.failure.borrow().is_none() => {
-                let user = match client.get(&["rest", "api", "user"], &[("key", key)], "username") {
-                    Err(failure) if failure.status == Some(404) => Value::Null,
-                    Err(failure) => {
-                        self.failure.replace(Some(failure));
-                        return None;
-                    }
-                    Ok(user) => user,
-                };
-                self.users.borrow_mut().insert(key.to_owned(), user.clone());
-                user
-            }
-            _ => return None,
-        };
+        if !self.users.borrow().contains_key(key) {
+            let client = self.client.filter(|_| self.failure.borrow().is_none())?;
+            let user = match client.get(&["rest", "api", "user"], &[("key", key)], "username") {
+                Err(failure) if failure.status == Some(404) => Value::Null,
+                Err(failure) => {
+                    self.failure.replace(Some(failure));
+                    return None;
+                }
+                Ok(user) => user,
+            };
+            self.users.borrow_mut().insert(key.to_owned(), user);
+        }
+        let users = self.users.borrow();
+        let found = &users[key];
         let name = found["username"].as_str()?;
-        self.mentioned.borrow_mut().insert(user(&found));
+        self.mentioned.borrow_mut().insert(user(found));
         Some(name.to_owned())
     }
 
