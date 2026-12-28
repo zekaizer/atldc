@@ -10,7 +10,7 @@ use dc_markup::{
 use serde::Deserialize;
 use url::Url;
 
-use common::time;
+use common::{THEME, time};
 
 #[derive(Deserialize)]
 struct Case {
@@ -21,15 +21,18 @@ struct Case {
 }
 
 fn convert(wiki: &str) -> Converted {
-    wiki_to_markdown(wiki, &["f.txt", "a b.pdf", "d.txt", "../e.svg"], &|_| None)
+    wiki_to_markdown(wiki, &["f.txt", "a b.pdf", "d.txt", "../e.svg"], &|_| None, &THEME)
 }
 
 #[test]
 fn images_that_have_a_file() {
     let wiki = "!구조 도 (1).svg|width=300,alt=a! !b.svg! [^구조 도 (1).svg] !https://x.y/구조 도 (1).svg!";
-    let markdown = wiki_to_markdown(wiki, &["구조 도 (1).svg"], &|name| {
-        name.starts_with('구').then(|| File { path: format!("img/{name}"), content: b"" })
-    })
+    let markdown = wiki_to_markdown(
+        wiki,
+        &["구조 도 (1).svg"],
+        &|name| name.starts_with('구').then(|| File { path: format!("img/{name}"), content: b"" }),
+        &THEME,
+    )
     .text;
     let expected =
         "![a|300](<img/구조 도 (1).svg>) ![](attachment:b.svg) [구조 도 (1).svg](<attachment:구조 도 (1).svg>)";
@@ -40,14 +43,15 @@ fn images_that_have_a_file() {
 fn a_file_of_draw_io_comes_back_with_its_name() {
     let write = |markdown: &str, width: u32| {
         let svg = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\"/>");
-        let body = markdown_to_wiki(markdown, &|_| Some(svg.clone().into_bytes()), &|_| None).expect("wiki markup");
+        let body =
+            markdown_to_wiki(markdown, &|_| Some(svg.clone().into_bytes()), &|_| None, &THEME).expect("wiki markup");
         (body.images[0].name.clone(), body.text)
     };
     let (name, wiki) = write("![a](img/net.drawio.svg)", 40);
     assert!(name.starts_with("net-") && name.ends_with(".drawio.svg"), "{name}");
     assert_eq!(wiki, format!("!{name}|width=40,alt=a!"));
 
-    let read = wiki_to_markdown(&wiki, &[&name], &|name| Some(File { path: name.to_owned(), content: b"" }));
+    let read = wiki_to_markdown(&wiki, &[&name], &|name| Some(File { path: name.to_owned(), content: b"" }), &THEME);
     assert_eq!(read.text, format!("![a|40]({name})"));
     assert_eq!(write(&read.text, 40), (name.clone(), wiki));
 
@@ -73,7 +77,7 @@ fn an_image_with_a_code_block_is_one() {
         ("|!a.svg!|", "|  |\n| --- |\n| ![](a.svg) |", "", true),
         ("!b.svg!", "![](attachment:b.svg)", "", false),
     ] {
-        let got = wiki_to_markdown(wiki, &["a.svg", "b.svg"], &file);
+        let got = wiki_to_markdown(wiki, &["a.svg", "b.svg"], &file, &THEME);
         let files: Vec<_> = got.files.iter().map(String::as_str).collect();
         let expected: &[&str] = if is_file { &["a.svg"] } else { &[] };
         assert_eq!((&*got.text, &*got.lost.to_string(), &files[..]), (markdown, lost, expected), "{wiki}");
@@ -92,7 +96,7 @@ fn an_image_that_is_shown_often() {
         let file = |name: &str| Some(File { path: name.to_owned(), content: svg.as_bytes() });
         let wiki = "!a.svg!\n\n".repeat(1000);
         let storage = "<p><ac:image><ri:attachment ri:filename=\"a.svg\"/></ac:image></p>".repeat(1000);
-        let read_wiki = || wiki_to_markdown(&wiki, &["a.svg"], &file);
+        let read_wiki = || wiki_to_markdown(&wiki, &["a.svg"], &file, &THEME);
         let read_storage = || storage_to_markdown(&storage, &base, "DEV", &file, &Macros::new()).expect("Markdown");
         for read in [&read_wiki as &dyn Fn() -> Converted, &read_storage] {
             let mut got = None;
@@ -109,7 +113,7 @@ fn an_image_that_is_shown_often() {
 
 /// Also shows that no text of a server names a file of the computer.
 fn to_wiki(markdown: &str) -> String {
-    markdown_to_wiki(markdown, &|path| panic!("attaches {path}: {markdown}"), &|_| None)
+    markdown_to_wiki(markdown, &|path| panic!("attaches {path}: {markdown}"), &|_| None, &THEME)
         .unwrap_or_else(|problem| panic!("{problem}: {markdown}"))
         .text
 }

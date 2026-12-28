@@ -1,0 +1,11 @@
+{
+  "jira": {
+    "callouts": {
+      "note": "#deebff",
+      "tip": "#e3fcef",
+      "important": "#eae6ff",
+      "warning": "#fffae6",
+      "caution": "#ffebe6"
+    }
+  }
+}

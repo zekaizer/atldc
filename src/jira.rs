@@ -8,6 +8,7 @@ use crate::change::{self, Attachment, Contents, Old};
 use crate::http::{Client, Failure, Request, below};
 use crate::parts::Long;
 use crate::save::{self, Text};
+use crate::theme;
 
 /// The key in `target`, which is a key or the URL of an issue.
 pub fn key(target: &str) -> Result<String, Failure> {
@@ -253,7 +254,7 @@ pub fn show_text(client: &Client<'_>, issue: &Value, only: &[String]) -> Long {
     let (mut out, bodies) = fields_text(issue, only);
     let names = attachment_names(issue);
     let markdown = |wiki: &str| {
-        let markdown = wiki_to_markdown(wiki, &names, &|_| None);
+        let markdown = wiki_to_markdown(wiki, &names, &|_| None, &theme::MARKUP);
         (save::format(&markdown), quote(&markdown.text))
     };
     for (name, wiki) in bodies {
@@ -308,7 +309,7 @@ fn comment_head(client: &Client<'_>, key: &str, comment: &Value) -> String {
 
 pub fn comment_text(client: &Client<'_>, key: &str, comment: &Value) -> Result<Long, Failure> {
     let issue = with_attachments(client, key)?;
-    let markdown = wiki_to_markdown(wiki_of(comment), &attachment_names(&issue), &|_| None);
+    let markdown = wiki_to_markdown(wiki_of(comment), &attachment_names(&issue), &|_| None, &theme::MARKUP);
     let head = format!("{}\nBody ({}):\n", comment_head(client, key, comment), save::format(&markdown));
     Ok(Long { what: "comment", head, body: markdown.text + "\n", markdown: true })
 }
@@ -323,7 +324,7 @@ pub fn save_comment(client: &Client<'_>, key: &str, comment: &Value, file: &Path
 
 /// A text of the issue to save. `names` are those of its attachments.
 fn to_save<'a>(what: String, file: PathBuf, wiki: &'a str, names: &'a [&'a str]) -> Text<'a> {
-    Text { what, file, convert: Box::new(|image| Ok(wiki_to_markdown(wiki, names, image))) }
+    Text { what, file, convert: Box::new(|image| Ok(wiki_to_markdown(wiki, names, image, &theme::MARKUP))) }
 }
 
 /// Writes `texts`, which are texts of the issue, beside `file`.
@@ -496,7 +497,7 @@ pub fn old_comment(client: &Client<'_>, key: &str, id: &str) -> Result<(Value, O
 
 /// What Markdown cannot hold of `wiki`, a text of the issue.
 fn loss(issue: &Value, wiki: &str) -> Option<String> {
-    let lost = wiki_to_markdown(wiki, &attachment_names(issue), &|_| None).lost;
+    let lost = wiki_to_markdown(wiki, &attachment_names(issue), &|_| None, &theme::MARKUP).lost;
     (!lost.is_empty()).then(|| lost.to_string())
 }
 

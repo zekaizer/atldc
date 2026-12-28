@@ -8,23 +8,23 @@ use std::collections::{HashMap, HashSet};
 use dc_markup::{Body, CodeBlock, Files, Macros, markdown_to_storage, markdown_to_wiki, wiki_to_markdown, with_source};
 
 use crate::check::{DRAWING, body_has, diagrams_stay, file, is_named, once, saved, strict, text};
-use crate::known;
 use crate::shown::{Place, letters};
 use crate::tree::Node;
+use crate::{THEME, known};
 
 /// What the issue has.
 const ATTACHMENTS: &[&str] = &["a.png", "b.svg", "c d.pdf"];
 
 /// The Markdown, and what is lost.
 fn read(wiki: &str, attachments: &[&str]) -> (String, String) {
-    let got = wiki_to_markdown(wiki, attachments, &|_| None);
+    let got = wiki_to_markdown(wiki, attachments, &|_| None, &THEME);
     (got.text, got.lost.to_string())
 }
 
 /// The markup that the Markdown of an issue gives. No issue may name a file of the one who reads it, and nothing that the
 /// reader makes is nested too deep.
 fn write(markdown: &str) -> Body {
-    markdown_to_wiki(markdown, &|path| panic!("an issue asks for the file {path:?}\n{markdown}"), &|_| None)
+    markdown_to_wiki(markdown, &|path| panic!("an issue asks for the file {path:?}\n{markdown}"), &|_| None, &THEME)
         .unwrap_or_else(|problem| panic!("{problem}\n{markdown}"))
 }
 
@@ -124,23 +124,24 @@ pub fn settles(wiki: &str) {
 pub fn diagrams_of_an_issue_stay(markdown: &str) {
     let read = |body: &Body, files: Files<'_>| {
         let names: Vec<_> = body.images.iter().map(|image| image.name.as_str()).collect();
-        Some(wiki_to_markdown(&body.text, &names, files).text)
+        Some(wiki_to_markdown(&body.text, &names, files, &THEME).text)
     };
-    diagrams_stay(markdown, &|markdown, draw| markdown_to_wiki(markdown, &file, draw).ok(), &read);
+    diagrams_stay(markdown, &|markdown, draw| markdown_to_wiki(markdown, &file, draw, &THEME).ok(), &read);
 }
 
 /// The path of each file in the Markdown is among those that the reader names, and there is no other.
 pub fn files_stay(wiki: &str) {
     let asked = RefCell::new(HashSet::new());
     let drawn = with_source(DRAWING, &CodeBlock { info: "a".to_owned(), text: "b\n".to_owned() }).expect("SVG");
-    let got = wiki_to_markdown(wiki, ATTACHMENTS, &|name| saved(name, &drawn));
+    let got = wiki_to_markdown(wiki, ATTACHMENTS, &|name| saved(name, &drawn), &THEME);
     let given: HashSet<_> = got.files.iter().map(|name| format!("img/{name}")).collect();
     let markdown = got.text;
     let ask = |path: &str| {
         asked.borrow_mut().insert(path.to_owned());
         file(path)
     };
-    let body = markdown_to_wiki(&markdown, &ask, &|_| None).unwrap_or_else(|e| panic!("{e}\n{wiki}\n---\n{markdown}"));
+    let body =
+        markdown_to_wiki(&markdown, &ask, &|_| None, &THEME).unwrap_or_else(|e| panic!("{e}\n{wiki}\n---\n{markdown}"));
     let asked = asked.into_inner();
     // The parser drops a note that only the note itself refers to, with the images in it.
     let is_right = given == asked || asked.is_subset(&given) && body.lost.to_string().contains("unused footnote");
@@ -149,7 +150,7 @@ pub fn files_stay(wiki: &str) {
 
 /// Markdown to wiki markup.
 pub fn is_written(markdown: &str) {
-    let Body { text: wiki, lost, images, .. } = match markdown_to_wiki(markdown, &file, &|_| None) {
+    let Body { text: wiki, lost, images, .. } = match markdown_to_wiki(markdown, &file, &|_| None, &THEME) {
         Ok(body) => body,
         Err(problem) => {
             assert!(problem.contains("nested deeper"), "{problem}\n{markdown}");

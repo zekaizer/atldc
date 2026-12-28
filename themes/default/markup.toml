@@ -1,0 +1,10 @@
+# The look of the texts that atldc writes to pages, issues and comments. What has no value here looks as the server
+# shows it by itself.
+
+# The backgrounds of callouts. They are pale forms of the colours on GitHub.
+[jira.callouts]
+note = "#deebff"
+tip = "#e3fcef"
+important = "#eae6ff"
+warning = "#fffae6"
+caution = "#ffebe6"

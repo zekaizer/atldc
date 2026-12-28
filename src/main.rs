@@ -7,6 +7,7 @@ mod mermaid;
 mod parts;
 mod save;
 mod servers;
+mod theme;
 mod token;
 
 use std::fmt::Write as _;

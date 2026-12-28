@@ -8,7 +8,8 @@ use std::mem;
 
 use crate::model::{Block, Cell, Inline, Kind, Source, Style, Target, lines, plain, tasks};
 use crate::parse::parse;
-use crate::{Body, Draw, Image, Lost, wiki_read};
+use crate::theme::Colour;
+use crate::{Body, Draw, Image, Lost, Theme, wiki_read};
 
 /// A Jira description or comment in wiki markup. An error is Markdown that is nested too deep.
 ///
@@ -19,13 +20,14 @@ pub fn markdown_to_wiki(
     markdown: &str,
     file: &dyn Fn(&str) -> Option<Vec<u8>>,
     draw: Draw<'_>,
+    theme: &Theme,
 ) -> Result<Body, String> {
     let (blocks, lost, images) = parse(markdown, file, draw)?;
-    Ok(write(blocks, lost, images))
+    Ok(write(blocks, lost, images, theme))
 }
 
-fn write(blocks: Vec<Block>, lost: Lost, mut images: Vec<Image>) -> Body {
-    let mut writer = Writer { headings: Headings::of(&blocks), lost, ..Writer::default() };
+fn write(blocks: Vec<Block>, lost: Lost, mut images: Vec<Image>, theme: &Theme) -> Body {
+    let mut writer = Writer { headings: Headings::of(&blocks), lost, ..Writer::new(theme) };
     let tasks = tasks(&blocks);
     writer.blocks(blocks);
     writer.end_line();
@@ -39,15 +41,6 @@ fn write(blocks: Vec<Block>, lost: Lost, mut images: Vec<Image>) -> Body {
     }
     Body { text: writer.text, lost: writer.lost, images, macros: BTreeSet::new() }
 }
-
-/// The colours of the panels that callouts become, which are pale forms of those on GitHub.
-pub const COLOURS: &[(Kind, &str)] = &[
-    (Kind::Note, "#deebff"),
-    (Kind::Tip, "#e3fcef"),
-    (Kind::Important, "#eae6ff"),
-    (Kind::Warning, "#fffae6"),
-    (Kind::Caution, "#ffebe6"),
-];
 
 /// How the names of images end.
 pub const IMAGES: &[&str] = &["apng", "avif", "bmp", "gif", "ico", "jpeg", "jpg", "png", "svg", "tif", "tiff", "webp"];
@@ -90,8 +83,8 @@ const LANGUAGES: &[&str] = &[
     "yaml",
 ];
 
-#[derive(Default)]
-struct Writer {
+struct Writer<'a> {
+    theme: &'a Theme,
     text: String,
     /// The names of the images that `text` has as attachments.
     attachments: HashSet<String>,
@@ -112,9 +105,8 @@ struct Writer {
 }
 
 /// What the text ends with.
-#[derive(Default, Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 enum At {
-    #[default]
     Start,
     Marker,
     Table,
@@ -135,7 +127,24 @@ enum Place {
     Title,
 }
 
-impl Writer {
+impl<'a> Writer<'a> {
+    fn new(theme: &'a Theme) -> Self {
+        Self {
+            theme,
+            text: String::new(),
+            attachments: HashSet::new(),
+            lost: Lost::default(),
+            open: None,
+            marker: String::new(),
+            at: At::Start,
+            quotes: 0,
+            marked: false,
+            panel: false,
+            heading: 0,
+            headings: Headings::default(),
+        }
+    }
+
     fn blocks(&mut self, blocks: Vec<Block>) {
         let (mut after_list, mut numbered) = (false, false);
         for block in blocks {
@@ -296,8 +305,8 @@ impl Writer {
             self.lost.add("title format");
         }
         let title = self.line(&[Inline::Text(plain(&title))], Place::Title);
-        let colour = COLOURS.iter().find(|(known, _)| *known == kind);
-        let colour = colour.map(|(_, colour)| format!("bgColor={colour}")).unwrap_or_default();
+        let colour = self.theme.jira.callouts.get(&kind);
+        let colour = colour.map(|Colour(colour)| format!("bgColor={colour}")).unwrap_or_default();
         let title = if title.is_empty() { title } else { format!("title={title}") };
         let options =
             [title.as_str(), colour.as_str()].into_iter().filter(|option| !option.is_empty()).collect::<Vec<_>>();
@@ -581,7 +590,7 @@ impl Headings {
             }
             let simple = line.iter().all(|inline| matches!(inline, Inline::Text(_)));
             // The server makes the name from the markup, so it is known only where that is the text itself.
-            let simple = simple && Writer::default().line(line, Place::Inside) == key.0;
+            let simple = simple && Writer::new(&Theme::default()).line(line, Place::Inside) == key.0;
             if free && simple && !name.is_empty() {
                 headings.links.insert(key, name);
             } else {
@@ -1097,9 +1106,10 @@ fn join(pieces: &[Piece], place: Place) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::theme::THEME;
 
     fn check(blocks: Vec<Block>, wiki: &str, lost: &str) {
-        let got = write(blocks, Lost::default(), Vec::new());
+        let got = write(blocks, Lost::default(), Vec::new(), &THEME);
         assert_eq!((got.text.as_str(), got.lost.to_string().as_str()), (wiki, lost));
     }
 

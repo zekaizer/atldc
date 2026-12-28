@@ -9,7 +9,14 @@ pub mod storage;
 pub mod tree;
 pub mod wiki;
 
+use std::sync::LazyLock;
+
 use arbitrary::{Result, Unstructured};
+use dc_markup::Theme;
+
+/// That of the tests, which gives a look to all that can have one.
+pub static THEME: LazyLock<Theme> =
+    LazyLock::new(|| serde_json::from_str(include_str!("../../tests/common/theme.json")).expect("a theme"));
 
 /// The bytes of an input as choices. Without bytes every choice is the first one, so that is the simplest.
 struct Choices<'a, 'u> {

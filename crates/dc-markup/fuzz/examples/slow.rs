@@ -30,11 +30,11 @@ fn read(text: &str) {
 }
 
 fn write_wiki(text: &str) {
-    let _ = markdown_to_wiki(text, &|_| Some(b"<svg/>".to_vec()), &|_| Some(Ok("<svg/>".to_owned())));
+    let _ = markdown_to_wiki(text, &|_| Some(b"<svg/>".to_vec()), &|_| Some(Ok("<svg/>".to_owned())), &common::THEME);
 }
 
 fn read_wiki(text: &str) {
-    wiki_to_markdown(text, &["a.png", "b.svg", "c d.pdf"], &|_| None);
+    wiki_to_markdown(text, &["a.png", "b.svg", "c d.pdf"], &|_| None, &common::THEME);
 }
 
 /// The best of three, as other programs make the processor slower too.

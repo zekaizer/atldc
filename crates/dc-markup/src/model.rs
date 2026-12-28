@@ -1,5 +1,7 @@
 //! What a Markdown text says, as both text formats can write it.
 
+use serde::Deserialize;
+
 #[derive(Debug)]
 pub enum Block {
     Paragraph(Vec<Inline>),
@@ -31,7 +33,8 @@ pub enum Block {
     Footnotes(Vec<Vec<Block>>),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Kind {
     Note,
     Tip,
