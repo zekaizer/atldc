@@ -5,7 +5,9 @@ use std::mem::take;
 use std::rc::Rc;
 use std::slice::from_ref;
 
-use crate::model::{Align, Block, Cell, Inline, Kind, Source, Style, Target, Task, USER_KEY, is_user, plain};
+use crate::model::{
+    Align, Block, Cell, Inline, Kind, Source, Style, Target, Task, USER_KEY, at_anchors, is_user, plain,
+};
 use crate::parse::{in_anchor, parse};
 use crate::read::without_anchors;
 use crate::theme::Css;
@@ -252,20 +254,12 @@ impl<'a> Writer<'a> {
             }
             match inline {
                 Inline::Text(text) => {
-                    let mut parts = text.split("{#");
-                    self.escaped(parts.next().unwrap_or_default());
-                    for part in parts {
-                        match part.split_once('}').filter(|(name, _)| self.anchors.contains(*name)) {
-                            Some((name, rest)) => {
-                                self.anchor(name);
-                                self.escaped(rest);
-                            }
-                            None => {
-                                self.text += "{#";
-                                self.escaped(part);
-                            }
-                        }
+                    let (anchors, rest) = at_anchors(text, |name| self.anchors.contains(name));
+                    for (before, name) in anchors {
+                        self.escaped(before);
+                        self.anchor(name);
                     }
+                    self.escaped(rest);
                 }
                 Inline::Code(text) => {
                     self.element(&with_style("code", &self.theme.confluence.code), |w| w.escaped(text));

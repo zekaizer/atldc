@@ -16,7 +16,9 @@ use comrak::{Anchorizer, Arena, Options, ResolvedReference, parse_document};
 use quick_xml::escape::{resolve_html5_entity, unescape_with};
 use quick_xml::events::attributes::Attributes;
 
-use crate::model::{Align, Block, Cell, Inline, Kind, Macro, Source, Style, Target, Task, is_name, pixels, plain};
+use crate::model::{
+    Align, Block, Cell, Inline, Kind, Macro, Source, Style, Target, Task, at_anchors, is_name, pixels, plain,
+};
 use crate::raster::{Format, has_image_ending};
 use crate::svg::{Drawing, is_hash, is_in_stem, percent_decoded};
 use crate::theme::Images;
@@ -1662,23 +1664,16 @@ impl<'s> Parser<'s> {
             }
         }
         let text = self.clean(text).replace('\n', " ");
-        let mut parts = text.split("{#");
-        let mut line = parts.next().unwrap_or_default().to_owned();
-        for part in parts {
-            match part.split_once('}').filter(|(name, _)| self.input.linked.contains(*name)) {
-                Some((name, rest)) => {
-                    if !line.is_empty() {
-                        content.push(Inline::Text(line));
-                    }
-                    content.push(Inline::Anchor(name.to_owned()));
-                    self.found.insert(name.to_owned(), Goal::Anchor);
-                    line = rest.to_owned();
-                }
-                None => line.extend(["{#", part]),
+        let (anchors, rest) = at_anchors(&text, |name| self.input.linked.contains(name));
+        for (before, name) in anchors {
+            if !before.is_empty() {
+                content.push(Inline::Text(before.to_owned()));
             }
+            content.push(Inline::Anchor(name.to_owned()));
+            self.found.insert(name.to_owned(), Goal::Anchor);
         }
-        if !line.is_empty() {
-            content.push(Inline::Text(line));
+        if !rest.is_empty() {
+            content.push(Inline::Text(rest.to_owned()));
         }
     }
 

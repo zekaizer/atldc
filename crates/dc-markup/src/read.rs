@@ -12,7 +12,7 @@ use crate::markdown::{
     Item, Line, Part, Piece, Role, Shape, Sign, checkbox, document, fence, heading_names, join, like_anchors, line,
     list, note, quote, table,
 };
-use crate::model::{Align, Kind, Macro, Style, USER_KEY, is_user, pixels};
+use crate::model::{Align, Kind, Macro, Style, USER_KEY, at_anchors, is_user, pixels};
 use crate::origin::{Origin, Span};
 use crate::parse::in_anchor;
 use crate::theme::stored;
@@ -1393,15 +1393,9 @@ fn names(headings: &[String], anchors: &HashMap<String, usize>, targets: &HashSe
 
 /// `text` without each `{#name}` that is an anchor.
 pub fn without_anchors(text: &str, is_anchor: impl Fn(&str) -> bool) -> String {
-    let mut parts = text.split("{#");
-    let mut rest = parts.next().unwrap_or_default().to_owned();
-    for part in parts {
-        match part.split_once('}').filter(|(name, _)| is_anchor(name)) {
-            Some((_, after)) => rest += after,
-            None => rest.extend(["{#", part]),
-        }
-    }
-    rest.trim().to_owned()
+    let (anchors, rest) = at_anchors(text, is_anchor);
+    let shown: String = anchors.into_iter().map(|(before, _)| before).chain([rest]).collect();
+    shown.trim().to_owned()
 }
 
 /// The footnotes that `markdown_to_storage` put at the end of a body, and what is before them.

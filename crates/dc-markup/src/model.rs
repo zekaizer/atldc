@@ -243,6 +243,19 @@ impl fmt::Display for Macro {
     }
 }
 
+/// Splits `text` at each `{#name}` that is an anchor: the text before each with its name, and what is behind the last.
+pub fn at_anchors(text: &str, is_anchor: impl Fn(&str) -> bool) -> (Vec<(&str, &str)>, &str) {
+    let (mut found, mut start) = (Vec::new(), 0);
+    for (at, sign) in text.match_indices("{#") {
+        let name = text[at + sign.len()..].split_once('}').map(|(name, _)| name);
+        if let Some(name) = name.filter(|name| !name.contains(sign) && is_anchor(name)) {
+            found.push((&text[start..at], name));
+            start = at + sign.len() + name.len() + "}".len();
+        }
+    }
+    (found, &text[start..])
+}
+
 /// Starts the name of a mention that has the key of the user in place of the name, as Confluence stores it.
 pub const USER_KEY: &str = "userkey:";
 
