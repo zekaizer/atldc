@@ -1,5 +1,7 @@
 //! Reads Markdown into the model. No other file knows the parser.
 
+mod cut;
+
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::mem::take;
 use std::rc::Rc;
@@ -16,9 +18,10 @@ use quick_xml::events::attributes::Attributes;
 
 use crate::model::{Align, Block, Cell, Inline, Kind, Macro, Source, Style, Target, Task, is_name, pixels, plain};
 use crate::raster::has_image_ending;
-use crate::svg::{Cut, Drawing, Start, cut, is_hash, is_in_stem, percent_decoded};
+use crate::svg::{Drawing, is_hash, is_in_stem, percent_decoded};
 use crate::theme::Images;
 use crate::{CodeBlock, Draw, Image, Lost};
+use cut::{Cut, Start, cut};
 
 const LEVELS: usize = 200;
 
