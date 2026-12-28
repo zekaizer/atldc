@@ -12,7 +12,7 @@ use crate::cli::{Change, ChangeIssue, ChangePage, Replace};
 use crate::http::{Client, Failure, Method, Request};
 use crate::parts::Output;
 use crate::servers::Selected;
-use crate::{confluence, jira, mermaid};
+use crate::{confluence, jira, mermaid, theme};
 
 /// A body on the server that a command replaces, or deletes with all that has it.
 pub struct Old {
@@ -94,7 +94,8 @@ pub fn run<'a>(
     let client = if sends { Some(connected()?) } else { None };
     let printer = Printer { server, client, json };
     let to_storage: Convert<'_> =
-        &|markdown, file, draw| markdown_to_storage(markdown, file, draw, server.confluence_macros);
+        &|markdown, file, draw| markdown_to_storage(markdown, file, draw, server.confluence_macros, &theme::MARKUP);
+    let to_wiki: Convert<'_> = &|markdown, file, draw| markdown_to_wiki(markdown, file, draw, &theme::MARKUP);
     // The description of an issue or a comment on it.
     let replace_text = |key: &str, (found, old): &(Value, Old), replace: &Replace, request: &Request, body: &Body| {
         printer.replace(
@@ -118,7 +119,7 @@ pub fn run<'a>(
     };
     match change {
         Change::Issue(ChangeIssue::Create { project, kind, title, body_file, fields_file, .. }) => {
-            let body = body_file.as_ref().map(|file| read(file, &markdown_to_wiki)).transpose()?;
+            let body = body_file.as_ref().map(|file| read(file, to_wiki)).transpose()?;
             let more = fields_file.as_deref().map(read_fields).transpose()?.unwrap_or_default();
             let shown_more: String = more.iter().map(|(id, value)| format!("{id}: {value}\n")).collect();
             let post = jira::create(base, project, kind, title, body.as_ref().map(|body| body.text.as_str()), more);
@@ -139,7 +140,7 @@ pub fn run<'a>(
         }
         Change::Issue(ChangeIssue::Comment { issue, body, .. }) => {
             let key = jira::key(issue)?;
-            let body = read(&body.body_file, &markdown_to_wiki)?;
+            let body = read(&body.body_file, to_wiki)?;
             let post = jira::comment(base, &key, &body.text);
             let about = format!("New comment\nIssue: {key}\n{}", shown("Body", WIKI, &body));
             let send = |client: &Client<'_>| {
@@ -152,13 +153,13 @@ pub fn run<'a>(
         }
         Change::Issue(ChangeIssue::Update { issue, replace, .. }) => {
             let key = jira::key(issue)?;
-            let body = read(&replace.body.body_file, &markdown_to_wiki)?;
+            let body = read(&replace.body.body_file, to_wiki)?;
             let old = jira::old_issue(connected()?, &key)?;
             replace_text(&key, &old, replace, &jira::update(base, &key, &body.text), &body)
         }
         Change::Issue(ChangeIssue::UpdateComment { issue, comment, replace, .. }) => {
             let key = jira::key(issue)?;
-            let body = read(&replace.body.body_file, &markdown_to_wiki)?;
+            let body = read(&replace.body.body_file, to_wiki)?;
             let old = jira::old_comment(connected()?, &key, comment)?;
             replace_text(&key, &old, replace, &jira::update_comment(base, &key, comment, &body.text), &body)
         }

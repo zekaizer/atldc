@@ -548,13 +548,13 @@
   {
     "name": "callout-note",
     "markdown": "> [!note] A & B\n> a",
-    "storage": "<ac:structured-macro ac:name=\"note\"><ac:parameter ac:name=\"title\">A &amp; B</ac:parameter><ac:rich-text-body><p>a</p></ac:rich-text-body></ac:structured-macro>",
+    "storage": "<ac:structured-macro ac:name=\"info\"><ac:parameter ac:name=\"title\">A &amp; B</ac:parameter><ac:rich-text-body><p>a</p></ac:rich-text-body></ac:structured-macro>",
     "lost": ""
   },
   {
     "name": "callout-warning",
     "markdown": "> [!warning] W\n> - a\n>\n> > [!info] I\n> > b",
-    "storage": "<ac:structured-macro ac:name=\"warning\"><ac:parameter ac:name=\"title\">W</ac:parameter><ac:rich-text-body><ul><li>a</li></ul><ac:structured-macro ac:name=\"info\"><ac:parameter ac:name=\"title\">I</ac:parameter><ac:rich-text-body><p>b</p></ac:rich-text-body></ac:structured-macro></ac:rich-text-body></ac:structured-macro>",
+    "storage": "<ac:structured-macro ac:name=\"note\"><ac:parameter ac:name=\"title\">W</ac:parameter><ac:rich-text-body><ul><li>a</li></ul><ac:structured-macro ac:name=\"info\"><ac:parameter ac:name=\"title\">I</ac:parameter><ac:rich-text-body><p>b</p></ac:rich-text-body></ac:structured-macro></ac:rich-text-body></ac:structured-macro>",
     "lost": ""
   },
   {
@@ -590,7 +590,7 @@
   {
     "name": "callout-github",
     "markdown": "> [!IMPORTANT]\n> a\n\n> [!CAUTION]\n> b",
-    "storage": "<ac:structured-macro ac:name=\"note\"><ac:rich-text-body><p>a</p></ac:rich-text-body></ac:structured-macro><ac:structured-macro ac:name=\"warning\"><ac:rich-text-body><p>b</p></ac:rich-text-body></ac:structured-macro>",
+    "storage": "<ac:structured-macro ac:name=\"info\"><ac:rich-text-body><p>a</p></ac:rich-text-body></ac:structured-macro><ac:structured-macro ac:name=\"warning\"><ac:rich-text-body><p>b</p></ac:rich-text-body></ac:structured-macro>",
     "lost": ""
   },
   {
@@ -782,7 +782,7 @@
   {
     "name": "callout-fold",
     "markdown": "> [!note]- a\n> b\n\n> [!expand]- c\n> d\n\n> [!expand]+\n> e",
-    "storage": "<ac:structured-macro ac:name=\"note\"><ac:parameter ac:name=\"title\">a</ac:parameter><ac:rich-text-body><p>b</p></ac:rich-text-body></ac:structured-macro><ac:structured-macro ac:name=\"expand\"><ac:parameter ac:name=\"title\">c</ac:parameter><ac:rich-text-body><p>d</p></ac:rich-text-body></ac:structured-macro><ac:structured-macro ac:name=\"expand\"><ac:rich-text-body><p>e</p></ac:rich-text-body></ac:structured-macro>",
+    "storage": "<ac:structured-macro ac:name=\"info\"><ac:parameter ac:name=\"title\">a</ac:parameter><ac:rich-text-body><p>b</p></ac:rich-text-body></ac:structured-macro><ac:structured-macro ac:name=\"expand\"><ac:parameter ac:name=\"title\">c</ac:parameter><ac:rich-text-body><p>d</p></ac:rich-text-body></ac:structured-macro><ac:structured-macro ac:name=\"expand\"><ac:rich-text-body><p>e</p></ac:rich-text-body></ac:structured-macro>",
     "lost": "callout fold (2)"
   },
   {
@@ -806,7 +806,7 @@
   {
     "name": "callout-below-another-in-a-list",
     "markdown": "- a\n  > [!warning] b\n  > c",
-    "storage": "<ul><li>a<ac:structured-macro ac:name=\"warning\"><ac:parameter ac:name=\"title\">b</ac:parameter><ac:rich-text-body><p>c</p></ac:rich-text-body></ac:structured-macro></li></ul>",
+    "storage": "<ul><li>a<ac:structured-macro ac:name=\"note\"><ac:parameter ac:name=\"title\">b</ac:parameter><ac:rich-text-body><p>c</p></ac:rich-text-body></ac:structured-macro></li></ul>",
     "lost": ""
   },
   {

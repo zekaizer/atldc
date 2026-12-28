@@ -1,0 +1,22 @@
+# The look of the texts that atldc writes to pages, issues and comments. What has no value here looks as the server
+# shows it by itself.
+
+[confluence]
+# Of inline code. The variable is a grey that lets the colour below it through, so it shows in a header, in a callout
+# and in the dark theme. Confluence 7.19 and 8.5 do not know it and take the colour behind it, which hardly shows in a
+# header. They store no colour there that lets another one through.
+code = "background-color: var(--ds-background-neutral, #F1F2F4); padding: 2.0px 4.0px; border-radius: 3.0px;"
+# Of `<mark>`.
+mark = "background-color: var(--ds-background-accent-yellow-subtlest, #FFF7D6);"
+
+[jira]
+# The colour of the text of inline code. Jira has no background for a part of a line.
+code = "#006C7A"
+
+# The backgrounds of callouts. They are pale forms of the colours on GitHub.
+[jira.callouts]
+note = "#deebff"
+tip = "#e3fcef"
+important = "#eae6ff"
+warning = "#fffae6"
+caution = "#ffebe6"

@@ -454,6 +454,7 @@ impl Choices<'_, '_> {
                     ("<sub>", "</sub>"),
                     ("<sup>", "</sup>"),
                     ("<small>", "</small>"),
+                    ("<mark>", "</mark>"),
                     ("<code>", "</code>"),
                     ("<kbd>", "</kbd>"),
                     ("<span style=\"a\">", "</span>"),

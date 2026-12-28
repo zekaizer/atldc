@@ -12,6 +12,7 @@ mod read;
 mod source;
 mod storage;
 mod svg;
+mod theme;
 mod wiki;
 mod wiki_read;
 
@@ -23,6 +24,7 @@ pub use read::storage_to_markdown;
 pub use source::{CodeBlock, source, with_source};
 pub use storage::markdown_to_storage;
 pub use svg::{hash, is_image, own_images};
+pub use theme::Theme;
 pub use wiki::markdown_to_wiki;
 pub use wiki_read::wiki_to_markdown;
 

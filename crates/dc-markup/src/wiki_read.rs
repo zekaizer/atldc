@@ -11,19 +11,20 @@ use crate::markdown::one_line;
 use crate::model::{self, Block, Cell, Inline, Kind, Source, Style, Target, Task, pixels, plain};
 use crate::parse::decode;
 use crate::svg::percent_decoded;
-use crate::wiki::{COLOURS, IMAGES};
-use crate::{Converted, Files, Lost};
+use crate::theme::Colour;
+use crate::wiki::IMAGES;
+use crate::{Converted, Files, Lost, Theme};
 
 /// The Markdown of a Jira description or comment.
 ///
-/// `attachments` are the names of those that the issue has: `[^a-z]` is a link only if one is called `a-z`. `file` is as
-/// for `storage_to_markdown`.
+/// `attachments` are the names of those that the issue has: `[^a-z]` is a link only if one is called `a-z`. `file` and
+/// `theme` are as for `storage_to_markdown`.
 ///
 /// No text becomes a format or a link. A tag that the server does not know, such as `{status}`, is text, as the server
 /// shows it, but a macro of another server if it has a line of its own or a parameter. An icon becomes a character, and
 /// the one in `f(x)` stays text, although the server shows it.
-pub fn wiki_to_markdown(wiki: &str, attachments: &[&str], file: Files<'_>) -> Converted {
-    let (mut blocks, mut lost) = read(wiki, attachments);
+pub fn wiki_to_markdown(wiki: &str, attachments: &[&str], file: Files<'_>, theme: &Theme) -> Converted {
+    let (mut blocks, mut lost) = read(wiki, attachments, theme);
     footnotes(&mut blocks);
     targets(&mut blocks, &mut lost);
     blocks::write(&blocks, file, lost)
@@ -31,17 +32,17 @@ pub fn wiki_to_markdown(wiki: &str, attachments: &[&str], file: Files<'_>) -> Co
 
 /// How many checkboxes the Markdown of `wiki` has.
 pub fn tasks(wiki: &str) -> usize {
-    model::tasks(&read(wiki, &[]).0)
+    model::tasks(&read(wiki, &[], &Theme::default()).0)
 }
 
-fn read(wiki: &str, attachments: &[&str]) -> (Vec<Block>, Lost) {
+fn read(wiki: &str, attachments: &[&str], theme: &Theme) -> (Vec<Block>, Lost) {
     let mut lost = Lost::default();
     let is_bad = |c: char| (c.is_control() && !matches!(c, '\t' | '\n')) || matches!(c, '\u{fffe}' | '\u{ffff}');
     let wiki = wiki.replace("\r\n", "\n").replace('\r', "\n");
     wiki.chars().filter(|c| is_bad(*c)).for_each(|_| lost.add("control character"));
     let text: Vec<char> = wiki.chars().filter(|c| !is_bad(*c)).collect();
     let curls = curls(&text);
-    let mut reader = Reader { ends: ends(&text, &curls), curls, text: &text, attachments, level: 0, lost };
+    let mut reader = Reader { ends: ends(&text, &curls), curls, text: &text, attachments, theme, level: 0, lost };
     (reader.body(0, text.len()), reader.lost)
 }
 
@@ -55,6 +56,7 @@ const LONGEST: usize = 200;
 struct Reader<'t> {
     text: &'t [char],
     attachments: &'t [&'t str],
+    theme: &'t Theme,
     curls: Vec<usize>,
     /// The start and the end of the end tags of each macro.
     ends: HashMap<String, Vec<(usize, usize)>>,
@@ -210,12 +212,16 @@ impl Reader<'_> {
                 pieces.push(Piece::Done(Part::Blocks(vec![Block::Callout { kind, title, body }])));
             }
             "color" if !is_deep => {
-                self.lost.add("colour");
                 let inner = self.pieces(open, body);
                 let mut lines = lines(inner);
                 // The server drops the line break before the end.
                 lines.pop_if(|line| line.iter().all(|piece| matches!(piece, Piece::Char(c) if is_blank(c))));
-                pieces.extend(self.text(lines).into_iter().map(Piece::Done));
+                let parts = self.text(lines);
+                let is_theme = self.theme.jira.code.as_ref().is_some_and(|own| own.0.eq_ignore_ascii_case(options));
+                if !(is_theme && matches!(&parts[..], [Part::Inline(Inline::Code(_))])) {
+                    self.lost.add("colour");
+                }
+                pieces.extend(parts.into_iter().map(Piece::Done));
             }
             _ if close.is_some() && !is_deep && self.is_macro(&name, options, start, open) => {
                 self.lost.add(&format!("macro {name}"));
@@ -278,15 +284,18 @@ impl Reader<'_> {
         blocks
     }
 
-    /// The kind and the title. The colours are those that this crate writes.
+    /// The kind and the title.
     fn panel(&mut self, options: &str) -> (Kind, Vec<Inline>) {
         let (mut kind, mut title) = (Kind::Panel, Vec::new());
+        let callouts = &self.theme.jira.callouts;
         for option in options.split('|').map(str::trim).filter(|option| !option.is_empty()) {
             let (name, value) = option.split_once('=').unwrap_or((option, ""));
             let (name, value) = (name.trim().to_lowercase(), value.trim());
             match (name.as_str(), value.to_lowercase().as_str()) {
                 ("title", _) => title = self.title(value),
-                ("bgcolor", colour) if let Some((known, _)) = COLOURS.iter().find(|(_, known)| *known == colour) => {
+                ("bgcolor", colour)
+                    if let Some((known, _)) = callouts.iter().find(|(_, Colour(known))| known == colour) =>
+                {
                     kind = *known;
                 }
                 (name, _) if name.ends_with("color") => self.lost.add("colour"),

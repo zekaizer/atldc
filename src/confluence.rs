@@ -12,6 +12,7 @@ use crate::jira::{one_line, quote};
 use crate::parts::Long;
 use crate::save::{self, Text};
 use crate::servers::Selected;
+use crate::theme;
 
 #[derive(Debug, PartialEq)]
 pub enum Page {
@@ -311,7 +312,14 @@ fn stored(content: &Value) -> &str {
 }
 
 fn markdown(client: &Client<'_>, content: &Value, image: Files<'_>, macros: &Macros) -> Result<Converted, String> {
-    storage_to_markdown(stored(content), client.base, content["space"]["key"].as_str().unwrap_or(""), image, macros)
+    storage_to_markdown(
+        stored(content),
+        client.base,
+        content["space"]["key"].as_str().unwrap_or(""),
+        image,
+        macros,
+        &theme::MARKUP,
+    )
 }
 
 /// The title of the page and its URL.
@@ -582,7 +590,8 @@ mod tests {
     fn a_page_link_of_a_body_can_be_read() {
         let base = Url::parse("https://wiki.example.com/c").expect("URL");
         let link = "<ac:link><ri:page ri:content-title=\"a+b/c? #1%\" /></ac:link>";
-        let text = storage_to_markdown(link, &base, "DEV", &|_| None, &Macros::new()).expect("Markdown").text;
+        let text =
+            storage_to_markdown(link, &base, "DEV", &|_| None, &Macros::new(), &theme::MARKUP).expect("Markdown").text;
         let url = text.split_once("](").and_then(|(_, rest)| rest.strip_suffix(')')).expect("link");
         assert_eq!(page(url, &base).ok(), Some(Page::Titled { space: "DEV".into(), title: "a+b/c? #1%".into() }));
     }

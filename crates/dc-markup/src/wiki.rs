@@ -8,24 +8,26 @@ use std::mem;
 
 use crate::model::{Block, Cell, Inline, Kind, Source, Style, Target, lines, plain, tasks};
 use crate::parse::parse;
-use crate::{Body, Draw, Image, Lost, wiki_read};
+use crate::theme::Colour;
+use crate::{Body, Draw, Image, Lost, Theme, wiki_read};
 
 /// A Jira description or comment in wiki markup. An error is Markdown that is nested too deep.
 ///
 /// No text becomes a macro, a link or a format.
 ///
-/// `file` and `draw` are as for `markdown_to_storage`.
+/// `file`, `draw` and `theme` are as for `markdown_to_storage`.
 pub fn markdown_to_wiki(
     markdown: &str,
     file: &dyn Fn(&str) -> Option<Vec<u8>>,
     draw: Draw<'_>,
+    theme: &Theme,
 ) -> Result<Body, String> {
     let (blocks, lost, images) = parse(markdown, file, draw)?;
-    Ok(write(blocks, lost, images))
+    Ok(write(blocks, lost, images, theme))
 }
 
-fn write(blocks: Vec<Block>, lost: Lost, mut images: Vec<Image>) -> Body {
-    let mut writer = Writer { headings: Headings::of(&blocks), lost, ..Writer::default() };
+fn write(blocks: Vec<Block>, lost: Lost, mut images: Vec<Image>, theme: &Theme) -> Body {
+    let mut writer = Writer { headings: Headings::of(&blocks), lost, ..Writer::new(theme) };
     let tasks = tasks(&blocks);
     writer.blocks(blocks);
     writer.end_line();
@@ -39,10 +41,6 @@ fn write(blocks: Vec<Block>, lost: Lost, mut images: Vec<Image>) -> Body {
     }
     Body { text: writer.text, lost: writer.lost, images, macros: BTreeSet::new() }
 }
-
-/// The colours of the panels that callouts become. `Info` has that of `Note`, which comes back for both, as VS Code and
-/// Obsidian show `note` and only one of them `info`.
-pub const COLOURS: &[(Kind, &str)] = &[(Kind::Note, "#deebff"), (Kind::Tip, "#e3fcef"), (Kind::Warning, "#ffebe6")];
 
 /// How the names of images end.
 pub const IMAGES: &[&str] = &["apng", "avif", "bmp", "gif", "ico", "jpeg", "jpg", "png", "svg", "tif", "tiff", "webp"];
@@ -85,8 +83,8 @@ const LANGUAGES: &[&str] = &[
     "yaml",
 ];
 
-#[derive(Default)]
-struct Writer {
+struct Writer<'a> {
+    theme: &'a Theme,
     text: String,
     /// The names of the images that `text` has as attachments.
     attachments: HashSet<String>,
@@ -107,9 +105,8 @@ struct Writer {
 }
 
 /// What the text ends with.
-#[derive(Default, Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 enum At {
-    #[default]
     Start,
     Marker,
     Table,
@@ -130,7 +127,24 @@ enum Place {
     Title,
 }
 
-impl Writer {
+impl<'a> Writer<'a> {
+    fn new(theme: &'a Theme) -> Self {
+        Self {
+            theme,
+            text: String::new(),
+            attachments: HashSet::new(),
+            lost: Lost::default(),
+            open: None,
+            marker: String::new(),
+            at: At::Start,
+            quotes: 0,
+            marked: false,
+            panel: false,
+            heading: 0,
+            headings: Headings::default(),
+        }
+    }
+
     fn blocks(&mut self, blocks: Vec<Block>) {
         let (mut after_list, mut numbered) = (false, false);
         for block in blocks {
@@ -291,9 +305,8 @@ impl Writer {
             self.lost.add("title format");
         }
         let title = self.line(&[Inline::Text(plain(&title))], Place::Title);
-        let kind = if kind == Kind::Info { Kind::Note } else { kind };
-        let colour = COLOURS.iter().find(|(known, _)| *known == kind);
-        let colour = colour.map(|(_, colour)| format!("bgColor={colour}")).unwrap_or_default();
+        let colour = self.theme.jira.callouts.get(&kind);
+        let colour = colour.map(|Colour(colour)| format!("bgColor={colour}")).unwrap_or_default();
         let title = if title.is_empty() { title } else { format!("title={title}") };
         let options =
             [title.as_str(), colour.as_str()].into_iter().filter(|option| !option.is_empty()).collect::<Vec<_>>();
@@ -391,11 +404,15 @@ impl Writer {
 
     fn pieces(&mut self, line: &[Inline], within: u8, pieces: &mut Vec<Piece>) {
         let is = |mark| within & bit(mark) != 0;
+        let tag = |markup| Piece { what: What::Tag(markup), within };
         for inline in line {
             match inline {
                 Inline::Text(text) => pieces.extend(characters(text, within)),
                 Inline::Code(text) if text.is_empty() => {}
                 Inline::Code(text) => {
+                    // A link has a colour of its own.
+                    let colour = self.theme.jira.code.as_ref().filter(|_| !is('['));
+                    pieces.extend(colour.map(|Colour(colour)| tag(format!("{{color:{colour}}}"))));
                     pieces.push(Piece { what: What::Open('{'), within });
                     let start = pieces.len();
                     pieces.extend(characters(text, within | bit('{')));
@@ -406,6 +423,7 @@ impl Writer {
                         }
                     }
                     pieces.push(Piece { what: What::Close('{'), within });
+                    pieces.extend(colour.map(|_| tag("{color}".to_owned())));
                 }
                 // The text of a link cannot have a line break.
                 Inline::Break if is('[') => pieces.extend(characters(" ", within)),
@@ -413,9 +431,7 @@ impl Writer {
                 Inline::Styled(style, line) => self.styled(*style, line, within, pieces),
                 Inline::Link { to, title, content } => self.link(to, title, content, within, pieces),
                 Inline::Image { from, alt, title, width } => self.image(from, alt, title, *width, within, pieces),
-                Inline::Anchor(name) => {
-                    pieces.push(Piece { what: What::Anchor(format!("{{anchor:{}}}", anchor(name))), within });
-                }
+                Inline::Anchor(name) => pieces.push(tag(format!("{{anchor:{}}}", anchor(name)))),
                 Inline::Footnote { number, .. } => {
                     let link = format!("[{number}|#fn{number}]");
                     if is('[') {
@@ -440,8 +456,8 @@ impl Writer {
             Style::Underlined => '+',
             Style::Subscript => '~',
             Style::Superscript => '^',
-            Style::Small => {
-                self.lost.add("<small>");
+            Style::Small | Style::Marked => {
+                self.lost.add(if style == Style::Small { "<small>" } else { "<mark>" });
                 return self.pieces(line, within, pieces);
             }
         };
@@ -499,7 +515,7 @@ impl Writer {
         let mut inner = Vec::new();
         self.pieces(content, within | bit('['), &mut inner);
         let after = trim(&mut inner, within, pieces);
-        if inner.iter().all(|piece| matches!(piece.what, What::Anchor(_) | What::Open(_) | What::Close(_))) {
+        if inner.iter().all(|piece| matches!(piece.what, What::Tag(_) | What::Open(_) | What::Close(_))) {
             inner.extend(characters(name, within | bit('[')));
         }
         pieces.push(Piece { what: What::Link, within });
@@ -577,7 +593,7 @@ impl Headings {
             }
             let simple = line.iter().all(|inline| matches!(inline, Inline::Text(_)));
             // The server makes the name from the markup, so it is known only where that is the text itself.
-            let simple = simple && Writer::default().line(line, Place::Inside) == key.0;
+            let simple = simple && Writer::new(&Theme::default()).line(line, Place::Inside) == key.0;
             if free && simple && !name.is_empty() {
                 headings.links.insert(key, name);
             } else {
@@ -768,7 +784,8 @@ enum What {
     Address(String),
     Image(String),
     Note(String),
-    Anchor(String),
+    /// That of a macro.
+    Tag(String),
 }
 
 /// `{` is inline code, and `[` the text of a link.
@@ -871,7 +888,7 @@ fn escapes(pieces: &[Piece], place: Place) -> Vec<Escape> {
             _ => None,
         };
         let link = |i: usize| matches!(pieces.get(i).map(|piece| &piece.what), Some(What::Link | What::To { .. }));
-        let anchor = |i: usize| matches!(pieces.get(i).map(|piece| &piece.what), Some(What::Anchor(_)));
+        let tag = |i: usize| matches!(pieces.get(i).map(|piece| &piece.what), Some(What::Tag(_)));
         escapes[i] = match c {
             '\\' if place == Place::Title => Entity,
             // Before a mark the backslash goes away, and two of them break the line.
@@ -898,8 +915,8 @@ fn escapes(pieces: &[Piece], place: Place) -> Vec<Escape> {
                 if alone { Backslash } else { No }
             }
             // `${anchor:a}` and `{anchor:a}}` are text.
-            '$' if anchor(i + 1) => Entity,
-            '}' if anchor(i.wrapping_sub(1)) => Entity,
+            '$' if tag(i + 1) => Entity,
+            '}' if tag(i.wrapping_sub(1)) => Entity,
             c if pieces[i].within & !bit('[') != 0 && !is_common(c) => Entity,
             _ => No,
         };
@@ -1031,6 +1048,8 @@ fn runs_on(pieces: &[Piece], i: usize, place: Place) -> bool {
             What::Note(markup) if markup.starts_with('[') || image && markup.contains('[') => return true,
             What::Image(_) => image = true,
             _ if image => {}
+            // The server takes a coloured text out before it looks for links.
+            What::Char(_) if piece.within & bit('{') != 0 => {}
             What::Char(c) if c.is_ascii_whitespace() || !c.is_ascii() && *c != '\u{a0}' && is_common(*c) => {
                 return false;
             }
@@ -1084,7 +1103,7 @@ fn join(pieces: &[Piece], place: Place) -> String {
                 text += image;
                 text += if side(pieces, after).may_be_letter() { "&#8203;" } else { "" };
             }
-            What::Note(markup) | What::Anchor(markup) => text += markup,
+            What::Note(markup) | What::Tag(markup) => text += markup,
         }
     }
     text
@@ -1093,9 +1112,10 @@ fn join(pieces: &[Piece], place: Place) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::theme::UNSTYLED;
 
     fn check(blocks: Vec<Block>, wiki: &str, lost: &str) {
-        let got = write(blocks, Lost::default(), Vec::new());
+        let got = write(blocks, Lost::default(), Vec::new(), &UNSTYLED);
         assert_eq!((got.text.as_str(), got.lost.to_string().as_str()), (wiki, lost));
     }
 
@@ -1147,10 +1167,11 @@ mod tests {
     #[test]
     fn a_callout_is_a_panel() {
         for (kind, start, lost) in [
-            (Kind::Info, "{panel:title=참고|bgColor=#deebff}", ""),
             (Kind::Note, "{panel:title=참고|bgColor=#deebff}", ""),
             (Kind::Tip, "{panel:title=참고|bgColor=#e3fcef}", ""),
-            (Kind::Warning, "{panel:title=참고|bgColor=#ffebe6}", ""),
+            (Kind::Important, "{panel:title=참고|bgColor=#eae6ff}", ""),
+            (Kind::Warning, "{panel:title=참고|bgColor=#fffae6}", ""),
+            (Kind::Caution, "{panel:title=참고|bgColor=#ffebe6}", ""),
             (Kind::Panel, "{panel:title=참고}", ""),
             (Kind::Expand, "{panel:title=참고}", "<details>"),
         ] {

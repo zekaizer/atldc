@@ -612,6 +612,7 @@ impl Parser<'_> {
             "sub" => Some(Style::Subscript),
             "sup" => Some(Style::Superscript),
             "small" => Some(Style::Small),
+            "mark" => Some(Style::Marked),
             "code" | "kbd" | "samp" | "tt" => None,
             "details" if place != Place::Line => {
                 self.attributes(tag);
@@ -822,13 +823,8 @@ impl Parser<'_> {
             title.push(Inline::Text(self.clean(after.trim())));
         }
         let kind = match callout.callout_type.as_str() {
-            "info" => Some(Kind::Info),
-            "tip" => Some(Kind::Tip),
-            "note" | "important" => Some(Kind::Note),
-            "warning" | "caution" => Some(Kind::Warning),
-            "panel" => Some(Kind::Panel),
-            "expand" => Some(Kind::Expand),
-            _ => None,
+            "info" => Some(Kind::Note),
+            name => Kind::of_name(name),
         };
         let Some(kind) = kind else {
             let mut line = vec![Inline::Text(self.clean(sign))];

@@ -1,5 +1,7 @@
 //! What a Markdown text says, as both text formats can write it.
 
+use serde::Deserialize;
+
 #[derive(Debug)]
 pub enum Block {
     Paragraph(Vec<Inline>),
@@ -31,15 +33,46 @@ pub enum Block {
     Footnotes(Vec<Vec<Block>>),
 }
 
-/// Named as the macros of Confluence.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Kind {
-    Info,
-    Tip,
     Note,
+    Tip,
+    Important,
     Warning,
+    Caution,
     Panel,
     Expand,
+}
+
+/// The name of each callout in Markdown, and the macro of Confluence that has the colour of the callout on GitHub. No
+/// macro is purple, so `important` is blue. Of two callouts with one macro, the first comes back. In the order of `Kind`.
+const CALLOUTS: &[(Kind, &str, &str)] = &[
+    (Kind::Note, "note", "info"),
+    (Kind::Tip, "tip", "tip"),
+    (Kind::Important, "important", "info"),
+    (Kind::Warning, "warning", "note"),
+    (Kind::Caution, "caution", "warning"),
+    (Kind::Panel, "panel", "panel"),
+    (Kind::Expand, "expand", "expand"),
+];
+
+impl Kind {
+    pub fn of_name(name: &str) -> Option<Self> {
+        CALLOUTS.iter().find(|(_, known, _)| *known == name).map(|(kind, ..)| *kind)
+    }
+
+    pub fn of_macro(name: &str) -> Option<Self> {
+        CALLOUTS.iter().find(|(.., known)| *known == name).map(|(kind, ..)| *kind)
+    }
+
+    pub fn name(self) -> &'static str {
+        CALLOUTS[self as usize].1
+    }
+
+    pub fn macro_name(self) -> &'static str {
+        CALLOUTS[self as usize].2
+    }
 }
 
 #[derive(Debug)]
@@ -115,6 +148,7 @@ pub enum Style {
     Subscript,
     Superscript,
     Small,
+    Marked,
 }
 
 /// A length of HTML in whole pixels. `None` is one in other units, or one that is not above zero.

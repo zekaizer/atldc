@@ -5,6 +5,7 @@
 use dc_markup::{Macros, markdown_to_storage};
 use quick_xml::escape::resolve_html5_entity;
 
+use crate::THEME;
 use crate::tree::{Element, Node};
 
 /// Whether something in the body is known to change.
@@ -106,7 +107,7 @@ fn has_unknown_entity(text: &str) -> bool {
         !name.is_empty()
             && name.chars().all(|c| c.is_ascii_alphanumeric())
             && resolve_html5_entity(name).is_none()
-            && markdown_to_storage(&format!("&{name};"), &|_| None, &|_| None, &Macros::new())
+            && markdown_to_storage(&format!("&{name};"), &|_| None, &|_| None, &Macros::new(), &THEME)
                 .is_ok_and(|body| !body.text.contains('&'))
     })
 }

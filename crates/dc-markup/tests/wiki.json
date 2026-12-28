@@ -888,6 +888,12 @@
     "lost": "<span>"
   },
   {
+    "name": "mark",
+    "markdown": "a <mark>`b` **c**</mark>",
+    "wiki": "a {{b}} *c*",
+    "lost": "<mark>"
+  },
+  {
     "name": "callout-title",
     "markdown": "> [!NOTE] 참고\n> 본문",
     "wiki": "{panel:title=참고|bgColor=#deebff}\n본문\n{panel}",

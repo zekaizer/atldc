@@ -1,0 +1,16 @@
+{
+  "confluence": {
+    "code": "background-color: var(--ds-background-neutral, #F1F2F4); padding: 2.0px 4.0px;",
+    "mark": "background-color: var(--ds-background-accent-yellow-subtlest, #FFF7D6);"
+  },
+  "jira": {
+    "code": "#006C7A",
+    "callouts": {
+      "note": "#deebff",
+      "tip": "#e3fcef",
+      "important": "#eae6ff",
+      "warning": "#fffae6",
+      "caution": "#ffebe6"
+    }
+  }
+}
