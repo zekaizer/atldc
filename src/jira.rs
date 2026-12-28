@@ -44,8 +44,8 @@ pub fn is_key(text: &str) -> bool {
 /// The id and the name of a field that a search shows.
 pub type Column = (String, String);
 
-/// The fields for the names, ids or JQL names in `wanted`, or the usual ones if it has none. Those that a search always
-/// shows are left out.
+/// The fields for the names and ids in `wanted`, also for those of JQL and the help, or the usual ones if it has none.
+/// Those that a search always shows are left out.
 pub fn columns(client: &Client<'_>, wanted: &[String]) -> Result<Vec<Column>, Failure> {
     if wanted.is_empty() {
         return Ok([("status", "Status"), ("assignee", "Assignee")].map(|(id, name)| (id.into(), name.into())).into());
@@ -65,8 +65,11 @@ fn column(client: &Client<'_>, known: &[Value], wanted: &str) -> Result<Column, 
     let wanted_lower = wanted.to_lowercase();
     let is_same = |name: &Value| name.as_str().is_some_and(|name| name.to_lowercase() == wanted_lower);
     let jql = |field: &Value| field["clauseNames"].as_array().is_some_and(|names| names.iter().any(is_same));
+    let other =
+        |field: &Value| fields::is_called(&text(&field["id"]), &field["name"], &field["schema"]["custom"], wanted);
     // As in JQL, `priority` is the field of Jira itself, whatever other field has this name.
-    let ways: [&dyn Fn(&Value) -> bool; 3] = [&|field| is_same(&field["id"]), &|field| is_same(&field["name"]), &jql];
+    let ways: [&dyn Fn(&Value) -> bool; 4] =
+        [&|field| is_same(&field["id"]), &|field| is_same(&field["name"]), &jql, &other];
     let found = ways.iter().map(|is| known.iter().filter(|field| is(field)).collect::<Vec<_>>());
     match found.into_iter().find(|found| !found.is_empty()).as_deref() {
         Some([field]) => Ok((text(&field["id"]), text(&field["name"]))),

@@ -101,7 +101,13 @@ fn issue_fields(path: &str) -> Reply {
     }
     assert_eq!(path, "/rest/api/2/field");
     let field = |id: &str, name: &str, jql: &[&str]| json!({"id": id, "name": name, "clauseNames": jql});
+    let mut epic = field("customfield_5", "에픽 링크", &["cf[5]", "에픽 링크"]);
+    epic["schema"] = json!({"type": "any", "custom": "com.pyxis.greenhopper.jira:gh-epic-link", "customId": 5});
     ok(json!([
+        epic,
+        field("fixVersions", "수정 버전", &["fixVersion"]),
+        field("components", "구성 요소", &["component"]),
+        field("customfield_6", "Component/s", &["cf[6]", "Component/s"]),
         field("customfield_2", "Priority", &["cf[2]"]),
         field("priority", "Priority", &["priority"]),
         field("issuekey", "Key", &["id", "issue", "issuekey", "key"]),
@@ -127,6 +133,9 @@ fn a_search_shows_the_named_fields() {
         ("key, type ,LABELS,summary", "issuetype%2Clabels", "ISSUE TYPE | LABELS", "Bug | a, b".to_owned()),
         ("due,timespent", "duedate%2Ctimespent", "DUE DATE | TIME SPENT", "- | 1h 30m".to_owned()),
         ("cf[1]", "customfield_1", "NOTES", long),
+        ("epic link,Fix Version/s", "customfield_5%2CfixVersions", "에픽 링크 | 수정 버전", "- | -".to_owned()),
+        // The own name of another field comes first.
+        ("Component/s,component", "customfield_6%2Ccomponents", "COMPONENT/S | 구성 요소", "- | -".to_owned()),
     ]
     .into_iter()
     .enumerate()

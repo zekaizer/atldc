@@ -73,7 +73,7 @@ const EPIC: &str = "com.pyxis.greenhopper.jira:gh-epic-link";
 
 /// What JQL and the help call some fields in every language, by the id or the kind, and the name that atldc has for the
 /// summary.
-const OTHER_NAMES: [(&str, &str); 11] = [
+const OTHER_NAMES: [(&str, &str); 16] = [
     ("type", "issuetype"),
     ("due", "duedate"),
     ("fixVersion", "fixVersions"),
@@ -81,6 +81,11 @@ const OTHER_NAMES: [(&str, &str); 11] = [
     ("component", "components"),
     ("level", "security"),
     ("title", "summary"),
+    ("Issue Type", "issuetype"),
+    ("Due Date", "duedate"),
+    ("Fix Version/s", "fixVersions"),
+    ("Affects Version/s", "versions"),
+    ("Component/s", "components"),
     ("watcher", WATCHERS),
     ("watchers", WATCHERS),
     ("Sprint", SPRINT),

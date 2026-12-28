@@ -110,9 +110,10 @@ Measured with Jira 9.12 and Confluence 7.19 and 9.2:
    field, an empty value beside a comma or in `--add` and `--remove`, and a value to add and to remove in one call.
    A field with several lines of text takes Markdown. What the text loses in the conversion stands in the line of the
    change as `simplified: …`, and with `--json` also in the requests of a `preview`.
-   What JQL calls the fields of Jira itself works too, such as `due`, and so does `cf[10001]`. `Sprint`, `Epic Link` and
-   `Watchers` work whatever the language of the server is. The own name of a field comes before these. Of fields with one
-   name, the one on the edit screen is meant. If that leaves several, the refusal has their ids.
+   What JQL calls the fields of Jira itself works too, such as `due`, and so does `cf[10001]`. `Sprint`, `Epic Link`,
+   `Watchers` and the names in the help, such as `Due Date`, work whatever the language of the server is. The own name of
+   a field comes before these. Of fields with one name, the one on the edit screen is meant. If that leaves several, the
+   refusal has their ids.
    The watchers count as a field with several values, although Jira has them apart, so that they need no command.
    `issue create` takes `--set` too. It then asks the server for the fields of the new issue, also in a `preview`, and
    refuses if one is missing that has to be there. `--parent` makes a sub-task.

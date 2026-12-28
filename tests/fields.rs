@@ -418,7 +418,13 @@ fn translate(issue: &mut Value) {
     let levels = json!([{"id": "1", "name": "Staff"}]);
     issue["editmeta"]["fields"]["security"] =
         json!({"schema": {"type": "securitylevel"}, "operations": ["set"], "allowedValues": levels});
+    issue["editmeta"]["fields"]["versions"] = issue["editmeta"]["fields"]["fixVersions"].clone();
     let names = [
+        ("duedate", "기한"),
+        ("issuetype", "이슈 유형"),
+        ("fixVersions", "수정 버전"),
+        ("versions", "영향을 받는 버전"),
+        ("components", "구성 요소"),
         ("watches", "지켜보는 사람"),
         ("customfield_5", "에픽 링크"),
         ("customfield_6", "스프린트"),
@@ -441,6 +447,11 @@ fn a_field_has_the_same_names_in_every_language() {
         ("epic link=PROJ-9", "customfield_5", json!("PROJ-9")),
         ("cf[1]=3", "customfield_1", json!(3)),
         ("level=Staff", "security", json!({"id": "1"})),
+        ("Due Date=2027-01-31", "duedate", json!("2027-01-31")),
+        ("issue type=Bug", "issuetype", json!({"id": "2"})),
+        ("Fix Version/s=1.3", "fixVersions", json!([{"id": "2"}])),
+        ("Affects Version/s=1.3", "versions", json!([{"id": "2"}])),
+        ("Component/s=", "components", json!([])),
     ];
     for (at, (option, id, value)) in expected.into_iter().enumerate() {
         let sent = sent_to(&server_with(translate), &format!("korean-{at}"), &["--set", option]);
@@ -457,8 +468,21 @@ fn a_field_has_the_same_names_in_every_language() {
     let taken = server_with(|issue| {
         translate(issue);
         issue["editmeta"]["fields"]["customfield_9"]["name"] = json!("Sprint");
+        issue["editmeta"]["fields"]["customfield_10"]["name"] = json!("Due Date");
     });
-    assert_eq!(sent_to(&taken, "korean-taken", &["--set", "Sprint=x"]), json!({"fields": {"customfield_9": "x"}}));
+    let options = ["--set", "Sprint=x", "--set", "Due Date=y"];
+    let expected = json!({"fields": {"customfield_9": "x", "customfield_10": "y"}});
+    assert_eq!(sent_to(&taken, "korean-taken", &options), expected);
+
+    let of_transition = Server::by_line(|line, _| {
+        let mut found = transitions();
+        found["transitions"][0]["fields"]["duedate"] =
+            json!({"name": "기한", "schema": {"type": "date"}, "operations": ["set"], "required": false});
+        if line.contains("/transitions?") { ok(found) } else { answer(line) }
+    });
+    done(&transition("korean-way", &of_transition, "write", &["Start", "--set", "Due Date=2027-01-31"]));
+    let expected = json!({"fields": {"duedate": "2027-01-31"}, "transition": {"id": "21"}});
+    assert_eq!(changes_of(&of_transition)[0].1, expected);
 
     let server = Server::by_line(|line, _| {
         let mut issue = issue();
@@ -469,10 +493,13 @@ fn a_field_has_the_same_names_in_every_language() {
             line => answer(line),
         }
     });
-    let out =
-        run("korean-read", &lab(&server), &["read", "issue", "show", "PROJ-1", "--fields", "Sprint,watcher,cf[2]"]);
+    let out = run(
+        "korean-read",
+        &lab(&server),
+        &["read", "issue", "show", "PROJ-1", "--fields", "Sprint,watcher,cf[2],Fix Version/s"],
+    );
     done(&out);
-    let shown = "\nTeam: -\n스프린트: Old (CLOSED), Sprint 1, a (ACTIVE)\n지켜보는 사람: Kim (kim)\n";
+    let shown = "\nTeam: -\n수정 버전: 1.2\n스프린트: Old (CLOSED), Sprint 1, a (ACTIVE)\n지켜보는 사람: Kim (kim)\n";
     assert!(out.stdout.contains(shown), "{}", out.stdout);
 }
 

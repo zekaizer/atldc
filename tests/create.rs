@@ -25,6 +25,8 @@ fn fields(kind: &str) -> Value {
         field("issuelinks", "Linked Issues", "array", false),
         field("customfield_2", "Epic Link", "any", false),
         field("customfield_3", "Checklist", "checklist", false),
+        // A server can have the names in another language.
+        field("duedate", "기한", "date", false),
         priority,
         labels,
     ];
@@ -113,6 +115,10 @@ fn a_new_issue_gets_fields_by_their_names() {
     let options = ["--set", "Sprint=sprint 2", "--set", "Root cause=Code"];
     let more = json!({"customfield_1": {"id": "7"}, "customfield_4": 7});
     created("sprint", "Bug", &options, more, "Sprint: Sprint 2 (FUTURE)\nRoot cause: Code\n");
+
+    let options = ["--set", "Due Date=2027-01-31", "--set", "Root cause=Code"];
+    let more = json!({"customfield_1": {"id": "7"}, "duedate": "2027-01-31"});
+    created("korean", "Bug", &options, more, "기한: 2027-01-31\nRoot cause: Code\n");
 }
 
 #[test]
@@ -182,7 +188,7 @@ fn a_field_that_a_new_issue_cannot_get_so_is_refused() {
         ("Linked Issues=OPS-1", &["issue link"]),
         ("Checklist=x", &["Checklist, which is a checklist; --fields-file takes the form of the REST API for it"]),
         ("Priority=Urgent", &["Priority has no value \"Urgent\"", "High, Low"]),
-        ("Nope=x", &["a new Bug in project OPS takes no field \"Nope\"; it takes: Checklist, Epic Link, Labels, Notes, Priority, Reporter, Root cause, Sprint\n"]),
+        ("Nope=x", &["a new Bug in project OPS takes no field \"Nope\"; it takes: Checklist, Epic Link, Labels, Notes, Priority, Reporter, Root cause, Sprint, 기한\n"]),
     ]
     .into_iter()
     .enumerate()
