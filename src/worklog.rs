@@ -89,7 +89,7 @@ pub fn entries(found: &Value) -> Listed<'_> {
 }
 
 pub fn show(client: &Client<'_>, key: &str, found: &Value) -> Result<Long, Failure> {
-    let issue = client.get(&["rest", "api", "2", "issue", key], &[("fields", "summary,attachment")], "key")?;
+    let issue = jira::attached(client, key)?;
     let names = jira::attachment_names(&issue);
     let logs = entries(found);
     let of_total = if logs.missing() > 0 { format!(" of {}", logs.total) } else { String::new() };
