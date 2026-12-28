@@ -59,21 +59,22 @@ Options:
   --server <NAME>      The server to use. Needed with several servers unless you pass a URL; without it atldc
                        refuses and lists the servers
   --part <N|all>       Which part of a long text to print, 1 if not given; the output says how many there are
-  --save <FILE.md>     With show or comment: write the whole body of the page or comment, or description of the issue, in
-                       Markdown, to a new file instead of printing it, with its attached SVG, PNG, JPEG, GIF, WebP and BMP images beside it.
+  --save <FILE.md>     With show or comment: write the whole body of the page or comment, or description of the issue,
+                       in Markdown, to a new file instead of printing it, with its attached SVG, PNG, JPEG, GIF, WebP
+                       and BMP images beside it.
                        An image that is alone in its paragraph and was drawn from a code block becomes that code block
-  --fields <NAME,...>  Of the fields, show only these, by name or id, also if they are empty. The description and the comments
-                       are shown all the same
+  --fields <NAME,...>  Of the fields, show only these, by name or id, also if they are empty. The description and the
+                       comments are shown all the same
   --limit <N>          Most results a search returns, 20 if not given
   --json               Print JSON instead of text, always in full
   --body-file <FILE>   Read the body from FILE, or from stdin with -. It is always Markdown: storage format and wiki markup
                        would show as plain text. SVG, PNG, JPEG, GIF, WebP and BMP files that it shows by a relative path
                        are attached. A ```mermaid block is attached as an image of the diagram.
                        On a page, a block in a language of confluence_macros in config.toml is sent as that macro instead
-  --body-hash <HASH>   The hash that read prints with the body that is to be replaced or deleted. If the body on the server
-                       has another hash by now, nothing is changed
-  --allow-loss         Replace a body although it has something that Markdown cannot hold, which is then gone. Without this
-                       it is refused, with a list of what that is
+  --body-hash <HASH>   The hash that read prints with the body that is to be replaced or deleted. If the body on the
+                       server has another hash by now, nothing is changed
+  --allow-loss         Replace a body although it has something that Markdown cannot hold, which is then gone. Without
+                       this it is refused, with a list of what that is
   --fields-file <FILE.json>
                        More fields of the new issue, by id, as a JSON object in the form of the REST API:
                        {\"customfield_10001\": {\"value\": \"Core\"}, \"labels\": [\"a\"]}

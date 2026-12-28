@@ -193,9 +193,11 @@ pub fn refuse_unknown(issue: &Value, only: &[String]) -> Result<(), Failure> {
     Err(Failure::new(Failure::NOT_FOUND, format!("issue {} has no field {unknown}", text(&issue["key"]))))
 }
 
-/// The hash of the description and the fields with a short value, a line each, and the names and values of those that hold wiki markup.
+/// The hash of the description and the fields with a short value, a line each, and the names and values of those that hold
+/// wiki markup.
 ///
-/// `only` has the names and ids of the fields to show, also if they are empty. Without any, all are shown that are not empty.
+/// `only` has the names and ids of the fields to show, also if they are empty. Without any, all are shown that are not
+/// empty.
 fn fields_text<'a>(issue: &'a Value, only: &[String]) -> (String, Vec<(&'a str, &'a str)>) {
     let fields = &issue["fields"];
     let is_chosen = |id: &str, name: &Value| {
