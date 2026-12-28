@@ -218,12 +218,20 @@ pub fn run<'a>(
             let made = |made: &Value| confluence::made_text("page", made);
             printer.finish(&post, &body, &[], &about, send, made)
         }
-        Change::Page(ChangePage::Comment { page, body, .. }) => {
+        Change::Page(ChangePage::Comment { page, reply_to, body, .. }) => {
             let page = confluence::page(page, base)?;
             let body = read(&body.body_file, to_storage)?;
-            let page = confluence::page_id(client, &page)?;
-            let post = confluence::comment(base, &page, &body.text);
-            let about = format!("New comment\nPage: {page}\n{}", shown("Body", STORAGE, &body));
+            let find = |id: &String| confluence::show_comment(connected()?, &page, id);
+            let answered = reply_to.as_ref().map(find).transpose()?;
+            let page = match &answered {
+                Some(comment) => confluence::page_of(comment).to_owned(),
+                None => confluence::page_id(client, &page)?,
+            };
+            let post = confluence::comment(base, &page, answered.as_ref(), &body.text);
+            let reply = answered.map_or(String::new(), |comment| {
+                format!("Reply to: {}, {}\n", confluence::text(&comment["id"]), confluence::origin(&comment))
+            });
+            let about = format!("New comment\nPage: {page}\n{reply}{}", shown("Body", STORAGE, &body));
             let send = |client: &Client<'_>| {
                 confluence::refuse_unknown(client, server, &body.macros)?;
                 let missing = confluence::missing(client, &page, &body.images)?;

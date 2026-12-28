@@ -109,6 +109,7 @@ const WRITES: &[&[&str]] = &[
     &["issue", "comment", "PROJ-123", "--body-file", "-"],
     &["page", "create", "--space", "DEV", "--title", "Notes", "--parent", "123456", "--body-file", "note.md"],
     &["page", "comment", "123456", "--body-file", "note.md"],
+    &["page", "comment", "123456", "--body-file", "note.md", "--reply-to", "778"],
     &["issue", "update", "PROJ-123", "--body-file", "note.md", "--body-hash", "x"],
     &["issue", "update-comment", "PROJ-123", "10100", "--body-file", "note.md", "--body-hash", "x", "--allow-loss"],
     &["page", "update", "123456", "--body-file", "note.md", "--body-hash", "x"],

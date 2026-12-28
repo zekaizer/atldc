@@ -247,7 +247,7 @@ pub fn comments_text(client: &Client<'_>, page: &Value, comments: &[Value], macr
 }
 
 /// Who made the comment, when, and on what.
-fn origin(comment: &Value) -> String {
+pub fn origin(comment: &Value) -> String {
     let (history, extensions) = (&comment["history"], &comment["extensions"]);
     let mut out = format!("{}, {}", user(&history["createdBy"]), text(&history["createdDate"]));
     if let Some(parent) = comment["ancestors"].as_array().and_then(|all| all.last()) {
@@ -427,8 +427,12 @@ pub fn create(base: &Url, space: &str, title: &str, parent: Option<&str>, body: 
     Request::post(below(base, &["rest", "api", "content"]), page)
 }
 
-pub fn comment(base: &Url, page: &str, body: &str) -> Request {
-    let comment = json!({"type": "comment", "container": {"id": page, "type": "page"}, "body": storage(body)});
+/// A comment on the page, or an answer to the one in `answered`, which is on this page too.
+pub fn comment(base: &Url, page: &str, answered: Option<&Value>, body: &str) -> Request {
+    let mut comment = json!({"type": "comment", "container": {"id": page, "type": "page"}, "body": storage(body)});
+    if let Some(answered) = answered {
+        comment["ancestors"] = json!([{"id": answered["id"]}]);
+    }
     Request::post(below(base, &["rest", "api", "content"]), comment)
 }
 

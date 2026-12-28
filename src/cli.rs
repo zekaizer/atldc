@@ -52,7 +52,7 @@ Commands:
   atldc <preview|write> issue delete-unused-images <ISSUE>
                                      Attached by atldc and shown in no text of the issue, for good
   atldc <preview|write> page create --space <KEY> --title <TEXT> [--parent <PAGE>] --body-file <FILE>
-  atldc <preview|write> page comment <PAGE> --body-file <FILE>
+  atldc <preview|write> page comment <PAGE> --body-file <FILE> [--reply-to <COMMENT>]
   atldc <preview|write> page update <PAGE> --body-file <FILE> --body-hash <HASH> [--allow-loss]
                                      Replace the body
   atldc <preview|write> page update-comment <PAGE> <COMMENT> --body-file <FILE> --body-hash <HASH> [--allow-loss]
@@ -420,6 +420,9 @@ pub enum ChangePage {
     Comment {
         /// Page id or URL
         page: String,
+        /// The id of the comment on this page that the new one answers
+        #[arg(long, value_name = "COMMENT", value_parser = id)]
+        reply_to: Option<String>,
         #[command(flatten)]
         body: Body,
         #[command(flatten)]

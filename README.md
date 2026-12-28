@@ -144,6 +144,12 @@ atldc read page attachment 123456 "report 1.pdf" --save report.pdf
 
 A file that a program could run, such as `build.sh`, is saved with `.bin` added to its name only.
 
+`read page comments` prints the id of each comment. This answers one of them:
+
+```bash
+atldc write page comment 123456 --reply-to 778 --body-file answer.md
+```
+
 This saves the description of an issue, and each comment to a file of its own beside it:
 
 ```bash

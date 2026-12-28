@@ -110,6 +110,68 @@ https://wiki.lab.example.com/spaces/DEV/pages/123/N?focusedCommentId=456 (server
     );
 }
 
+/// As `answering`, with the comment 778 on the page 123.
+fn commented() -> Server {
+    Server::start(|path, _| match path.split('?').next().expect("path") {
+        "/rest/api/user/current" => ok(json!({"type": "known", "username": "kim"})),
+        "/rest/api/content/778" => ok(json!({
+            "id": "778", "type": "comment", "container": {"id": "123", "type": "page"}, "ancestors": [{"id": "700"}],
+            "history": {"createdBy": {"username": "lee", "displayName": "Lee"}, "createdDate": "2026-12-20T01:00:00.000Z"}
+        })),
+        "/rest/api/content/123" => ok(json!({"id": "123", "type": "page", "title": "N"})),
+        "/rest/api/content" => ok(made("comment")),
+        _ => status(404, json!({"message": "No content found"})),
+    })
+}
+
+#[test]
+fn a_reply_names_the_comment_that_it_answers() {
+    let server = commented();
+    let body = file("reply", "Done in build 7\n");
+    let reply = |grade| {
+        let args = [&[grade], &PAGE_COMMENT[..], &[&body, "--reply-to", "778"]].concat();
+        run("reply", &lab(&server), &args)
+    };
+    let out = reply("preview");
+    done(&out);
+    let about = "New comment
+Page: 123
+Reply to: 778, Lee (lee), 2026-12-20T01:00:00.000Z, reply to 700
+
+Body (Confluence storage format):
+<p>Done in build 7</p>
+";
+    assert!(out.stdout.ends_with(&format!("/\n\n{about}")), "{}", out.stdout);
+    assert_eq!(posts(&server), 0);
+
+    let out = reply("write");
+    done(&out);
+    let content = json!({
+        "type": "comment", "container": {"id": "123", "type": "page"}, "ancestors": [{"id": "778"}],
+        "body": {"storage": {"value": "<p>Done in build 7</p>", "representation": "storage"}}
+    });
+    assert_eq!(sent(&server), content);
+    assert!(out.stdout.starts_with("Created comment 456 Re: N\n"), "{}", out.stdout);
+}
+
+#[test]
+fn a_reply_to_a_comment_that_the_page_does_not_have_is_refused() {
+    let server = commented();
+    let body = file("no-reply", "Done in build 7\n");
+    for grade in ["preview", "write"] {
+        for (page, comment, code, reason) in [
+            ("124", "778", 4, "page 124 has no comment 778"),
+            ("123", "123", 4, "page 123 has no comment 123"),
+            ("123", "779", 4, "No content found"),
+            ("123", "x", 2, "id of a comment"),
+        ] {
+            let args = [grade, "page", "comment", page, "--body-file", &body, "--reply-to", comment];
+            failed(&run("no-reply", &lab(&server), &args), code, &[reason]);
+        }
+    }
+    assert_eq!(posts(&server), 0);
+}
+
 #[test]
 fn a_preview_of_a_page_shows_all_and_sends_nothing() {
     let server = answering(|| ok(made("page")));
