@@ -9,9 +9,11 @@ use crate::markdown::{
 };
 use crate::model::{Block, Cell, Inline, Source, Target, Task, lines, plain};
 use crate::read::relative_url;
+use crate::theme::Images;
 use crate::{Converted, Files, Lost};
 
-pub fn write(blocks: &[Block], file: Files<'_>, lost: Lost) -> Converted {
+/// `limits` is for the images without a width that a write would make.
+pub fn write(blocks: &[Block], file: Files<'_>, limits: Option<Images>, lost: Lost) -> Converted {
     let mut all = Vec::new();
     lines(blocks, &mut all);
     let headings = all.iter().filter(|(is_heading, _)| *is_heading).map(|(_, line)| plain(line).trim().to_owned());
@@ -27,7 +29,7 @@ pub fn write(blocks: &[Block], file: Files<'_>, lost: Lost) -> Converted {
     let mut writer = Writer {
         file,
         files: BTreeSet::new(),
-        diagrams: Diagrams::new(file),
+        diagrams: Diagrams::new(file, limits),
         names,
         has_notes,
         targets: HashSet::new(),
@@ -206,7 +208,7 @@ mod tests {
     use crate::parse::parse;
 
     fn write(blocks: &[Block]) -> String {
-        super::write(blocks, &|_| None, Lost::default()).text
+        super::write(blocks, &|_| None, None, Lost::default()).text
     }
 
     /// A fixed sequence, so that each run has the same texts.
@@ -471,7 +473,7 @@ mod tests {
         let wrong = texts.filter_map(|blocks| {
             let markdown = write(&blocks);
             let (again, ..) =
-                parse(&markdown, &|_| None, &|_| None).unwrap_or_else(|problem| panic!("{problem}: {markdown}"));
+                parse(&markdown, &|_| None, &|_| None, None).unwrap_or_else(|problem| panic!("{problem}: {markdown}"));
             let (mut want, mut got) = (String::new(), String::new());
             view(&blocks, "", &mut want);
             view(&again, "", &mut got);

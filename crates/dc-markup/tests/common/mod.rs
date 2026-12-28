@@ -7,10 +7,11 @@ use dc_markup::Theme;
 pub static THEME: LazyLock<Theme> =
     LazyLock::new(|| serde_json::from_str(include_str!("theme.json")).expect("a theme"));
 
-/// `THEME` without a look for what is in a line.
+/// `THEME` without a look for what is in a line, such as an image.
 pub static UNSTYLED: LazyLock<Theme> = LazyLock::new(|| {
     let mut theme: serde_json::Value = serde_json::from_str(include_str!("theme.json")).expect("JSON");
     theme["confluence"] = serde_json::json!({});
+    theme["images"].take();
     theme["jira"].as_object_mut().expect("the look for Jira").remove("code");
     serde_json::from_value(theme).expect("a theme")
 });

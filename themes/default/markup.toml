@@ -1,6 +1,13 @@
 # The look of the texts that atldc writes to pages, issues and comments. What has no value here looks as the server
 # shows it by itself.
 
+# The size in pixels of an image that has no width in the Markdown. It fits in the first two, and no image gets larger
+# than it is. `max_height` makes none narrower than `min_width`, so what is long and narrow can still be read.
+[images]
+max_width = 1000
+max_height = 800
+min_width = 400
+
 [confluence]
 # Of inline code. The variable is a grey that lets the colour below it through, so it shows in a header, in a callout
 # and in the dark theme. Confluence 7.19 and 8.5 do not know it and take the colour behind it, which hardly shows in a

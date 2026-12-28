@@ -16,7 +16,7 @@ use crate::{Body, CodeBlock, Draw, Lost, Macros, Theme};
 /// A code block that `draw` draws is an image that has the code block in it, as `docs/svg-source.md` says. One of a
 /// language in `macros` is that macro, and not drawn.
 ///
-/// `theme` is only about the look, but one without a look for `<mark>` loses that.
+/// `theme` is only about the look, such as the width of an image that has none in the Markdown, but one without a look for `<mark>` loses that.
 pub fn markdown_to_storage(
     markdown: &str,
     file: &dyn Fn(&str) -> Option<Vec<u8>>,
@@ -25,7 +25,7 @@ pub fn markdown_to_storage(
     theme: &Theme,
 ) -> Result<Body, String> {
     let draw = |block: &CodeBlock| if macros.contains_key(block.language()) { None } else { draw(block) };
-    let (blocks, lost, mut images) = parse(markdown, file, &draw)?;
+    let (blocks, lost, mut images) = parse(markdown, file, &draw, theme.images)?;
     let mut writer = Writer {
         text: String::new(),
         macros,

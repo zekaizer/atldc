@@ -96,6 +96,45 @@ fn an_image_of_pixels_is_attached_by_its_content() {
     }
 }
 
+/// Each file is shown with and without the limits of the theme.
+#[test]
+fn a_large_image_without_a_width_gets_one_that_fits_a_page() {
+    let png = |width: u32, height: u32| {
+        [&b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR"[..], &width.to_be_bytes(), &height.to_be_bytes()].concat()
+    };
+    let svg = |attributes: &str| format!("<svg xmlns=\"http://www.w3.org/2000/svg\" {attributes}/>").into_bytes();
+    for (content, plain, themed) in [
+        (png(2560, 1440), None, Some(1000)),
+        (png(1170, 2532), None, Some(400)),
+        (png(1000, 1200), None, Some(667)),
+        // What fits is as large as it is, and only an SVG needs a width for that.
+        (png(1000, 800), None, None),
+        (png(300, 3000), None, None),
+        (svg("width=\"300.2\" height=\"3000\""), Some(301), Some(301)),
+        (svg("width=\"2000\" height=\"500\""), Some(2000), Some(1000)),
+        (svg("width=\"100%\" viewBox=\"-8 -8 1500 3000\""), Some(1500), Some(400)),
+        (svg("width=\"1500\" viewBox=\"0,0,1,2\""), Some(1500), Some(400)),
+        (svg("height=\"9\" viewBox=\"0 0 1200 600\""), Some(1200), Some(1000)),
+        (svg("width=\"1200\""), Some(1200), Some(1000)),
+        (svg("height=\"4000\""), Some(300), Some(300)),
+    ] {
+        for (theme, width) in [(&*UNSTYLED, plain), (&*THEME, themed)] {
+            for (written, width) in [("", width), ("|2000", Some(2000))] {
+                let write = |markdown: String| {
+                    let read = |_: &str| Some(content.clone());
+                    markdown_to_storage(&markdown, &read, &|_| None, &Macros::new(), theme)
+                        .expect("storage format")
+                        .text
+                };
+                let got = write(format!("![a{written}](a.png)"));
+                let got = got.split_once("ac:width=\"").map(|(_, rest)| rest.split('"').next().expect("a width"));
+                let shown = String::from_utf8_lossy(&content);
+                assert_eq!(got.map(|got| got.parse().expect("a number")), width, "{shown} {written}");
+            }
+        }
+    }
+}
+
 /// draw.io, its extensions and the plugins of Obsidian know a file with a diagram inside by the end of its name.
 #[test]
 fn a_file_of_draw_io_keeps_the_end_of_its_name() {

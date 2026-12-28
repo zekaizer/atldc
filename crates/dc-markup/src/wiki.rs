@@ -22,7 +22,7 @@ pub fn markdown_to_wiki(
     draw: Draw<'_>,
     theme: &Theme,
 ) -> Result<Body, String> {
-    let (blocks, lost, images) = parse(markdown, file, draw)?;
+    let (blocks, lost, images) = parse(markdown, file, draw, theme.images)?;
     Ok(write(blocks, lost, images, theme))
 }
 

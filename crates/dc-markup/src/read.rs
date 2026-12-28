@@ -42,7 +42,7 @@ pub fn storage_to_markdown(
         file,
         files: HashMap::new(),
         shown: BTreeSet::new(),
-        diagrams: Diagrams::new(file),
+        diagrams: Diagrams::new(file, theme.images),
         macros,
         theme,
         names: HashMap::new(),
@@ -2082,6 +2082,20 @@ mod tests {
         let base = Url::parse("https://wiki.example.com/c").expect("URL");
         let got = storage_to_markdown(storage, &base, "DEV", &file, &Macros::new(), &THEME).expect("Markdown");
         (got.text, got.lost.to_string(), got.files.into_iter().collect())
+    }
+
+    /// Neither the size that a write gives the image nor the size that the image has by itself is a choice of anyone.
+    #[test]
+    fn the_size_of_a_large_drawing_is_not_lost() {
+        let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1999.5\" height=\"1000\"/>";
+        let svg = with_source(svg, &CodeBlock { info: "a".to_owned(), text: "b\n".to_owned() }).expect("SVG");
+        let file = |_: &str| Some(File { path: "a.svg".to_owned(), content: svg.as_bytes() });
+        let base = Url::parse("https://wiki.example.com/c").expect("URL");
+        for (width, lost) in [("1000", ""), ("2000", ""), ("999", "image size"), ("1999", "image size")] {
+            let image = format!("<ac:image ac:width=\"{width}\"><ri:attachment ri:filename=\"a.svg\"/></ac:image>");
+            let got = storage_to_markdown(&image, &base, "DEV", &file, &Macros::new(), &THEME).expect("Markdown");
+            assert_eq!((&*got.text, &*got.lost.to_string()), ("```a\nb\n```", lost), "{width}");
+        }
     }
 
     #[test]
