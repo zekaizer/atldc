@@ -851,7 +851,10 @@ fn what_jira_does_not_change_by_rest_is_refused() {
     let sub = |name: &str, option: &str, words: &[&str]| refused_of("PROJ-7", name, &["--set", option], words);
     sub("sub-project", "Project=OTHER", &["PROJ-7 is a sub-task", "its parent PROJ-1"]);
     sub("sub-parent", "Parent=PROJ-2", &[&page("MoveSubTaskChooseOperation%21default.jspa?id=107")]);
-    sub("sub-type", "Issue Type=Bug", &["PROJ-7 is a sub-task", &page("ConvertSubTask.jspa?id=107")]);
+    let another = page("MoveSubTaskChooseOperation%21default.jspa?id=107, or to a type of other issues at ");
+    let words =
+        ["PROJ-7 is a sub-task", "to another type of sub-task at ", &another, &page("ConvertSubTask.jspa?id=107\n")];
+    sub("sub-type", "Issue Type=Bug", &words);
     sub("sub-sprint", "Sprint=7", &["PROJ-7 is a sub-task", "Sprint of its parent PROJ-1"]);
     sub("sub-backlog", "Sprint=", &["PROJ-7 is a sub-task", "Sprint of its parent PROJ-1"]);
     sub("sub-epic", "Epic Link=PROJ-9", &["PROJ-7 is a sub-task", "Epic Link of its parent PROJ-1"]);

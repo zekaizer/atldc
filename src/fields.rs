@@ -483,8 +483,10 @@ impl Form<'_> {
                 format!("Jira gives a sub-task another parent only in a browser, at {url}")
             }
             ("issuetype", false) => {
-                let url = self.in_browser("ConvertSubTask.jspa");
-                format!("{key} is a sub-task, and atldc does not change its type; a browser can, at {url}")
+                let [sub, other] = ["MoveSubTaskChooseOperation!default.jspa", "ConvertSubTask.jspa"]
+                    .map(|page| self.in_browser(page));
+                let ways = format!("to another type of sub-task at {sub}, or to a type of other issues at {other}");
+                format!("{key} is a sub-task, and atldc does not change its type; a browser can, {ways}")
             }
             _ => return Ok(()),
         }))
