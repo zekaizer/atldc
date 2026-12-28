@@ -375,7 +375,7 @@ impl<'a> Client<'a> {
             Ok(body) => reasons(&body),
             // The API says in JSON what it does not have.
             Err(_) if status == 404 => format!("; is {} the right URL?", self.base),
-            Err(_) => String::new(),
+            Err(_) => reason(&words(&String::from_utf8_lossy(&body))),
         };
         let message = format!("server {server} answered {status}{reasons}");
         Err(Failure { status: Some(status), ..Failure::new(code, message) })
@@ -439,11 +439,53 @@ fn header(response: &Response<Body>, name: &str) -> Option<String> {
     Some(response.headers().get(name)?.to_str().ok()?.to_owned())
 }
 
-/// Jira has `errorMessages` and `errors` by field, Confluence has `message`.
+/// Jira has `errorMessages` and `errors` by field, Confluence has `message`. An app or a proxy that stands before the API
+/// can have any other form, which is given as it is.
 fn reasons(body: &Value) -> String {
     let general = body["errorMessages"].as_array().into_iter().flatten().chain([&body["message"]]);
     let mut all: Vec<String> = general.filter_map(|m| m.as_str().map(str::to_owned)).collect();
     let fields = body["errors"].as_object().into_iter().flatten();
     all.extend(fields.map(|(field, m)| format!("{field}: {}", m.as_str().unwrap_or_default())));
+    if all.is_empty() {
+        return match body {
+            Value::String(text) => reason(&words(text)),
+            Value::Object(fields) if !fields.is_empty() => reason(&body.to_string()),
+            Value::Array(items) if !items.is_empty() => reason(&body.to_string()),
+            _ => String::new(),
+        };
+    }
     all.iter().map(|reason| format!(": {reason}")).collect()
+}
+
+/// `text` as the reason of a refusal. It can be a whole page, whose start is enough.
+fn reason(text: &str) -> String {
+    const LONGEST: usize = 300;
+    let start: String = text.chars().take(LONGEST).collect();
+    let more = if start.len() < text.len() { "…" } else { "" };
+    if text.is_empty() { String::new() } else { format!(": {start}{more}") }
+}
+
+/// The text on one line, without the tags if it is a page in HTML or XML.
+fn words(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text.trim_start();
+    if rest.starts_with('<') {
+        while let Some((before, tag)) = rest.split_once('<') {
+            out += before;
+            out.push(' ');
+            let is =
+                |tag: &str, name: &str| tag.get(..name.len()).is_some_and(|start| start.eq_ignore_ascii_case(name));
+            // Their content is no text, and can have a `<`.
+            let end = match ["script", "style"].into_iter().find(|name| is(tag, name)) {
+                Some(name) => tag.match_indices("</").map(|(at, _)| &tag[at + 2..]).find(|end| is(end, name)),
+                None => Some(tag),
+            };
+            rest = end.and_then(|end| end.split_once('>')).map_or("", |(_, after)| after);
+        }
+    }
+    out += rest;
+    out.split(|c: char| c.is_whitespace() || c.is_control())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }

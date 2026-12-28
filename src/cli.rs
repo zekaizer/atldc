@@ -81,8 +81,8 @@ Options:
   -h, --help           Print help
   -V, --version        Print version
 
-Exit codes: 0 done, 1 failed, 2 refused and nothing changed, 3 token not accepted, 4 not found or not visible to you,
-5 rate limit
+Exit codes: 0 done, 1 failed, 2 refused and nothing changed, 3 token not accepted, 4 not found, not visible to you or
+refused by the server (403), 5 rate limit
 Servers are in ~/.config/atldc/config.toml, their tokens in .env beside it. write deletes only on a server that has
 allow_delete = true there.
 ";

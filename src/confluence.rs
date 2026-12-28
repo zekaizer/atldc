@@ -111,11 +111,23 @@ pub fn show(client: &Client<'_>, page: &Page) -> Result<Value, Failure> {
 
 fn find(client: &Client<'_>, page: &Page, expand: &str) -> Result<Value, Failure> {
     let expand = ("expand", expand);
+    let refused = |failure: Failure| {
+        if failure.status != Some(403) {
+            return failure;
+        }
+        let url = match page {
+            Page::Id(id) => page_link(client, id),
+            Page::Titled { space, title } => client.url(&["display", space, title]),
+        };
+        failure.and(&format!(
+            "the server refuses the page to the REST API, which does not mean that it is missing; a browser may show it at {url}"
+        ))
+    };
     match page {
-        Page::Id(id) => client.get(&["rest", "api", "content", id], &[expand], "id"),
+        Page::Id(id) => client.get(&["rest", "api", "content", id], &[expand], "id").map_err(refused),
         Page::Titled { space, title } => {
-            let mut found =
-                client.get(&["rest", "api", "content"], &[("spaceKey", space), ("title", title), expand], "results")?;
+            let query = [("spaceKey", space.as_str()), ("title", title), expand];
+            let mut found = client.get(&["rest", "api", "content"], &query, "results").map_err(refused)?;
             let first = found["results"].get_mut(0).map(Value::take);
             let message = format!("no page {title:?} in space {space} on server {}", client.server);
             first.ok_or_else(|| Failure::new(Failure::NOT_FOUND, message))

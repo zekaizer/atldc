@@ -917,6 +917,66 @@ fn an_answer_that_is_not_json_is_named() {
     failed(&run("html", &lab(&server), &["read", "issue", "show", "PROJ-1"]), 1, &["not JSON", "server lab"]);
 }
 
+/// An app or a proxy that stands before the API has a form of its own for its answer.
+#[test]
+fn a_refusal_in_any_form_gives_its_reason() {
+    let reason = "Access is denied to secure space";
+    let tomcat = "<!doctype html><html><head><title>HTTP Status 403</title><style>h1 {color:red}</style>\n\
+                  <SCRIPT>if (a < b) go()</SCRIPT></head><body><h1>Forbidden</h1><p><b>Message</b> Access is denied\n  to \
+                  secure space</p></body></html>";
+    let long = format!("{reason} {}", "가".repeat(1000));
+    let cases = [
+        (reason.to_owned(), reason.to_owned()),
+        (tomcat.to_owned(), format!("HTTP Status 403 Forbidden Message {reason}")),
+        (
+            format!("<status><status-code>403</status-code><message>{reason}</message></status>"),
+            format!("403 {reason}"),
+        ),
+        (json!({"error": reason}).to_string(), format!("{{\"error\":\"{reason}\"}}")),
+        (json!(reason).to_string(), reason.to_owned()),
+        (long, format!("{reason} {}…", "가".repeat(299 - reason.len()))),
+        ("a < b and\u{1b}[2J c".to_owned(), "a < b and [2J c".to_owned()),
+    ];
+    for (body, shown) in cases {
+        let server = Server::start(move |_, _| Reply { body: body.clone().into(), ..status(403, json!(0)) });
+        let out = run("reason", &lab(&server), &["read", "issue", "show", "PROJ-1"]);
+        failed(&out, 4, &[]);
+        assert_eq!(out.stderr, format!("error: server lab answered 403: {shown}\n"));
+    }
+    // In a time that grows with the length of the page only.
+    let scripts = format!("{}<p>{reason}</p>", "<script></script>".repeat(200_000));
+    let server = Server::start(move |_, _| Reply { body: scripts.clone().into(), ..status(403, json!(0)) });
+    let start = Instant::now();
+    let out = run("scripts", &lab(&server), &["read", "issue", "show", "PROJ-1"]);
+    assert_eq!(out.stderr, format!("error: server lab answered 403: {reason}\n"));
+    assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+    for body in ["", "{}", "[]", "null", " \n", "<html></html>"] {
+        let server = Server::start(move |_, _| Reply { body: body.into(), ..status(403, json!(0)) });
+        let out = run("no-reason", &lab(&server), &["read", "issue", "show", "PROJ-1"]);
+        assert_eq!(out.stderr, "error: server lab answered 403\n", "{body:?}");
+    }
+}
+
+/// The server can refuse a page to the API that it shows in a browser.
+#[test]
+fn a_refused_page_is_not_a_missing_one() {
+    let by_title = |url: &str| format!("{url}/display/DEV/Q%26A%20%5B1%5D");
+    let by_id = |url: &str| format!("{url}/pages/viewpage.action?pageId=123");
+    for (code, is_told) in [(403, true), (404, false), (500, false)] {
+        let server = Server::start(move |_, _| status(code, json!({"message": "Access is denied"})));
+        for (page, url) in [("123".to_owned(), by_id(&server.url)), (by_title(&server.url), by_title(&server.url))] {
+            for command in ["show", "comments"] {
+                let out = run("refused-page", &lab(&server), &["read", "page", command, &page]);
+                let told = format!(
+                    "answered {code}: Access is denied; the server refuses the page to the REST API, which does not mean \
+                     that it is missing; a browser may show it at {url}\n"
+                );
+                assert_eq!(out.stderr.ends_with(&told), is_told, "{code} {command}: {}", out.stderr);
+            }
+        }
+    }
+}
+
 /// Some proxies answer with 200 and an error of their own. It would pass for a search that finds nothing.
 #[test]
 fn an_answer_that_is_not_from_the_api_is_no_result() {
