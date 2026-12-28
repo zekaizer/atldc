@@ -1045,12 +1045,34 @@ fn issues_are_ranked_in_the_order_given() {
             let server = server();
             let out = both(&format!("rank-{word}"), &server, grade, "rank", &[option, target]);
             done(&out);
-            let shown = format!("\nRank: {word} PROJ-9 Release\n");
-            assert_eq!(out.stdout.matches(&shown).count(), 2, "{}", out.stdout);
+            for (_, _, other) in sent {
+                let title = if other == "PROJ-9" { "Release" } else { "Login fails" };
+                let shown = format!("\nRank: {word} {other} {title}\n");
+                let expected = sent.iter().filter(|(_, _, one)| *one == other).count();
+                assert_eq!(out.stdout.matches(&shown).count(), expected, "{}", out.stdout);
+            }
             let sent = sent.map(|(issue, place, other)| (line.clone(), json!({"issues": [issue], place: other})));
             assert_eq!(changes_of(&server), if grade == "write" { sent.to_vec() } else { vec![] });
         }
     }
+}
+
+/// What was not changed can be sent again as the message says it, and then comes to the same place.
+#[test]
+fn a_rank_that_fails_names_the_place_that_was_sent() {
+    let call = |name: &str, reply: fn() -> Reply| {
+        let server = Server::by_line(move |line, _| match line {
+            "PUT /rest/agile/1.0/issue/rank" => reply(),
+            _ => answer(line),
+        });
+        run(name, &lab(&server), &["write", "issue", "rank", "PROJ-1", "PROJ-5", "--after", "PROJ-9"])
+    };
+    let of = |key: &str, other: &str| format!("issue {key} Login fails (Rank: after {other})");
+    let (first, second) = (of("PROJ-1", "PROJ-9 Release"), of("PROJ-5", "PROJ-1 Login fails"));
+    let left = format!("; not changed: {first}, {second}\n");
+    failed(&call("rank-no", || status(400, json!({"errorMessages": ["no"]}))), 1, &["answered 400: no", &left]);
+    let lost = format!("; this may have been changed all the same: {first}; not changed: {second}\n");
+    failed(&call("rank-lost", || status(0, json!(null))), 1, &[&lost]);
 }
 
 #[test]

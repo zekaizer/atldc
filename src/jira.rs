@@ -796,13 +796,13 @@ pub fn to_sprint(base: &Url, key: &str, sprint: &Value) -> Request {
     Request::act(url, json!({"issues": [key]}), Value::is_null)
 }
 
-/// Puts `issue` right before or after `next`. `other` is the issue that the caller gave the place by.
+/// Puts `issue` right before or after `next`. `other` is the issue that the caller gave the place by, which stays there.
 pub fn rank(base: &Url, issue: &Value, is_before: bool, next: &Value, other: &Value) -> Result<Steps, Failure> {
     if issue["key"] == other["key"] {
         return Err(Failure::refused(format!("{} cannot be ranked by itself", name(issue))));
     }
     let (word, place) = if is_before { ("before", "rankBeforeIssue") } else { ("after", "rankAfterIssue") };
-    let line = format!("Rank: {word} {} {}\n", text(&other["key"]), text(&other["fields"]["summary"]));
+    let line = format!("Rank: {word} {} {}\n", text(&next["key"]), text(&next["fields"]["summary"]));
     let url = below(base, &["rest", "agile", "1.0", "issue", "rank"]);
     let request = Request::put(url, json!({"issues": [issue["key"]], place: next["key"]}));
     let key = text(&issue["key"]);
