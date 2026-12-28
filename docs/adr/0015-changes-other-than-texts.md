@@ -131,9 +131,10 @@ Measured with Jira 9.12 and Confluence 7.19 and 9.2:
    and the refusal then says that.
 6. **`page rename`, `page move` and `page label`** change the title, the parent and the labels, and never the body.
    They need no hash, as no text is lost. A title that the space has already and a place that a page cannot have are
-   refused before anything is sent, with the reason that the server does not give. A label is shown in small letters, as
-   the server stores it. A new one with a space, with a sign that Confluence cannot take or with too many characters is
-   refused, and a comma separates several, as in the value of a field.
+   refused before anything is sent, with the reason that the server does not give. The title and the parent that the page
+   has already are no change, and nothing is sent: Confluence 9.2 answers with success and makes no version.
+   A label is shown in small letters, as the server stores it. A new one with a space, with a sign that Confluence cannot
+   take or with too many characters is refused, and a comma separates several, as in the value of a field.
    A move is refused if a page above restricts who can view the page and is not above the new place, for the reason in
    point 17, and `--allow-loss` moves it all the same.
 7. **`issue attach` and `page attach` send files as they are.** A page has one file of each name, so another one is

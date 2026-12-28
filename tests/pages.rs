@@ -134,6 +134,27 @@ fn a_page_gets_another_title_and_keeps_the_rest() {
     check("rename", &rename("NOTES"), "page 123 Notes", "123", "Title: Notes -> NOTES\n", &[(line, put("NOTES"))]);
 }
 
+/// Confluence 9.2 takes such a change with success and makes no version, so "Changed" would be untrue.
+#[test]
+fn a_title_and_a_place_that_a_page_has_are_no_change() {
+    for (args, name) in [
+        (["rename", "123", "--title", "Notes"], "page 123 Notes, which has this title already"),
+        (["rename", "5", "--title", "News"], "blogpost 5 News, which has this title already"),
+        (["move", "123", "--parent", "10"], "page 123 Notes, which is below page 10 Home already"),
+        // Without a look at the restriction, which holds as before.
+        (["move", "41", "--parent", "40"], "page 41 Plan, which is below page 40 Staff already"),
+    ] {
+        for grade in GRADES {
+            let server = server();
+            let out = call("same", &server, grade, &args);
+            done(&out);
+            let url = format!("{}/pages/viewpage.action?pageId={}", server.url, args[1]);
+            assert_eq!(out.stdout, format!("No change of {name}\n{url} (server lab)\n"));
+            assert_eq!(changes(&server), []);
+        }
+    }
+}
+
 #[test]
 fn a_blog_post_can_have_the_title_of_a_page() {
     let put = json!({"type": "blogpost", "title": "Notes", "version": {"number": 8}});

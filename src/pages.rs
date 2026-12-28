@@ -15,6 +15,12 @@ fn steps(client: &Client<'_>, page: &Value, steps: Vec<(String, Request)>) -> St
     Steps { name: confluence::name(page), url: confluence::page_link(client, &text(&page["id"])), steps }
 }
 
+/// `why` says that the page is already as it is to be. Confluence 9.2 answers such a change with success and makes no
+/// version.
+fn no_change(client: &Client<'_>, page: &Value, why: &str) -> Steps {
+    Steps { name: format!("{}, {why}", confluence::name(page)), ..steps(client, page, Vec::new()) }
+}
+
 pub fn refuse_blank(title: &str) -> Result<(), Failure> {
     if title.trim().is_empty() { Err(Failure::refused("the new title is empty".to_owned())) } else { Ok(()) }
 }
@@ -31,6 +37,9 @@ pub fn refuse_outside_tree(page: &Value) -> Result<(), Failure> {
 pub fn rename(client: &Client<'_>, page: &Page, title: &str) -> Result<Steps, Failure> {
     refuse_blank(title)?;
     let found = confluence::find_page(client, page, "space,version")?;
+    if found["title"] == title {
+        return Ok(no_change(client, &found, "which has this title already"));
+    }
     // The title of a blog post has to differ only from those of the same day.
     if found["type"] == "page" {
         confluence::refuse_taken(client, &text(&found["space"]["key"]), title, &found["id"])?;
@@ -56,6 +65,9 @@ pub fn move_below(client: &Client<'_>, page: &Page, parent: &Page, allow_loss: b
     }
     if parent["ancestors"].as_array().is_some_and(|all| all.iter().any(|above| above["id"] == found["id"])) {
         return Err(Failure::refused(format!("{parent_name} is below {name}, so it cannot be its parent")));
+    }
+    if above(&found).last().is_some_and(|above| above["id"] == parent["id"]) {
+        return Ok(no_change(client, &found, &format!("which is below {parent_name} already")));
     }
     confluence::refuse_other_space(&parent, &text(&found["space"]["key"]))?;
     let place: Vec<_> = above(&parent).chain([&parent]).collect();
