@@ -12,7 +12,7 @@ use url::Url;
 use crate::change::Steps;
 use crate::cli::Entries;
 use crate::http::{Client, Failure, Request, below};
-use crate::jira::{self, one_line, or_dash, plain, text};
+use crate::jira::{self, OnBoard, one_line, or_dash, plain, text};
 use crate::theme;
 
 /// A field, by name or id, and a value for it.
@@ -124,6 +124,15 @@ fn is_same(known: &str, wanted: &str) -> bool {
     known.trim().to_lowercase() == wanted.trim().to_lowercase()
 }
 
+/// If a field with this `schema` is the one for the sprint or for the epic.
+fn on_board(schema: &Value) -> Option<OnBoard> {
+    match schema["custom"].as_str()? {
+        SPRINT => Some(OnBoard::Sprint),
+        EPIC => Some(OnBoard::Epic),
+        _ => None,
+    }
+}
+
 /// The boards of a project that can have sprints, and the active and future sprints on them.
 struct Sprints {
     boards: Vec<Value>,
@@ -174,9 +183,10 @@ pub fn edit(client: &Client<'_>, boards: &Boards, key: &str, entries: &Entries) 
     // epic only with the right to edit the issue, without which Jira gives no fields.
     let can_edit = issue["editmeta"]["fields"].as_object().is_some_and(|fields| !fields.is_empty());
     let kinds = issue["schema"].as_object().into_iter().flatten();
-    let by_board = kinds.filter(|(_, kind)| kind["custom"] == SPRINT || kind["custom"] == EPIC && can_edit);
-    let by_board: Vec<_> = by_board.map(|(id, _)| id.as_str()).filter(|id| fields[id].is_null()).collect();
-    for id in &by_board {
+    let by_board = kinds.filter_map(|(id, schema)| Some((id.as_str(), on_board(schema)?)));
+    let by_board = by_board.filter(|(id, kind)| (*kind == OnBoard::Sprint || can_edit) && fields[id].is_null());
+    let by_board: Vec<_> = by_board.collect();
+    for (id, _) in &by_board {
         fields[id] = json!({"name": issue["names"][id], "schema": issue["schema"][id], "operations": ["set"]});
     }
     let (project, place) = (project_of(&issue), format!("issue {key}"));
@@ -185,10 +195,9 @@ pub fn edit(client: &Client<'_>, boards: &Boards, key: &str, entries: &Entries) 
     let watchers: Vec<_> = changes.extract_if(.., |change| change.id == WATCHERS).collect();
     let watchers = watchers.into_iter().flat_map(|change| form.watch(change));
     let mut filled = form.fill(changes);
-    let by_board = by_board.into_iter().filter_map(|id| {
+    let by_board = by_board.into_iter().filter_map(|(id, kind)| {
         let place = filled.fields.remove(id)?;
-        let is_epic = issue["schema"][id]["custom"] == EPIC;
-        let request = jira::by_board(client.base, &text(&issue["key"]), is_epic, &place);
+        let request = jira::by_board(client.base, &text(&issue["key"]), kind, &place);
         Some((filled.take_lines(|known| known == id), request))
     });
     let by_board: Vec<_> = by_board.collect();
@@ -479,7 +488,7 @@ impl Form<'_> {
     fn refuse_fixed(&self, id: &str) -> Result<(), Failure> {
         let [key, parent] = [&self.issue["key"], &self.issue["fields"]["parent"]["key"]].map(text);
         let field = &self.fields[id];
-        let is_of_parent = id == "project" || field["schema"]["custom"] == SPRINT || field["schema"]["custom"] == EPIC;
+        let is_of_parent = id == "project" || on_board(&field["schema"]).is_some();
         Err(Failure::refused(match (id, parent.is_empty()) {
             (_, false) if is_of_parent => {
                 let name = text(&self.issue["names"][id]);
@@ -532,10 +541,10 @@ impl Form<'_> {
     fn values(&self, field: &Value, name: &str, given: &str) -> Result<Vec<Known>, Failure> {
         let schema = &field["schema"];
         if !is_list(field) {
-            return Ok(vec![match schema["custom"].as_str() {
-                Some(SPRINT) => self.sprint(name, given)?,
-                Some(EPIC) => self.epic(name, given)?,
-                _ => self.value(field, name, schema["type"].as_str().unwrap_or_default(), given)?,
+            return Ok(vec![match on_board(schema) {
+                Some(OnBoard::Sprint) => self.sprint(name, given)?,
+                Some(OnBoard::Epic) => self.epic(name, given)?,
+                None => self.value(field, name, schema["type"].as_str().unwrap_or_default(), given)?,
             }]);
         }
         let kind = schema["items"].as_str().unwrap_or_default();
@@ -762,7 +771,7 @@ fn is_text(field: &Value) -> bool {
 
 fn is_list(field: &Value) -> bool {
     // The API takes one sprint for this field, by its number.
-    field["schema"]["type"] == "array" && field["schema"]["custom"] != SPRINT
+    field["schema"]["type"] == "array" && on_board(&field["schema"]) != Some(OnBoard::Sprint)
 }
 
 /// The sprint as `read` shows it.
@@ -773,7 +782,7 @@ fn sprint_name(sprint: &Value) -> String {
 /// What stays in `old`, the present value of `field`, whatever the new value is: closed sprints and archived versions.
 /// Jira 9.12 answers a request to remove one of these with success.
 fn kept(field: &Value, old: &Value) -> Vec<String> {
-    let is_sprint = field["schema"]["custom"] == SPRINT;
+    let is_sprint = on_board(&field["schema"]) == Some(OnBoard::Sprint);
     let is_kept = |one: &Value, shown: &str| one["archived"] == true || is_sprint && shown.ends_with(" (CLOSED)");
     let all = old.as_array().into_iter().flatten().filter_map(|one| Some((one, plain(one)?)));
     all.filter(|(one, shown)| is_kept(one, shown)).map(|(_, shown)| shown).collect()

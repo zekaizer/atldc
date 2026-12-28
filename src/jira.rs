@@ -807,14 +807,21 @@ pub fn update(base: &Url, key: &str, description: &str) -> Request {
     Request::put(issue_url(base, key), json!({"fields": {"description": description}}))
 }
 
+/// What the API of the boards can put an issue in.
+#[derive(Clone, Copy, PartialEq)]
+pub enum OnBoard {
+    Sprint,
+    Epic,
+}
+
 /// Moves the issue `key` to the sprint or the epic `place`. With null it goes to the backlog, or out of its epic. `key` must
 /// be as the server gives it.
-pub fn by_board(base: &Url, key: &str, is_epic: bool, place: &Value) -> Request {
+pub fn by_board(base: &Url, key: &str, kind: OnBoard, place: &Value) -> Request {
     let place = plain(place);
-    let place = match (is_epic, &place) {
-        (true, epic) => vec!["epic", epic.as_deref().unwrap_or("none")],
-        (false, Some(sprint)) => vec!["sprint", sprint],
-        (false, None) => vec!["backlog"],
+    let place = match (kind, &place) {
+        (OnBoard::Epic, epic) => vec!["epic", epic.as_deref().unwrap_or("none")],
+        (OnBoard::Sprint, Some(sprint)) => vec!["sprint", sprint],
+        (OnBoard::Sprint, None) => vec!["backlog"],
     };
     let url = below(base, &[&["rest", "agile", "1.0"], &place[..], &["issue"]].concat());
     Request::act(url, json!({"issues": [key]}), Value::is_null)
