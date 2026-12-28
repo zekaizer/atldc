@@ -227,6 +227,11 @@ fn has(pieces: &[Piece], i: usize, text: &str) -> bool {
     text.chars().enumerate().all(|(k, c)| pieces.get(i + k).and_then(char_of) == Some(c))
 }
 
+/// Whether a backslash is before `i`.
+fn is_escaped(pieces: &[Piece], i: usize) -> bool {
+    i > 0 && has(pieces, i - 1, "\\")
+}
+
 fn is_letter(piece: Option<&Piece>) -> bool {
     matches!(piece, Some(Piece::Char(c)) if c.is_alphanumeric())
 }
@@ -271,11 +276,10 @@ fn brackets(pieces: &[Piece]) -> HashMap<usize, usize> {
     let mut open = Vec::new();
     let mut ends = HashMap::new();
     for i in 0..pieces.len() {
-        let is_escaped = i > 0 && has(pieces, i - 1, "\\");
         match pieces[i] {
             Piece::Char('\n') => open.clear(),
-            Piece::Char('[') if !is_escaped => open.push(i),
-            Piece::Char(']') if !is_escaped => {
+            Piece::Char('[') if !is_escaped(pieces, i) => open.push(i),
+            Piece::Char(']') if !is_escaped(pieces, i) => {
                 if let Some(start) = open.pop()
                     && start + 1 < i
                     && !is_space(pieces.get(start + 1))
@@ -402,9 +406,7 @@ fn escapes(pieces: Vec<Piece>) -> Vec<Piece> {
     let mut found = Vec::new();
     for i in 0..pieces.len() {
         match (&pieces[i], pieces.get(i + 1).and_then(char_of)) {
-            (Piece::Char('\\'), Some(c))
-                if "-#*_+?^~|%{}[]()!@".contains(c) && (i == 0 || !has(&pieces, i - 1, "\\")) =>
-            {
+            (Piece::Char('\\'), Some(c)) if "-#*_+?^~|%{}[]()!@".contains(c) && !is_escaped(&pieces, i) => {
                 found.push((i, 2, vec![Piece::Text(c)]));
             }
             (Piece::Char('&'), Some(_)) => {
@@ -493,14 +495,13 @@ const MARKS: &[(&str, &str, Mark)] = &[
 
 /// Finds the marks of a format. Next to a letter `*a*` is text, and `{*}a{*}` is not.
 fn pairs(pieces: Vec<Piece>, open: &str, close: &str, mark: Mark) -> Vec<Piece> {
-    let is_escaped = |i: usize| i > 0 && has(&pieces, i - 1, "\\");
     let (open_braced, close_braced) = (format!("{{{open}}}"), format!("{{{close}}}"));
     let is_sign = |i: usize, sign: &str| pieces.get(i).and_then(char_of).is_some_and(|c| sign.starts_with(c));
     // The length of the end mark at `i`.
     let end = |i: usize| {
         let is_bare = has(&pieces, i, close) && !is_letter(pieces.get(i + close.len()));
         let length = if is_bare { close.len() } else { close_braced.len() };
-        (!is_escaped(i) && (is_bare || has(&pieces, i, &close_braced))).then_some(length)
+        (!is_escaped(&pieces, i) && (is_bare || has(&pieces, i, &close_braced))).then_some(length)
     };
     // The next end mark behind a text, and the next piece that no format can have.
     let mut ends = vec![None; pieces.len() + 1];
@@ -531,7 +532,7 @@ fn pairs(pieces: Vec<Piece>, open: &str, close: &str, mark: Mark) -> Vec<Piece> 
     while i < pieces.len() {
         let bare = (has(&pieces, i, open) && (i == 0 || !is_letter(pieces.get(i - 1)))).then_some(open.len());
         let braced = has(&pieces, i, &open_braced).then_some(open_braced.len());
-        let starts = [bare, braced].into_iter().flatten().filter(|_| !is_escaped(i));
+        let starts = [bare, braced].into_iter().flatten().filter(|_| !is_escaped(&pieces, i));
         match starts.filter_map(|length| Some((length, text(i + length)?))).next() {
             Some((length, (end, end_length))) => {
                 found.push((i, length, vec![Piece::Open(mark)]));
@@ -554,7 +555,7 @@ fn build(pieces: Vec<Piece>) -> Vec<Part> {
     let mut breaks = Vec::new();
     let mut i = 0;
     while i < pieces.len() {
-        let is_break = has(&pieces, i, "\\\\") && is_clean[i + 2] && (i == 0 || !has(&pieces, i - 1, "\\"));
+        let is_break = has(&pieces, i, "\\\\") && is_clean[i + 2] && !is_escaped(&pieces, i);
         if is_break {
             let blanks = pieces[i + 2..].iter().take_while(|piece| is_space(Some(piece))).count();
             breaks.push((i, 2 + blanks, vec![Piece::Done(Part::Inline(Inline::Break))]));
