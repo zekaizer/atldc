@@ -163,7 +163,8 @@ of atldc, unless the block names a theme of Mermaid or colors of its own. If `co
 for `mermaid`, a page gets that instead.
 
 An attached image is shown in at most 1000 × 800 pixels, but the height makes none narrower than 400 pixels. No image
-gets larger than it is. `![|600](a.png)` gives an image a width of your own.
+gets larger than it is. `![|600](a.png)` gives an image a width of your own. The file of a Mermaid diagram has twice
+the size of the diagram, so that a copy of the image stays sharp.
 
 Texts look as the server shows them by itself, except for what is hard to see there. In Confluence, inline code has
 a grey background and `<mark>` a pale yellow one. Jira has no background for a part of a line, so inline code is
