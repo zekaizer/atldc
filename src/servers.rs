@@ -82,6 +82,35 @@ impl Server {
             Product::Confluence => self.confluence.as_ref(),
         }
     }
+
+    /// Refuses what TOML allows and atldc does not.
+    fn check(&self) -> Result<(), String> {
+        for base in [&self.jira, &self.confluence].into_iter().flatten() {
+            if !base.username().is_empty() || base.password().is_some() {
+                return Err("a URL has a user name or password; atldc signs in with the token in .env only".to_owned());
+            }
+            if !matches!(base.scheme(), "http" | "https") {
+                return Err(format!("{base} is not an http or https URL"));
+            }
+        }
+        let mut languages = BTreeMap::new();
+        for (language, code) in &self.confluence_macros {
+            let block = CodeBlock { info: language.clone(), text: String::new() };
+            let problem = if language.is_empty() || block.language() != language {
+                format!("{language:?} is not a language; use one word, as after the ``` of a code block")
+            } else if code.is_empty() || code.contains(char::is_control) {
+                format!("the macro for {language} is empty or has a control character")
+            } else if code == "code" {
+                format!("the macro is code for {language}, but that one shows the blocks of every language")
+            } else if let Some(other) = languages.insert(code, language) {
+                format!("the macro is the same for {other} and {language}; it needs one for each")
+            } else {
+                continue;
+            };
+            return Err(format!("confluence_macros: {problem}"));
+        }
+        Ok(())
+    }
 }
 
 impl Config {
@@ -94,31 +123,7 @@ impl Config {
                 let rule = "use lower-case letters, digits and -, and start with a letter or digit";
                 return Err(format!("{}: {name:?} is not a server name; {rule}", path.display()));
             }
-            for base in [&server.jira, &server.confluence].into_iter().flatten() {
-                if !base.username().is_empty() || base.password().is_some() {
-                    let problem = "a URL has a user name or password; atldc signs in with the token in .env only";
-                    return Err(format!("{}: server {name}: {problem}", path.display()));
-                }
-                if !matches!(base.scheme(), "http" | "https") {
-                    return Err(format!("{}: server {name}: {base} is not an http or https URL", path.display()));
-                }
-            }
-            let mut languages = BTreeMap::new();
-            for (language, code) in &server.confluence_macros {
-                let block = CodeBlock { info: language.clone(), text: String::new() };
-                let problem = if language.is_empty() || block.language() != language {
-                    format!("{language:?} is not a language; use one word, as after the ``` of a code block")
-                } else if code.is_empty() || code.contains(char::is_control) {
-                    format!("the macro for {language} is empty or has a control character")
-                } else if code == "code" {
-                    format!("the macro is code for {language}, but that one shows the blocks of every language")
-                } else if let Some(other) = languages.insert(code, language) {
-                    format!("the macro is the same for {other} and {language}; it needs one for each")
-                } else {
-                    continue;
-                };
-                return Err(format!("{}: server {name}: confluence_macros: {problem}", path.display()));
-            }
+            server.check().map_err(|problem| format!("{}: server {name}: {problem}", path.display()))?;
         }
         Ok(Self { path, servers: file.servers })
     }
