@@ -113,7 +113,7 @@ pub fn parse_with(
     let arena = Arena::new();
     let mut options = options();
     let resolve = |link: BrokenLinkReference<'_>| {
-        let label = link.original.strip_suffix(&sign)?.replace(&sign, "");
+        let label = link.original.strip_suffix(&sign)?.replace(&format!("{sign}{sign}\\"), "").replace(&sign, "");
         // The first bracket of a label can be in code. The parser then takes one before it.
         marked.contains(&joined(&label)).then(|| ResolvedReference::new(format!("{sign}{label}"), ""))
     };
@@ -343,16 +343,19 @@ fn is_escaped(text: &str, at: usize) -> bool {
 /// The label at the start of `text`, which is behind a bracket. It can have pairs of brackets in it, but no link, note or
 /// other label.
 pub(crate) fn label(text: &str) -> Option<&str> {
+    // There a backslash is a part of the value, and so is a bracket behind it.
+    let is_macro = text.starts_with("macro ");
     let (mut depth, mut is_escaped) = (0, false);
     for (at, c) in text.char_indices() {
         let rest = &text[at + c.len_utf8()..];
+        let was_escaped = take(&mut is_escaped);
         match c {
-            _ if is_escaped => is_escaped = false,
-            '\\' => is_escaped = true,
-            '[' if rest.starts_with(['~', '^']) || rest.starts_with("macro ") => return None,
+            '\\' => is_escaped = !was_escaped,
+            '[' | ']' if was_escaped && !is_macro => {}
+            '[' if !was_escaped && (rest.starts_with(['~', '^']) || rest.starts_with("macro ")) => return None,
             '[' => depth += 1,
             ']' if depth == 0 => return Some(&text[..at]),
-            ']' if rest.starts_with(['(', '[']) => return None,
+            ']' if !was_escaped && rest.starts_with(['(', '[']) => return None,
             ']' => depth -= 1,
             // The paragraph ends here.
             '\n' if is_blank_line(rest) => return None,
@@ -364,11 +367,12 @@ pub(crate) fn label(text: &str) -> Option<&str> {
 
 /// The mention or the macro of a label.
 pub(crate) fn meant(label: &str) -> Option<Inline> {
+    let is_macro = label.starts_with("macro ");
     let mut text = String::new();
     let mut chars = label.chars().peekable();
     while let Some(c) = chars.next() {
         match c {
-            '\\' => text.push(chars.next_if(char::is_ascii_punctuation).unwrap_or(c)),
+            '\\' if !is_macro => text.push(chars.next_if(char::is_ascii_punctuation).unwrap_or(c)),
             // The white space around the end of a line is one space.
             '\n' => {
                 text.truncate(text.trim_end().len());

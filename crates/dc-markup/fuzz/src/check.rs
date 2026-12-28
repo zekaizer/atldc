@@ -604,27 +604,37 @@ fn has_macro_in_a_link(node: &Node, is_inside: bool) -> bool {
 
 /// The notation does not say that a macro had a body, so a change makes no other macro with one of these names.
 fn as_text(markdown: &str, names: &HashSet<&str>) -> String {
-    let mut text = String::new();
-    for (i, part) in markdown.split("[macro ").enumerate() {
-        if i > 0 {
-            let is_escaped = text.bytes().rev().take_while(|b| *b == b'\\').count() % 2 == 1;
-            let has_body = part.split([':', ']']).next().is_some_and(|name| names.contains(name));
-            if has_body && !is_escaped {
-                // Without the macro a mark in it is one.
-                let (label, rest) = part.split_at(part.find(']').unwrap_or(part.len()));
-                text += "\\[macro ";
-                for c in label.chars() {
-                    let is_mark = c.is_ascii_punctuation() && c != '\\' && !text.ends_with('\\');
-                    text.extend(is_mark.then_some('\\').into_iter().chain([c]));
-                }
-                text += rest;
-                continue;
-            }
-            text += "[macro ";
+    const START: &str = "[macro ";
+    let (mut text, mut rest) = (String::new(), markdown);
+    while let Some(at) = rest.find(START) {
+        text += &rest[..at];
+        rest = &rest[at..];
+        let mut depth = 0;
+        let is_end = |c: char| {
+            depth += i32::from(c == '[') - i32::from(c == ']');
+            depth == 0
+        };
+        let label = rest.find(is_end).map_or("", |end| &rest[..=end]);
+        let is_escaped = text.bytes().rev().take_while(|b| *b == b'\\').count() % 2 == 1;
+        let has_body = rest[START.len()..].split([':', ']']).next().is_some_and(|name| names.contains(name));
+        let is_macro =
+            || write_with(label, &|_| None).is_some_and(|body| body.text.starts_with("<p><ac:structured-macro"));
+        if label.is_empty() || is_escaped || !has_body || !is_macro() {
+            text += START;
+            rest = &rest[START.len()..];
+            continue;
         }
-        text += part;
+        // Without the macro a mark in it is one, and so is a backslash, but for that of a bar in a cell.
+        let is_in_cell = text.rsplit('\n').next().is_some_and(|line| line.contains('|'));
+        let mut chars = label.chars().peekable();
+        while let Some(c) = chars.next() {
+            let is_bar = is_in_cell && c == '\\' && chars.peek() == Some(&'|');
+            text.extend((c.is_ascii_punctuation() && !is_bar).then_some('\\').into_iter().chain([c]));
+            text.extend(chars.next_if(|_| is_bar));
+        }
+        rest = &rest[label.len()..];
     }
-    text
+    text + rest
 }
 
 /// A body with a change of its Markdown shows what the Markdown shows, and what is gone of the rest is named.

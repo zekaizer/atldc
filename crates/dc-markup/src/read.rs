@@ -280,6 +280,9 @@ const DEEPEST_LIST: usize = 100;
 /// few enough for the memory.
 const MOST_CELLS: usize = 1_000_000;
 
+/// As in `Writer::place`.
+const IN_CELL: &str = "a table cell";
+
 fn parse(storage: &str) -> Result<Vec<Node>, String> {
     // The reader takes the mark of the byte order off and does not count it.
     let mark = if storage.starts_with('\u{feff}') { '\u{feff}'.len_utf8() } else { 0 };
@@ -609,7 +612,7 @@ impl Writer<'_, '_> {
                 self.shown.extend(self.files.get(target).cloned());
             }
         }
-        line(pieces, role, if self.notes > 0 { "^m" } else { "m" })
+        line(pieces, role, if self.notes > 0 { "^" } else { "" })
     }
 
     fn new_line(&self) -> Line {
@@ -987,7 +990,7 @@ impl Writer<'_, '_> {
         self.around.extend(is_bold.then_some(Style::Strong));
         self.around.extend(self.styles(cell));
         let mut line = self.new_line();
-        (self.place, self.alignment) = ("a table cell", align);
+        (self.place, self.alignment) = (IN_CELL, align);
         self.flat(&mut line, &cell.children);
         origin.lost = take(&mut self.lost);
         // The elements that have all of the text can stay without it.
@@ -1546,7 +1549,9 @@ impl Writer<'_, '_> {
             }
             _ => {
                 let has_body = element.elements().any(|child| child.name.ends_with("-text-body"));
-                let shown = element.notation(name).filter(|_| !self.in_code && !line.in_link());
+                // In a cell a bar has a backslash that is not of the value, and with another one before it, it ends the cell.
+                let is_whole = |shown: &Macro| self.place != IN_CELL || !shown.to_string().contains("\\|");
+                let shown = element.notation(name).filter(is_whole).filter(|_| !self.in_code && !line.in_link());
                 if has_body || shown.is_none() {
                     self.lost.add(&format!("macro {name}"));
                 }
@@ -2272,8 +2277,14 @@ mod tests {
             &of(&[("q", "cf[1] in (a, b) AND c = \"*d_\" "), ("n", "2")]),
             "[macro m: q=cf[1] in (a, b) AND c = \"*d_\" , n=2]",
         );
-        let cell = format!("<table><tbody><tr><td>{}</td></tr></tbody></table>", of(&[("a", "b|c")]));
-        check(&cell, "|  |\n| --- |\n| [macro m: a=b\\|c] |");
+        check(
+            &of(&[("a", r#"~ "\"b\"" \[c\] \d\.\\|"#), ("b", r"\[^x\]")]),
+            r#"[macro m: a=~ "\"b\"" \[c\] \d\.\\|, b=\[^x\]]"#,
+        );
+        let cell = |value: &str| format!("<table><tbody><tr><td>{}</td></tr></tbody></table>", of(&[("a", value)]));
+        check(&cell(r"\d|c"), "|  |\n| --- |\n| [macro m: a=\\d\\|c] |");
+        // The bar has the backslash there.
+        check_lost(&cell(r"b\|c"), "|  |\n| --- |\n| \\[macro m: a=b\\\\\\|c] |", &[("macro m", 1)]);
         // In a link and in code there is none.
         let link = format!("<p><a href=\"https://x.y/\">{}</a> <code>{}</code></p>", of(&[]), of(&[]));
         check_lost(&link, "[\\[macro m\\]](https://x.y/) \\[macro m]", &[("macro m", 2)]);
@@ -2285,7 +2296,7 @@ mod tests {
         check("<p>[macro a](b</p><p>(c)</p>", "\\[macro a](b\n\n(c)");
         check("<p>[macro a](b &lt;b&gt;</p><p>c</p>", "[macro a\\](b \\<b>\n\nc");
         // A bracket can follow.
-        check("<p>[macro a](b <em>c</em>)</p>", "\\[macro a\\](b *c*)");
+        check("<p>[macro a](b <em>c</em>)</p>", "[macro a\\](b *c*)");
     }
 
     /// What reads as another macro is text.
@@ -2299,10 +2310,11 @@ mod tests {
             (named(" b"), "\\[macro m: a= b]"),
             (named("b]"), "\\[macro m: a=b]]"),
             (named("b\nc"), "\\[macro m: a=b c]"),
-            (named("a\\"), "\\[macro m: a=a\\\\]"),
+            (named("a\\"), "[macro m: a=a\\\\]"),
+            (named("a\\]b"), "[macro m: a=a\\\\]b]"),
             (named("`"), "[macro m: a=`]"),
             (named("&lt;b&gt;"), "[macro m: a=\\<b>]"),
-            (named("[b](c)"), "[macro m: a=[b\\](c)]"),
+            (named("[b](c)"), "\\[macro m: a=[b\\](c)]"),
         ] {
             check_lost(&storage, expected, &[("macro m", 1)]);
         }

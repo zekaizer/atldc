@@ -697,8 +697,8 @@
   },
   {
     "name": "macros-with-signs",
-    "markdown": "[macro jira: jqlQuery=cf[12] in (a, b) AND c = \"*d*\" , maximumIssues=20][macro toc]: a [macro status: title=x\n  y] ![macro toc] [macro x: a=\\[b\\] \\_c\\_]",
-    "storage": "<p><ac:structured-macro ac:name=\"jira\"><ac:parameter ac:name=\"jqlQuery\">cf[12] in (a, b) AND c = &quot;*d*&quot; </ac:parameter><ac:parameter ac:name=\"maximumIssues\">20</ac:parameter></ac:structured-macro><ac:structured-macro ac:name=\"toc\" />: a <ac:structured-macro ac:name=\"status\"><ac:parameter ac:name=\"title\">x y</ac:parameter></ac:structured-macro> !<ac:structured-macro ac:name=\"toc\" /> <ac:structured-macro ac:name=\"x\"><ac:parameter ac:name=\"a\">[b] _c_</ac:parameter></ac:structured-macro></p>",
+    "markdown": "[macro jira: jqlQuery=cf[12] in (a, b) AND c = \"*d*\" , maximumIssues=20][macro toc]: a [macro status: title=x\n  y] ![macro toc] [macro x: a=\\[b\\] \\_c\\_]\n\n[macro jira: jqlQuery=text ~ \"\\\"login fails\\\"\"] [macro toc: exclude=\\d+\\.\\\\\\|, include=\\[^a\\]]\n\n|  |\n| --- |\n| [macro x: a=\\d\\.\\|b] |",
+    "storage": "<p><ac:structured-macro ac:name=\"jira\"><ac:parameter ac:name=\"jqlQuery\">cf[12] in (a, b) AND c = &quot;*d*&quot; </ac:parameter><ac:parameter ac:name=\"maximumIssues\">20</ac:parameter></ac:structured-macro><ac:structured-macro ac:name=\"toc\" />: a <ac:structured-macro ac:name=\"status\"><ac:parameter ac:name=\"title\">x y</ac:parameter></ac:structured-macro> !<ac:structured-macro ac:name=\"toc\" /> <ac:structured-macro ac:name=\"x\"><ac:parameter ac:name=\"a\">\\[b\\] \\_c\\_</ac:parameter></ac:structured-macro></p><p><ac:structured-macro ac:name=\"jira\"><ac:parameter ac:name=\"jqlQuery\">text ~ &quot;\\&quot;login fails\\&quot;&quot;</ac:parameter></ac:structured-macro> <ac:structured-macro ac:name=\"toc\"><ac:parameter ac:name=\"exclude\">\\d+\\.\\\\\\|</ac:parameter><ac:parameter ac:name=\"include\">\\[^a\\]</ac:parameter></ac:structured-macro></p><table><tbody><tr><td><ac:structured-macro ac:name=\"x\"><ac:parameter ac:name=\"a\">\\d\\.|b</ac:parameter></ac:structured-macro></td></tr></tbody></table>",
     "lost": ""
   },
   {
@@ -709,9 +709,9 @@
   },
   {
     "name": "macros-that-the-notation-cannot-have",
-    "markdown": "[macro a: b] [macro b:] [macro c: d=1, d=2] [macro d: a=`b`] [macro e: a=<b>] [macro f: [A](https://x.y/)] [macro g: a=[~kim]]",
-    "storage": "<p>[macro a: b] [macro b:] [macro c: d=1, d=2] [macro d: a=<code>b</code>] [macro e: a=&lt;b&gt;] [macro f: <a href=\"https://x.y/\">A</a>] [macro g: a=<ac:link><ri:user ri:username=\"kim\" /></ac:link>]</p>",
-    "lost": "macro a, macro b, macro c, macro d, macro e, macro f, macro g"
+    "markdown": "[macro a: b] [macro b:] [macro c: d=1, d=2] [macro d: a=`b`] [macro e: a=<b>] [macro f: [A](https://x.y/)] [macro g: a=[~kim]] [macro h: a=b\\] [macro i: a=b\\]c]",
+    "storage": "<p>[macro a: b] [macro b:] [macro c: d=1, d=2] [macro d: a=<code>b</code>] [macro e: a=&lt;b&gt;] [macro f: <a href=\"https://x.y/\">A</a>] [macro g: a=<ac:link><ri:user ri:username=\"kim\" /></ac:link>] [macro h: a=b] [macro i: a=b]c]</p>",
+    "lost": "macro a, macro b, macro c, macro d, macro e, macro f, macro g, macro h, macro i"
   },
   {
     "name": "link-heading-with-a-macro",

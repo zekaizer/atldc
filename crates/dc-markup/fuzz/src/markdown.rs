@@ -131,6 +131,8 @@ const NOISE: &[&str] = &[
     "[macro a: b=1]",
     "[macro a: b=1, c=d e]",
     "[macro a: b=[c], d, e=*f*|g]",
+    "[macro a: b=\\\"c\\[d\\]\\\\.e\\|f]",
+    "[macro a: b=c\\]",
     "[a [macro b]](https://x.y/)",
     "<b>",
     "</b>",

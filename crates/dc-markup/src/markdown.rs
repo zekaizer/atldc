@@ -298,7 +298,7 @@ pub(crate) enum Role {
 /// The Markdown of a line that `Line` made.
 ///
 /// The pieces start and end with neither white space nor a break. No text is next to another one, and no white space is
-/// next to the inside of a mark. `known` has a `^` if the document has footnotes, and an `m` if it can have macros.
+/// next to the inside of a mark. `known` has a `^` if the document has footnotes.
 pub(crate) fn line(pieces: &[Piece], role: Role, known: &str) -> String {
     let bits = bits(pieces, role);
     let partners = partners(&bits, known);
@@ -704,7 +704,7 @@ pub(crate) struct Place<'p> {
     pub before: Option<char>,
     pub after: Option<char>,
     /// Those of ``*_~`[`` that stand elsewhere in the paragraph, as marks or in other texts, and could make a pair with
-    /// one here. `^` stands for footnotes in the document, `m` for macros in it, and `@` for code after the text that can end a mail address.
+    /// one here. `^` stands for footnotes in the document, and `@` for code after the text that can end a mail address.
     pub marks: &'p str,
     /// The text of a link or an image.
     pub in_link: bool,
@@ -735,8 +735,7 @@ pub(crate) fn escape(text: &str, place: Place<'_>) -> String {
     let has_target = |(i, c): (usize, &char)| *c == ']' && is_target(&line[i + 1..], true);
     // The first of these brackets gets a backslash, so the other needs one too.
     let has_note = |(i, c): (usize, &char)| *c == '[' && place.marks.contains('^') && is_note(&line[i + 1..]);
-    let is_label =
-        |rest: &[char]| is_mention(rest, place.after) || place.marks.contains('m') && is_macro(rest, place.after);
+    let is_label = |rest: &[char]| is_mention(rest, place.after) || is_macro(rest, place.after);
     let has_label = |(i, c): (usize, &char)| *c == '[' && is_label(&line[i + 1..]);
     let is_unbalanced = place.in_link
         && (!is_balanced(&line)

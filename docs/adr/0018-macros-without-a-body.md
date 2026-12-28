@@ -35,8 +35,10 @@ Measured with Confluence 9.2:
 1. **`[macro NAME: KEY=VALUE, KEY=VALUE]` is this macro on a page and in a comment on one**, in a paragraph of its own
    and in a line, a list or a cell. It is what `read` showed before, so nobody has to learn two forms.
    In code, in the text of a link and as `\[macro …]` it is text. For Jira it is always text.
-2. **A comma belongs to the value, unless a name and `=` follow it.** There is no escape for other values, as no page
-   needs one.
+2. **A comma belongs to the value, unless a name and `=` follow it. A backslash always does**, so a value is what the
+   server stores, as in `jqlQuery=text ~ "\"login fails\""`. There is no escape for other values, as no page needs one.
+   Brackets in a value come in pairs, and it does not end with a backslash. In a table cell `\|` is a bar, as in all
+   Markdown.
 3. **`read` gives each macro without a body in this form, and it is no loss if the form gives the same macro.** A status
    is no exception, so its colour can be seen and changed. A parameter without a name, one that is no text and a value
    that would read in another way stay a loss, and so does a macro with a body.
@@ -55,9 +57,9 @@ Measured with Confluence 9.2:
 
 ## Consequences
 
-- Text from another place can have `[macro …]` in it, and then becomes a macro. What `read` gives from a page has a
-  backslash there, but a text of an issue or a file has none. The form has no body, so it brings no HTML and no script,
-  and what a macro such as `jira` shows depends on what the one who looks at the page may see.
+- Text from another place can have `[macro …]` in it, and then becomes a macro. What `read` gives has a backslash
+  there, but a file has none. The form has no body, so it brings no HTML and no script, and what a macro such as `jira`
+  shows depends on what the one who looks at the page may see.
 - Each different macro costs `write` one more request.
 - A new parameter that works but is not in the description is refused, except for the four of the Jira macro. A change of
   one that the page has already is not.

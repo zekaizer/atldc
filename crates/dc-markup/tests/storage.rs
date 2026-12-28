@@ -937,7 +937,7 @@ fn a_backslash_is_before_what_starts_a_mark() {
         // The backslash in it would make it one.
         (
             "<p>[macro toc: a=[macro b][c]] [macro toc: a=[~b]] [macro toc: a=[b](c)]] d</p>",
-            r"\[macro toc: a=\[macro b][c]] \[macro toc: a=\[~b]] \[macro toc: a=[b\](c)]] d",
+            r"[macro toc: a=\[macro b][c]] \[macro toc: a=\[~b]] \[macro toc: a=[b\](c)]] d",
         ),
         ("<p>[macro toc: a=<b>b</b>]</p>", r"\[macro toc: a=**b**]"),
         ("<p>[macro toc: a=<a href=\"https://x.y/\">b</a>]</p>", "[macro toc: a=[b](https://x.y/)]"),

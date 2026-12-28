@@ -166,15 +166,18 @@ pub struct Macro {
 }
 
 impl Macro {
-    /// `label` is what the notation has between its brackets. A comma that no `KEY=` follows belongs to the value.
+    /// `label` is what the notation has between its brackets. A comma that no `KEY=` follows belongs to the value, and so
+    /// does a backslash.
     ///
-    /// `None` is one that has something without a key, or a value with a mark that Markdown reads first.
+    /// `None` is one that has something without a key, or a value with a mark that Markdown reads first or with a backslash
+    /// at its end, which looks like that of the bracket behind it.
     pub fn read(label: &str) -> Option<Self> {
         let rest = label.strip_prefix("macro ")?;
         let (name, rest) = rest.split_once(':').map_or((rest, None), |(name, rest)| (name, Some(rest)));
         let is_tag = |after: &str| after.starts_with(|c: char| c.is_ascii_alphabetic() || "/!?".contains(c));
         if !is_name(name)
             || label.contains(|c: char| c == '`' || c.is_control())
+            || label.ends_with('\\')
             || label.split('<').skip(1).any(is_tag)
         {
             return None;
